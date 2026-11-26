@@ -1,0 +1,13 @@
+[package]
+name = "tf3-formats"
+description = "Read, edit and validate Transport Fever 3 mod files (.mdl, .mtl, mod.json)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

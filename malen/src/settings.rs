@@ -1,0 +1,193 @@
+//! Tools, their options, and settings remembered between sessions.
+
+use std::path::PathBuf;
+
+use crate::io::SaveOptions;
+use crate::paint::GradientShape;
+use crate::selection::SelectMode;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Tool {
+    RectSelect,
+    EllipseSelect,
+    Lasso,
+    MagicWand,
+    MoveSelected,
+    MoveSelection,
+    Zoom,
+    Pan,
+    #[default]
+    Brush,
+    Pencil,
+    Eraser,
+    Bucket,
+    Gradient,
+    Picker,
+}
+
+impl Tool {
+    /// Tool column order, two per row.
+    pub const ALL: [Tool; 14] = [
+        Tool::RectSelect,
+        Tool::MoveSelected,
+        Tool::Lasso,
+        Tool::MoveSelection,
+        Tool::EllipseSelect,
+        Tool::Zoom,
+        Tool::MagicWand,
+        Tool::Pan,
+        Tool::Bucket,
+        Tool::Gradient,
+        Tool::Brush,
+        Tool::Eraser,
+        Tool::Pencil,
+        Tool::Picker,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::RectSelect => "Rectangle Select",
+            Tool::EllipseSelect => "Ellipse Select",
+            Tool::Lasso => "Lasso Select",
+            Tool::MagicWand => "Magic Wand",
+            Tool::MoveSelected => "Move Selected Pixels",
+            Tool::MoveSelection => "Move Selection",
+            Tool::Zoom => "Zoom",
+            Tool::Pan => "Pan",
+            Tool::Brush => "Paintbrush",
+            Tool::Pencil => "Pencil",
+            Tool::Eraser => "Eraser",
+            Tool::Bucket => "Paint Bucket",
+            Tool::Gradient => "Gradient",
+            Tool::Picker => "Color Picker",
+        }
+    }
+
+    pub fn key(self) -> char {
+        match self {
+            Tool::RectSelect | Tool::EllipseSelect | Tool::Lasso | Tool::MagicWand => 'S',
+            Tool::MoveSelected | Tool::MoveSelection => 'M',
+            Tool::Zoom => 'Z',
+            Tool::Pan => 'H',
+            Tool::Brush => 'B',
+            Tool::Pencil => 'P',
+            Tool::Eraser => 'E',
+            Tool::Bucket => 'F',
+            Tool::Gradient => 'G',
+            Tool::Picker => 'K',
+        }
+    }
+
+    /// Tools sharing a letter, in the order repeated presses cycle through.
+    pub fn group(key: char) -> &'static [Tool] {
+        match key {
+            'S' => &[
+                Tool::RectSelect,
+                Tool::Lasso,
+                Tool::EllipseSelect,
+                Tool::MagicWand,
+            ],
+            'M' => &[Tool::MoveSelected, Tool::MoveSelection],
+            'Z' => &[Tool::Zoom],
+            'H' => &[Tool::Pan],
+            'B' => &[Tool::Brush],
+            'P' => &[Tool::Pencil],
+            'E' => &[Tool::Eraser],
+            'F' => &[Tool::Bucket],
+            'G' => &[Tool::Gradient],
+            'K' => &[Tool::Picker],
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum PaintMode {
+    #[default]
+    Normal,
+    Overwrite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum SampleFrom {
+    #[default]
+    Layer,
+    Image,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum GradientMode {
+    #[default]
+    Color,
+    Transparency,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ToolSettings {
+    pub brush_size: f32,
+    pub hardness: f32,
+    pub antialias: bool,
+    pub paint_mode: PaintMode,
+    pub tolerance: f32,
+    pub contiguous: bool,
+    pub sample: SampleFrom,
+    pub select_mode: SelectMode,
+    pub gradient_shape: GradientShape,
+    pub gradient_mode: GradientMode,
+}
+
+impl Default for ToolSettings {
+    fn default() -> Self {
+        ToolSettings {
+            brush_size: 10.0,
+            hardness: 0.75,
+            antialias: true,
+            paint_mode: PaintMode::Normal,
+            tolerance: 0.5,
+            contiguous: true,
+            sample: SampleFrom::Layer,
+            select_mode: SelectMode::Replace,
+            gradient_shape: GradientShape::Linear,
+            gradient_mode: GradientMode::Color,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub last_folder: Option<PathBuf>,
+    pub recent: Vec<PathBuf>,
+    pub save: SaveOptions,
+    pub tool: Tool,
+    pub tools: ToolSettings,
+    pub primary: [u8; 4],
+    pub secondary: [u8; 4],
+    pub new_width: u32,
+    pub new_height: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            last_folder: None,
+            recent: Vec::new(),
+            save: SaveOptions::default(),
+            tool: Tool::Brush,
+            tools: ToolSettings::default(),
+            primary: [0, 0, 0, 255],
+            secondary: [255, 255, 255, 255],
+            new_width: 1024,
+            new_height: 1024,
+        }
+    }
+}
+
+impl Settings {
+    pub fn add_recent(&mut self, p: PathBuf) {
+        self.recent.retain(|r| r != &p);
+        self.recent.insert(0, p);
+        self.recent.truncate(12);
+    }
+}

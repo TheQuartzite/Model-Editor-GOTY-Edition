@@ -1,0 +1,49 @@
+# Flatpak manifest for Malen.org.
+#
+# Build and install on your own machine (Bazzite has Flatpak built in):
+#   flatpak install --user flathub org.flatpak.Builder org.freedesktop.Sdk//25.08 org.freedesktop.Platform//25.08
+#   ./build-flatpak.sh
+#
+# The build downloads Rust and the crates it needs, so it has network access
+# while building. That is fine for a personal build; Flathub would not allow it.
+app-id: io.github.thequartzite.Malen
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: malen
+finish-args:
+  # Native Wayland, with X11 only as a fallback.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # GPU for the canvas.
+  - --device=dri
+  # Textures live all over the home folder (mods, Steam library), and the
+  # recent-files list needs to reopen them without a file picker.
+  - --filesystem=home
+  # Bazzite mounts extra game drives here.
+  - --filesystem=/run/media
+modules:
+  - name: malen
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/malen/cargo
+        RUSTUP_HOME: /run/build/malen/rustup
+    build-commands:
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.97.0 --no-modify-path
+      - /run/build/malen/cargo/bin/cargo build --release --locked
+      - install -Dm755 target/release/malen /app/bin/malen
+      - install -Dm644 flatpak/io.github.thequartzite.Malen.desktop /app/share/applications/io.github.thequartzite.Malen.desktop
+      - install -Dm644 flatpak/io.github.thequartzite.Malen.metainfo.xml /app/share/metainfo/io.github.thequartzite.Malen.metainfo.xml
+      - install -Dm644 flatpak/io.github.thequartzite.Malen.svg /app/share/icons/hicolor/scalable/apps/io.github.thequartzite.Malen.svg
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - flatpak/build-dir
+          - flatpak/repo
+          - flatpak/.flatpak-builder

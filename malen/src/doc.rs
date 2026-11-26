@@ -1,0 +1,363 @@
+//! An open image tab: the document plus its history, file info, view, and
+//! the GPU texture that shows it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, Vec2};
+use image::RgbaImage;
+
+use crate::document::{DocState, composite_region};
+use crate::history::History;
+use crate::io::FileKind;
+use crate::io::dds::DdsOptions;
+
+/// Which part of the image the canvas shows. Painting in a single-channel
+/// view writes only that channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ChannelView {
+    /// Normal view, transparency shown as a checkerboard.
+    #[default]
+    All,
+    /// Colour only, ignoring alpha.
+    Rgb,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+
+impl ChannelView {
+    pub const ALL: [ChannelView; 6] = [
+        ChannelView::All,
+        ChannelView::Rgb,
+        ChannelView::Red,
+        ChannelView::Green,
+        ChannelView::Blue,
+        ChannelView::Alpha,
+    ];
+
+    pub fn short(self) -> &'static str {
+        match self {
+            ChannelView::All => "RGBA",
+            ChannelView::Rgb => "RGB",
+            ChannelView::Red => "R",
+            ChannelView::Green => "G",
+            ChannelView::Blue => "B",
+            ChannelView::Alpha => "A",
+        }
+    }
+
+    /// The single channel index this view edits, if any.
+    pub fn channel(self) -> Option<usize> {
+        match self {
+            ChannelView::Red => Some(0),
+            ChannelView::Green => Some(1),
+            ChannelView::Blue => Some(2),
+            ChannelView::Alpha => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Which channels adjustments touch in this view.
+    pub fn channel_mask(self) -> [bool; 4] {
+        match self.channel() {
+            Some(c) => {
+                let mut m = [false; 4];
+                m[c] = true;
+                m
+            }
+            None => [true, true, true, false],
+        }
+    }
+}
+
+pub struct View {
+    pub zoom: f32,
+    /// Screen offset of the image's top-left corner from the canvas area's top-left.
+    pub offset: Vec2,
+    /// Fit the image to the window for this many more frames. More than one
+    /// because panel sizes settle over the first frames after opening.
+    pub needs_fit: u8,
+}
+
+pub struct Doc {
+    pub state: DocState,
+    pub history: History,
+    pub path: Option<PathBuf>,
+    pub kind: Option<FileKind>,
+    pub name: String,
+    saved_id: Option<u64>,
+    pub labels: [String; 4],
+    /// DDS options for this image (from the file it came from, or its last save).
+    pub dds: Option<DdsOptions>,
+    pub view: View,
+    pub channel_view: ChannelView,
+
+    composite: RgbaImage,
+    texture: Option<TextureHandle>,
+    /// Region of the display that needs recompositing; exclusive end.
+    dirty: Option<(u32, u32, u32, u32)>,
+    outline: (usize, Arc<Vec<[(f32, f32); 2]>>),
+    pub thumbs_dirty: bool,
+    pub thumb: Option<TextureHandle>,
+    pub layer_thumbs: Vec<TextureHandle>,
+}
+
+impl Doc {
+    pub fn new(state: DocState, name: String, history_name: &str) -> Self {
+        let (w, h) = (state.width, state.height);
+        Doc {
+            history: History::new(history_name, state.clone()),
+            state,
+            path: None,
+            kind: None,
+            name,
+            saved_id: None,
+            labels: Default::default(),
+            dds: None,
+            view: View {
+                zoom: 1.0,
+                offset: Vec2::ZERO,
+                needs_fit: 3,
+            },
+            channel_view: ChannelView::All,
+            composite: RgbaImage::new(w, h),
+            texture: None,
+            dirty: Some((0, 0, w, h)),
+            outline: (0, Arc::new(Vec::new())),
+            thumbs_dirty: true,
+            thumb: None,
+            layer_thumbs: Vec::new(),
+        }
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_id = Some(self.history.current_id());
+    }
+
+    /// True when there are changes since the last save (or it was never saved).
+    pub fn is_modified(&self) -> bool {
+        match self.saved_id {
+            Some(id) => id != self.history.current_id(),
+            // A new image counts as modified once anything was done to it.
+            None => self.path.is_some() || self.history.current_id() != 0,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        if self.is_modified() {
+            format!("{}*", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Record the current state as a history step.
+    pub fn commit(&mut self, name: &str) {
+        self.history.push(name, self.state.clone());
+        self.thumbs_dirty = true;
+    }
+
+    /// Throw away uncommitted changes (cancelled dialog or drag).
+    pub fn revert(&mut self) {
+        self.state = self.history.current().clone();
+        self.redraw_all();
+    }
+
+    pub fn undo(&mut self) {
+        if self.history.can_undo() {
+            let i = self.history.index() - 1;
+            self.jump(i);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if self.history.can_redo() {
+            let i = self.history.index() + 1;
+            self.jump(i);
+        }
+    }
+
+    pub fn jump(&mut self, i: usize) {
+        if let Some(st) = self.history.jump(i) {
+            self.state = st;
+            self.redraw_all();
+            self.thumbs_dirty = true;
+        }
+    }
+
+    pub fn redraw_all(&mut self) {
+        self.dirty = Some((0, 0, self.state.width, self.state.height));
+    }
+
+    pub fn redraw(&mut self, r: (u32, u32, u32, u32)) {
+        let (w, h) = (self.state.width, self.state.height);
+        let r = (r.0.min(w), r.1.min(h), r.2.min(w), r.3.min(h));
+        self.dirty = Some(match self.dirty {
+            None => r,
+            Some((a, b, c, d)) => (a.min(r.0), b.min(r.1), c.max(r.2), d.max(r.3)),
+        });
+    }
+
+    pub fn set_channel_view(&mut self, v: ChannelView) {
+        if self.channel_view != v {
+            self.channel_view = v;
+            self.redraw_all();
+        }
+    }
+
+    pub fn composite(&self) -> &RgbaImage {
+        &self.composite
+    }
+
+    /// Bring the GPU texture up to date and return it.
+    pub fn texture(&mut self, ctx: &egui::Context) -> &TextureHandle {
+        let (w, h) = (self.state.width, self.state.height);
+        let size_changed = self.composite.dimensions() != (w, h);
+        if size_changed {
+            self.composite = RgbaImage::new(w, h);
+            self.dirty = Some((0, 0, w, h));
+        }
+        let full = self
+            .texture
+            .as_ref()
+            .is_none_or(|t| t.size() != [w as usize, h as usize]);
+        if full {
+            self.dirty = Some((0, 0, w, h));
+        }
+        if let Some((x0, y0, x1, y1)) = self.dirty.take().filter(|r| r.0 < r.2 && r.1 < r.3) {
+            composite_region(&self.state.layers, &mut self.composite, x0, y0, x1, y1);
+            let img = self.display_region(x0, y0, x1, y1);
+            let opts = TextureOptions {
+                magnification: egui::TextureFilter::Nearest,
+                minification: egui::TextureFilter::Linear,
+                ..TextureOptions::NEAREST
+            };
+            match (&mut self.texture, full) {
+                (Some(t), false) => t.set_partial([x0 as usize, y0 as usize], img, opts),
+                _ => self.texture = Some(ctx.load_texture("canvas", img, opts)),
+            }
+        }
+        self.texture.as_ref().expect("texture exists after update")
+    }
+
+    fn display_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> ColorImage {
+        let (rw, rh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let mut buf = Vec::with_capacity(rw * rh * 4);
+        let src = self.composite.as_raw();
+        let w = self.composite.width() as usize;
+        for y in y0 as usize..y1 as usize {
+            let row = &src[(y * w + x0 as usize) * 4..(y * w + x1 as usize) * 4];
+            match self.channel_view {
+                ChannelView::All => buf.extend_from_slice(row),
+                ChannelView::Rgb => {
+                    for p in row.chunks_exact(4) {
+                        buf.extend_from_slice(&[p[0], p[1], p[2], 255]);
+                    }
+                }
+                v => {
+                    let c = v.channel().unwrap();
+                    for p in row.chunks_exact(4) {
+                        buf.extend_from_slice(&[p[c], p[c], p[c], 255]);
+                    }
+                }
+            }
+        }
+        ColorImage::from_rgba_unmultiplied([rw, rh], &buf)
+    }
+
+    /// Selection outline segments in image coordinates, cached per selection.
+    pub fn outline(&mut self) -> Arc<Vec<[(f32, f32); 2]>> {
+        match &self.state.selection {
+            None => Arc::new(Vec::new()),
+            Some(m) => {
+                let key = Arc::as_ptr(m) as usize;
+                if self.outline.0 != key {
+                    self.outline = (key, Arc::new(m.outline()));
+                }
+                self.outline.1.clone()
+            }
+        }
+    }
+
+    /// Refresh tab and layer thumbnails (after a change has been committed).
+    pub fn update_thumbs(&mut self, ctx: &egui::Context) {
+        if !self.thumbs_dirty {
+            return;
+        }
+        self.thumbs_dirty = false;
+        let make = |img: &RgbaImage, size: u32| {
+            let (w, h) = img.dimensions();
+            let s = size as f32 / w.max(h) as f32;
+            let (tw, th) = (
+                ((w as f32 * s) as u32).max(1),
+                ((h as f32 * s) as u32).max(1),
+            );
+            let t = image::imageops::thumbnail(img, tw, th);
+            ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], t.as_raw())
+        };
+        let flat = self.state.flatten();
+        let img = make(&flat, 48);
+        match &mut self.thumb {
+            Some(t) => t.set(img, TextureOptions::LINEAR),
+            None => self.thumb = Some(ctx.load_texture("tab-thumb", img, TextureOptions::LINEAR)),
+        }
+        self.layer_thumbs = self
+            .state
+            .layers
+            .iter()
+            .map(|l| ctx.load_texture("layer-thumb", make(&l.pixels, 40), TextureOptions::LINEAR))
+            .collect();
+    }
+
+    pub fn image_to_screen(&self, canvas_min: egui::Pos2, p: (f32, f32)) -> egui::Pos2 {
+        canvas_min + self.view.offset + Vec2::new(p.0, p.1) * self.view.zoom
+    }
+
+    pub fn screen_to_image(&self, canvas_min: egui::Pos2, p: egui::Pos2) -> (f32, f32) {
+        let v = (p - canvas_min - self.view.offset) / self.view.zoom;
+        (v.x, v.y)
+    }
+
+    pub fn fit(&mut self, area: Vec2) {
+        let (w, h) = (self.state.width as f32, self.state.height as f32);
+        let z = ((area.x - 20.0) / w)
+            .min((area.y - 20.0) / h)
+            .min(1.0)
+            .max(0.01);
+        self.view.zoom = z;
+        self.view.offset = (area - Vec2::new(w, h) * z) / 2.0;
+        self.view.needs_fit = self.view.needs_fit.saturating_sub(1);
+    }
+
+    /// Zoom to `z`, keeping the image point under `anchor` (canvas-relative) still.
+    pub fn zoom_to(&mut self, z: f32, anchor: Vec2) {
+        let z = z.clamp(0.01, 64.0);
+        let k = z / self.view.zoom;
+        self.view.offset = anchor - (anchor - self.view.offset) * k;
+        self.view.zoom = z;
+    }
+}
+
+pub const ZOOM_STEPS: [f32; 24] = [
+    0.02, 0.03, 0.05, 0.0625, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1.0, 1.5, 2.0, 3.0,
+    4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 24.0, 32.0,
+];
+
+pub fn zoom_step(z: f32, up: bool) -> f32 {
+    if up {
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|&s| s > z * 1.001)
+            .unwrap_or(64.0)
+    } else {
+        ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&s| s < z * 0.999)
+            .unwrap_or(0.01)
+    }
+}

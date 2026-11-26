@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.thequartzite.Malen</id>
+  <name>Malen.org</name>
+  <summary>Paint and edit Transport Fever 3 textures</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <description>
+    <p>
+      A small, fast image editor with a familiar classic layout, tuned for
+      reskinning Transport Fever 3: DDS and TGA in and out, alpha you can see
+      and paint, channel tools, and power-of-two sizes.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.thequartzite.Malen.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-26"/>
+  </releases>
+</component>

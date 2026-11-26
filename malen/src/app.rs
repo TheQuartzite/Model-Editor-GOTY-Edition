@@ -1,0 +1,963 @@
+//! The main window: state, menus, keyboard shortcuts, and the commands
+//! they run. Panels, the canvas and dialogs live in their own modules.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eframe::egui::{self, Key, Modifiers};
+use image::RgbaImage;
+
+use crate::adjust::{self, Adjustment, ChannelOp};
+use crate::canvas::Drag;
+use crate::dialogs::Dialog;
+use crate::doc::{ChannelView, Doc};
+use crate::document::{DocState, Layer};
+use crate::io::{self, FileKind};
+use crate::paint::{self, Ink};
+use crate::selection::Mask;
+use crate::settings::{Settings, Tool};
+
+pub struct MalenApp {
+    pub docs: Vec<Doc>,
+    pub current: usize,
+    pub settings: Settings,
+    pub dialog: Option<Dialog>,
+    pub drag: Option<Drag>,
+    pub clipboard: Option<RgbaImage>,
+    pub status: Option<(String, f64)>,
+    pub checker: Option<egui::TextureHandle>,
+    pub quit_confirmed: bool,
+    pub cursor_px: Option<(i64, i64)>,
+}
+
+impl MalenApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
+        let settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "settings"))
+            .unwrap_or_default();
+        let mut app = MalenApp {
+            docs: Vec::new(),
+            current: 0,
+            settings,
+            dialog: None,
+            drag: None,
+            clipboard: None,
+            status: None,
+            checker: None,
+            quit_confirmed: false,
+            cursor_px: None,
+        };
+        for f in files {
+            app.open_path(&f);
+        }
+        app
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    pub fn doc(&self) -> Option<&Doc> {
+        self.docs.get(self.current)
+    }
+
+    pub fn doc_mut(&mut self) -> Option<&mut Doc> {
+        self.docs.get_mut(self.current)
+    }
+
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), now()));
+    }
+
+    pub fn error(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        eprintln!("malen: {msg}");
+        self.dialog = Some(Dialog::Message {
+            title: "Something went wrong".into(),
+            text: msg,
+        });
+    }
+
+    /// Run an edit on the current document and record it in history.
+    pub fn edit(&mut self, name: &str, f: impl FnOnce(&mut DocState)) {
+        if let Some(doc) = self.doc_mut() {
+            f(&mut doc.state);
+            doc.state.active = doc
+                .state
+                .active
+                .min(doc.state.layers.len().saturating_sub(1));
+            doc.redraw_all();
+            doc.commit(name);
+        }
+    }
+
+    pub fn ink_color(&self, secondary: bool) -> [u8; 4] {
+        if secondary {
+            self.settings.secondary
+        } else {
+            self.settings.primary
+        }
+    }
+
+    // ------------------------------------------------------------ files
+
+    pub fn new_image(&mut self, w: u32, h: u32, fill: [u8; 4]) {
+        let st = DocState::new(Layer::new(
+            "Background",
+            RgbaImage::from_pixel(w, h, image::Rgba(fill)),
+        ));
+        let n = self.docs.iter().filter(|d| d.path.is_none()).count() + 1;
+        self.docs
+            .push(Doc::new(st, format!("Untitled {n}"), "New Image"));
+        self.current = self.docs.len() - 1;
+    }
+
+    pub fn open_dialog(&mut self) {
+        let mut d = rfd::FileDialog::new()
+            .set_title("Open image")
+            .add_filter("All images", &io::ALL_EXTENSIONS);
+        for k in FileKind::ALL {
+            d = d.add_filter(k.name(), k.extensions());
+        }
+        if let Some(dir) = &self.settings.last_folder {
+            d = d.set_directory(dir);
+        }
+        if let Some(files) = d.pick_files() {
+            for f in files {
+                self.open_path(&f);
+            }
+        }
+    }
+
+    pub fn open_path(&mut self, path: &Path) {
+        // Already open? Just switch to it.
+        if let Some(i) = self
+            .docs
+            .iter()
+            .position(|d| d.path.as_deref() == Some(path))
+        {
+            self.current = i;
+            return;
+        }
+        match io::load(path) {
+            Ok(loaded) => {
+                let mut doc = Doc::new(loaded.state, file_name(path), "Open Image");
+                doc.path = Some(path.to_path_buf());
+                doc.kind = FileKind::from_path(path);
+                doc.labels = loaded.channel_labels;
+                if let Some(fmt) = loaded.dds_format {
+                    doc.dds = Some(io::dds::DdsOptions {
+                        format: fmt,
+                        ..self.settings.save.dds
+                    });
+                }
+                doc.mark_saved();
+                self.docs.push(doc);
+                self.current = self.docs.len() - 1;
+                self.remember(path);
+            }
+            Err(e) => {
+                self.settings.recent.retain(|r| r != path);
+                self.error(e);
+            }
+        }
+    }
+
+    fn remember(&mut self, path: &Path) {
+        self.settings.add_recent(path.to_path_buf());
+        if let Some(dir) = path.parent() {
+            self.settings.last_folder = Some(dir.to_path_buf());
+        }
+    }
+
+    /// Save the current image. Asks for a file name when it has none (or
+    /// `save_as`), then shows the format's options when it has any.
+    pub fn save(&mut self, idx: usize, save_as: bool, close_after: bool) {
+        let Some(doc) = self.docs.get(idx) else {
+            return;
+        };
+        let target = match (&doc.path, doc.kind, save_as) {
+            (Some(p), Some(k), false) => Some((p.clone(), k, false)),
+            _ => {
+                let stem = doc
+                    .path
+                    .as_deref()
+                    .map(io::layer_name)
+                    .unwrap_or_else(|| doc.name.clone());
+                // DDS is the default for a first save; Save As keeps the current format.
+                let default_kind = if save_as {
+                    doc.kind.unwrap_or(FileKind::Dds)
+                } else {
+                    FileKind::Dds
+                };
+                let mut d = rfd::FileDialog::new()
+                    .set_title("Save image as")
+                    .set_file_name(format!("{stem}.{}", default_kind.extensions()[0]));
+                d = d.add_filter(default_kind.name(), default_kind.extensions());
+                for k in FileKind::ALL.into_iter().filter(|k| *k != default_kind) {
+                    d = d.add_filter(k.name(), k.extensions());
+                }
+                if let Some(dir) = doc
+                    .path
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .or(self.settings.last_folder.as_deref())
+                {
+                    d = d.set_directory(dir);
+                }
+                d.save_file().map(|mut p| {
+                    let kind = FileKind::from_path(&p).unwrap_or_else(|| {
+                        p.set_extension(default_kind.extensions()[0]);
+                        default_kind
+                    });
+                    (p, kind, true)
+                })
+            }
+        };
+        let Some((path, kind, ask)) = target else {
+            return;
+        };
+        if ask && kind.has_options() {
+            let mut opts = self.settings.save;
+            if let Some(dds) = self.docs[idx].dds {
+                opts.dds = dds;
+            }
+            self.dialog = Some(Dialog::SaveOptions {
+                doc: idx,
+                path,
+                kind,
+                opts,
+                close_after,
+            });
+        } else {
+            let mut opts = self.settings.save;
+            if let Some(dds) = self.docs[idx].dds {
+                opts.dds = dds;
+            }
+            self.write_file(idx, &path, kind, opts, close_after);
+        }
+    }
+
+    pub fn write_file(
+        &mut self,
+        idx: usize,
+        path: &Path,
+        kind: FileKind,
+        opts: io::SaveOptions,
+        close_after: bool,
+    ) {
+        let Some(doc) = self.docs.get_mut(idx) else {
+            return;
+        };
+        let flattened = !kind.keeps_layers() && doc.state.layers.len() > 1;
+        match io::save(path, kind, &doc.state, &opts, &doc.labels) {
+            Ok(()) => {
+                doc.path = Some(path.to_path_buf());
+                doc.kind = Some(kind);
+                doc.name = file_name(path);
+                if kind == FileKind::Dds {
+                    doc.dds = Some(opts.dds);
+                }
+                doc.mark_saved();
+                self.settings.save = opts;
+                self.remember(path);
+                let mut msg = format!("Saved {}", path.display());
+                if flattened {
+                    msg.push_str(" (layers flattened in the file; save as .ora to keep them)");
+                }
+                self.notify(msg);
+                if close_after {
+                    self.close_doc(idx, true);
+                }
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Close a tab. Asks first when it has unsaved changes, unless `force`.
+    pub fn close_doc(&mut self, idx: usize, force: bool) {
+        if idx >= self.docs.len() {
+            return;
+        }
+        if !force && self.docs[idx].is_modified() {
+            self.current = idx;
+            self.dialog = Some(Dialog::ConfirmClose { doc: idx });
+            return;
+        }
+        self.drag = None;
+        self.docs.remove(idx);
+        if self.current >= self.docs.len() {
+            self.current = self.docs.len().saturating_sub(1);
+        }
+    }
+
+    // ------------------------------------------------------------ edit
+
+    pub fn undo(&mut self) {
+        self.drag = None;
+        if let Some(d) = self.doc_mut() {
+            d.revert();
+            d.undo();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        self.drag = None;
+        if let Some(d) = self.doc_mut() {
+            d.redo();
+        }
+    }
+
+    pub fn copy(&mut self, merged: bool) -> bool {
+        let Some(doc) = self.doc() else { return false };
+        let st = &doc.state;
+        let src = if merged {
+            st.flatten()
+        } else {
+            (*st.active_layer().pixels).clone()
+        };
+        let (x0, y0, x1, y1) = st.work_bounds();
+        if x0 >= x1 || y0 >= y1 {
+            return false;
+        }
+        let mut out = image::imageops::crop_imm(&src, x0, y0, x1 - x0, y1 - y0).to_image();
+        if let Some(sel) = &st.selection {
+            for (x, y, p) in out.enumerate_pixels_mut() {
+                let k = sel.get(x + x0, y + y0) as u32;
+                p.0[3] = ((p.0[3] as u32 * k) / 255) as u8;
+            }
+        }
+        self.clipboard = Some(out);
+        true
+    }
+
+    pub fn paste_new_layer(&mut self) {
+        let Some(clip) = self.clipboard.clone() else {
+            self.notify("Nothing copied yet");
+            return;
+        };
+        let Some(doc) = self.doc() else {
+            self.paste_new_image();
+            return;
+        };
+        let (w, h) = (doc.state.width, doc.state.height);
+        // Paste back where it came from if a selection is active, else top-left.
+        let (px, py) = doc
+            .state
+            .selection
+            .as_ref()
+            .and_then(|m| m.bounds())
+            .map_or((0, 0), |b| (b.0, b.1));
+        self.edit("Paste", |st| {
+            let mut img = RgbaImage::new(w, h);
+            image::imageops::replace(&mut img, &clip, px as i64, py as i64);
+            let at = st.active + 1;
+            st.layers.insert(at, Layer::new("Pasted", img));
+            st.active = at;
+            st.selection = Some(Arc::new(Mask::rect(
+                w,
+                h,
+                px as i64,
+                py as i64,
+                (px + clip.width()) as i64,
+                (py + clip.height()) as i64,
+            )));
+        });
+        self.settings.tool = Tool::MoveSelected;
+    }
+
+    pub fn paste_new_image(&mut self) {
+        let Some(clip) = self.clipboard.clone() else {
+            self.notify("Nothing copied yet");
+            return;
+        };
+        let st = DocState::new(Layer::new("Background", clip));
+        let n = self.docs.len() + 1;
+        self.docs
+            .push(Doc::new(st, format!("Pasted {n}"), "Paste Into New Image"));
+        self.current = self.docs.len() - 1;
+    }
+
+    pub fn erase_selection(&mut self) {
+        self.edit("Erase Selection", |st| {
+            let m = st
+                .selection
+                .clone()
+                .map(|m| (*m).clone())
+                .unwrap_or_else(|| Mask::full(st.width, st.height));
+            paint::fill_mask(
+                st.active_pixels_mut(),
+                &m,
+                None,
+                Ink::Overwrite([0, 0, 0, 0]),
+            );
+        });
+    }
+
+    pub fn fill_selection(&mut self) {
+        let c = self.settings.primary;
+        let cv = self.doc().map(|d| d.channel_view).unwrap_or_default();
+        self.edit("Fill Selection", |st| {
+            let m = st
+                .selection
+                .clone()
+                .map(|m| (*m).clone())
+                .unwrap_or_else(|| Mask::full(st.width, st.height));
+            let ink = match cv.channel() {
+                Some(ch) => Ink::Channel {
+                    ch,
+                    value: adjust::luma(c),
+                },
+                None => Ink::Overwrite(c),
+            };
+            paint::fill_mask(st.active_pixels_mut(), &m, None, ink);
+        });
+    }
+
+    pub fn select_all(&mut self) {
+        self.edit("Select All", |st| {
+            st.selection = Some(Arc::new(Mask::full(st.width, st.height)))
+        });
+    }
+
+    pub fn deselect(&mut self) {
+        if self.doc().is_some_and(|d| d.state.selection.is_some()) {
+            self.edit("Deselect", |st| st.selection = None);
+        }
+    }
+
+    pub fn invert_selection(&mut self) {
+        self.edit("Invert Selection", |st| {
+            st.selection = match &st.selection {
+                Some(m) => Some(Arc::new(m.inverted())).filter(|m| !m.is_empty()),
+                None => None,
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ image & layers
+
+    pub fn transform_image(&mut self, name: &str, f: impl Fn(&RgbaImage) -> RgbaImage) {
+        self.edit(name, |st| {
+            for l in st.layers.iter_mut() {
+                l.pixels = Arc::new(f(&l.pixels));
+            }
+            st.selection = None;
+            st.width = st.layers[0].pixels.width();
+            st.height = st.layers[0].pixels.height();
+        });
+        if let Some(d) = self.doc_mut() {
+            d.view.needs_fit = 3;
+        }
+    }
+
+    pub fn crop_to_selection(&mut self) {
+        let Some(b) = self
+            .doc()
+            .and_then(|d| d.state.selection.as_ref())
+            .and_then(|m| m.bounds())
+        else {
+            self.notify("Select an area to crop to first");
+            return;
+        };
+        let (x0, y0, x1, y1) = b;
+        self.transform_image("Crop to Selection", |img| {
+            image::imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image()
+        });
+    }
+
+    pub fn flatten(&mut self) {
+        self.edit("Flatten", |st| {
+            let flat = st.flatten();
+            st.layers = vec![Layer::new("Background", flat)];
+            st.active = 0;
+        });
+    }
+
+    pub fn add_layer(&mut self) {
+        self.edit("Add New Layer", |st| {
+            let n = st.layers.len() + 1;
+            let at = st.active + 1;
+            st.layers
+                .insert(at, Layer::blank(format!("Layer {n}"), st.width, st.height));
+            st.active = at;
+        });
+    }
+
+    pub fn delete_layer(&mut self) {
+        if self.doc().is_some_and(|d| d.state.layers.len() > 1) {
+            self.edit("Delete Layer", |st| {
+                st.layers.remove(st.active);
+                st.active = st.active.saturating_sub(1);
+            });
+        }
+    }
+
+    pub fn duplicate_layer(&mut self) {
+        self.edit("Duplicate Layer", |st| {
+            let mut l = st.active_layer().clone();
+            l.name = format!("{} copy", l.name);
+            st.layers.insert(st.active + 1, l);
+            st.active += 1;
+        });
+    }
+
+    pub fn merge_down(&mut self) {
+        if self.doc().is_some_and(|d| d.state.active > 0) {
+            self.edit("Merge Layer Down", |st| {
+                let top = st.layers.remove(st.active);
+                st.active -= 1;
+                let lower = &mut st.layers[st.active];
+                let mut base = lower.clone();
+                base.opacity = 1.0;
+                base.visible = true;
+                let mut out = RgbaImage::new(st.width, st.height);
+                crate::document::composite_region(
+                    &[base, top],
+                    &mut out,
+                    0,
+                    0,
+                    st.width,
+                    st.height,
+                );
+                lower.pixels = Arc::new(out);
+            });
+        }
+    }
+
+    pub fn move_layer(&mut self, up: bool) {
+        let ok = self.doc().is_some_and(|d| {
+            if up {
+                d.state.active + 1 < d.state.layers.len()
+            } else {
+                d.state.active > 0
+            }
+        });
+        if ok {
+            self.edit(
+                if up {
+                    "Move Layer Up"
+                } else {
+                    "Move Layer Down"
+                },
+                |st| {
+                    let to = if up { st.active + 1 } else { st.active - 1 };
+                    st.layers.swap(st.active, to);
+                    st.active = to;
+                },
+            );
+        }
+    }
+
+    pub fn flip_layer(&mut self, horizontal: bool) {
+        self.edit(
+            if horizontal {
+                "Flip Layer Horizontal"
+            } else {
+                "Flip Layer Vertical"
+            },
+            |st| {
+                let img = st.active_pixels_mut();
+                if horizontal {
+                    image::imageops::flip_horizontal_in_place(img);
+                } else {
+                    image::imageops::flip_vertical_in_place(img);
+                }
+            },
+        );
+    }
+
+    pub fn import_layer(&mut self) {
+        if self.doc().is_none() {
+            return;
+        }
+        let mut d = rfd::FileDialog::new()
+            .set_title("Import from file")
+            .add_filter("Images", &io::ALL_EXTENSIONS);
+        if let Some(dir) = &self.settings.last_folder {
+            d = d.set_directory(dir);
+        }
+        let Some(path) = d.pick_file() else { return };
+        match io::load_flat(&path) {
+            Ok(img) => {
+                let name = io::layer_name(&path);
+                self.edit("Import From File", |st| {
+                    let mut canvas = RgbaImage::new(st.width, st.height);
+                    image::imageops::replace(&mut canvas, &img, 0, 0);
+                    st.layers.insert(st.active + 1, Layer::new(name, canvas));
+                    st.active += 1;
+                });
+                if img.dimensions()
+                    != self
+                        .doc()
+                        .map(|d| (d.state.width, d.state.height))
+                        .unwrap_or_default()
+                {
+                    self.notify(
+                        "Imported image is a different size; it was placed at the top-left corner",
+                    );
+                }
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Instant adjustments (no dialog).
+    pub fn quick_adjust(&mut self, adj: Adjustment) {
+        let channels = self
+            .doc()
+            .map(|d| d.channel_view.channel_mask())
+            .unwrap_or([true, true, true, false]);
+        self.edit(adj.name(), |st| {
+            let src = st.active_layer().pixels.clone();
+            let sel = st.selection.clone();
+            adjust::apply(&adj, &src, st.active_pixels_mut(), sel.as_deref(), channels);
+        });
+    }
+
+    pub fn open_adjust_dialog(&mut self, adj: Adjustment) {
+        let Some(doc) = self.doc() else { return };
+        let before = doc.state.active_layer().pixels.clone();
+        let mut channels = doc.channel_view.channel_mask();
+        if !adj.per_channel() {
+            channels = [true, true, true, false];
+        }
+        self.dialog = Some(Dialog::Adjust {
+            adj,
+            before,
+            channels,
+            applied: None,
+        });
+    }
+
+    pub fn channel_op(&mut self, op: ChannelOp) {
+        self.edit(&op.label(), |st| {
+            let sel = st.selection.clone();
+            adjust::channel_op(op, st.active_pixels_mut(), sel.as_deref());
+        });
+    }
+
+    // ------------------------------------------------------------ frame
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.dialog.is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.cancel_dialog();
+            }
+            return;
+        }
+        let cmd = Modifiers::COMMAND;
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        let alt = Modifiers::ALT;
+        // Exact modifier match (from the key event itself), so Ctrl+N and
+        // Ctrl+Shift+N are different shortcuts.
+        let k = |m: Modifiers, key: Key| ctx.input_mut(|i| take_key(i, m, key));
+
+        // Most specific first so Ctrl+Shift+S isn't taken as Ctrl+S.
+        if k(cs, Key::S) {
+            self.save(self.current, true, false);
+        } else if k(cmd, Key::S) {
+            self.save(self.current, false, false);
+        }
+        if k(cmd, Key::O) {
+            self.open_dialog();
+        }
+        if k(cmd, Key::N) {
+            self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+        }
+        if k(cmd, Key::W) && !self.docs.is_empty() {
+            self.close_doc(self.current, false);
+        }
+        if k(cs, Key::Z) || k(cmd, Key::Y) {
+            self.redo();
+        } else if k(cmd, Key::Z) {
+            self.undo();
+        }
+        if self.doc().is_none() {
+            return;
+        }
+        if k(cs, Key::C) {
+            self.copy(true);
+        } else if k(cmd, Key::C) {
+            self.copy(false);
+        }
+        if k(cmd, Key::X) && self.copy(false) {
+            self.erase_selection();
+        }
+        if k(cs, Key::V) {
+            self.paste_new_layer();
+        } else if k(cmd | Modifiers::ALT, Key::V) {
+            self.paste_new_image();
+        } else if k(cmd, Key::V) {
+            self.paste_new_layer();
+        }
+        if k(cmd, Key::A) {
+            self.select_all();
+        }
+        if k(cmd, Key::D) {
+            self.deselect();
+        }
+        if k(cmd, Key::I) {
+            self.invert_selection();
+        }
+        if k(cs, Key::X) {
+            self.crop_to_selection();
+        }
+        if k(cs, Key::F) {
+            self.flatten();
+        }
+        if k(cs, Key::N) {
+            self.add_layer();
+        }
+        if k(cs, Key::D) {
+            self.duplicate_layer();
+        }
+        if k(cmd, Key::M) {
+            self.merge_down();
+        }
+        if k(cs, Key::G) {
+            self.quick_adjust(Adjustment::BlackAndWhite);
+        }
+        if k(cs, Key::I) {
+            self.quick_adjust(Adjustment::Invert);
+        }
+        if k(cs, Key::U) {
+            self.open_adjust_dialog(Adjustment::default_hue_sat());
+        }
+        if k(cmd, Key::L) {
+            self.open_adjust_dialog(Adjustment::default_levels());
+        }
+        if k(cmd, Key::R) {
+            self.dialog = self.doc().map(Dialog::resize);
+        }
+        if k(cs, Key::R) {
+            self.dialog = self.doc().map(Dialog::canvas_size);
+        }
+        if k(cmd, Key::B) {
+            if let Some(d) = self.doc_mut() {
+                d.view.needs_fit = 3;
+            }
+        }
+        if k(cmd, Key::Num0) {
+            if let Some(d) = self.doc_mut() {
+                let anchor = d.view.offset;
+                d.zoom_to(1.0, anchor);
+            }
+        }
+        if k(cmd, Key::Plus) || k(cmd, Key::Equals) {
+            self.zoom_step(true);
+        }
+        if k(cmd, Key::Minus) {
+            self.zoom_step(false);
+        }
+        for (n, key) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if k(alt, key) {
+                if let Some(d) = self.doc_mut() {
+                    d.set_channel_view(ChannelView::ALL[n]);
+                }
+            }
+        }
+        if k(cmd, Key::Tab) {
+            self.current = (self.current + 1) % self.docs.len();
+        }
+
+        // Single-letter keys, only when not typing in a text box.
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if k(Modifiers::NONE, Key::Delete) {
+            self.erase_selection();
+        }
+        if k(Modifiers::NONE, Key::Backspace) {
+            self.fill_selection();
+        }
+        if k(Modifiers::NONE, Key::X) {
+            std::mem::swap(&mut self.settings.primary, &mut self.settings.secondary);
+        }
+        if k(Modifiers::NONE, Key::D) {
+            self.settings.primary = [0, 0, 0, 255];
+            self.settings.secondary = [255, 255, 255, 255];
+        }
+        if k(Modifiers::NONE, Key::A) {
+            // Quick alpha toggle.
+            if let Some(d) = self.doc_mut() {
+                let v = if d.channel_view == ChannelView::Alpha {
+                    ChannelView::All
+                } else {
+                    ChannelView::Alpha
+                };
+                d.set_channel_view(v);
+            }
+        }
+        if k(Modifiers::NONE, Key::OpenBracket) {
+            self.settings.tools.brush_size = (self.settings.tools.brush_size
+                - size_step(self.settings.tools.brush_size))
+            .max(1.0);
+        }
+        if k(Modifiers::NONE, Key::CloseBracket) {
+            self.settings.tools.brush_size = (self.settings.tools.brush_size
+                + size_step(self.settings.tools.brush_size))
+            .min(500.0);
+        }
+        for (letter, key) in [
+            ('S', Key::S),
+            ('M', Key::M),
+            ('Z', Key::Z),
+            ('H', Key::H),
+            ('B', Key::B),
+            ('P', Key::P),
+            ('E', Key::E),
+            ('F', Key::F),
+            ('G', Key::G),
+            ('K', Key::K),
+        ] {
+            if k(Modifiers::NONE, key) {
+                let group = Tool::group(letter);
+                let next = match group.iter().position(|t| *t == self.settings.tool) {
+                    Some(i) => group[(i + 1) % group.len()],
+                    None => group[0],
+                };
+                self.settings.tool = next;
+            }
+        }
+        if k(Modifiers::NONE, Key::Escape) {
+            if let Some(d) = self.drag.take() {
+                let _ = d;
+                if let Some(doc) = self.doc_mut() {
+                    doc.revert();
+                }
+            }
+        }
+    }
+
+    pub fn zoom_step(&mut self, up: bool) {
+        if let Some(d) = self.doc_mut() {
+            let z = crate::doc::zoom_step(d.view.zoom, up);
+            // Zoom around the middle of the visible image area.
+            let anchor = d.view.offset
+                + egui::vec2(d.state.width as f32, d.state.height as f32) * d.view.zoom / 2.0;
+            d.zoom_to(z, anchor);
+        }
+    }
+
+    fn handle_drops_and_close(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        for p in dropped {
+            self.open_path(&p);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed {
+            let unsaved = self.docs.iter().filter(|d| d.is_modified()).count();
+            if unsaved > 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.dialog = Some(Dialog::ConfirmQuit { unsaved });
+            }
+        }
+    }
+
+    fn window_title(&self) -> String {
+        match self.doc() {
+            Some(d) => format!("{} - Malen.org", d.title()),
+            None => "Malen.org".into(),
+        }
+    }
+}
+
+impl eframe::App for MalenApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_drops_and_close(&ctx);
+        self.shortcuts(&ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        egui::Panel::top("tool_options").show(ui, |ui| self.tool_options(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("tools")
+            .resizable(false)
+            .exact_size(84.0)
+            .show(ui, |ui| self.tool_column(ui));
+        egui::Panel::right("panels")
+            .resizable(true)
+            .default_size(260.0)
+            .min_size(200.0)
+            .show(ui, |ui| self.side_panels(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+
+        self.show_dialog(&ctx);
+        if self.drag.is_none() {
+            if let Some(d) = self.doc_mut() {
+                d.update_thumbs(&ctx);
+            }
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "settings", &self.settings);
+    }
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image")
+        .to_string()
+}
+
+pub fn now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Consume a key press whose modifiers match `m` exactly.
+fn take_key(i: &mut egui::InputState, m: Modifiers, key: Key) -> bool {
+    let pos = i.events.iter().position(|e| match e {
+        egui::Event::Key {
+            key: k,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            *k == key
+                && modifiers.shift == m.shift
+                && modifiers.alt == m.alt
+                && modifiers.command == m.command
+        }
+        _ => false,
+    });
+    match pos {
+        Some(p) => {
+            i.events.remove(p);
+            true
+        }
+        None => false,
+    }
+}
+
+fn size_step(s: f32) -> f32 {
+    if s < 10.0 {
+        1.0
+    } else if s < 50.0 {
+        5.0
+    } else {
+        10.0
+    }
+}

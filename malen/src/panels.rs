@@ -1,0 +1,935 @@
+//! Menus, toolbars, the tool column, the right-hand panels, and the status bar.
+
+use eframe::egui::{self, Color32, RichText, Sense, Vec2, vec2};
+
+use crate::adjust::{Adjustment, CHANNEL_NAMES, ChannelOp};
+use crate::app::MalenApp;
+use crate::dialogs::Dialog;
+use crate::doc::ChannelView;
+use crate::document::BlendMode;
+use crate::icons;
+use crate::paint::GradientShape;
+use crate::selection::SelectMode;
+use crate::settings::{GradientMode, PaintMode, SampleFrom, Tool};
+
+impl MalenApp {
+    pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let has_doc = self.doc().is_some();
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.add(egui::Button::new("New…").shortcut_text("Ctrl+N")).clicked() {
+                    self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+                }
+                if ui.add(egui::Button::new("Open…").shortcut_text("Ctrl+O")).clicked() {
+                    self.open_dialog();
+                }
+                ui.menu_button("Open Recent", |ui| {
+                    if self.settings.recent.is_empty() {
+                        ui.label("No recent files");
+                    }
+                    for p in self.settings.recent.clone() {
+                        if ui.button(p.display().to_string()).clicked() {
+                            self.open_path(&p);
+                        }
+                    }
+                    if !self.settings.recent.is_empty() {
+                        ui.separator();
+                        if ui.button("Clear list").clicked() {
+                            self.settings.recent.clear();
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.add_enabled(has_doc, egui::Button::new("Save").shortcut_text("Ctrl+S")).clicked() {
+                    self.save(self.current, false, false);
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Save As…").shortcut_text("Ctrl+Shift+S")).clicked() {
+                    self.save(self.current, true, false);
+                }
+                ui.separator();
+                if ui.add_enabled(has_doc, egui::Button::new("Close").shortcut_text("Ctrl+W")).clicked() {
+                    self.close_doc(self.current, false);
+                }
+                if ui.button("Quit").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+
+            ui.menu_button("Edit", |ui| {
+                let (can_undo, can_redo) = self.doc().map_or((false, false), |d| (d.history.can_undo(), d.history.can_redo()));
+                if ui.add_enabled(can_undo, egui::Button::new("Undo").shortcut_text("Ctrl+Z")).clicked() {
+                    self.undo();
+                }
+                if ui.add_enabled(can_redo, egui::Button::new("Redo").shortcut_text("Ctrl+Y")).clicked() {
+                    self.redo();
+                }
+                ui.separator();
+                if ui.add_enabled(has_doc, egui::Button::new("Cut").shortcut_text("Ctrl+X")).clicked() && self.copy(false) {
+                    self.erase_selection();
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+                    self.copy(false);
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Copy Merged").shortcut_text("Ctrl+Shift+C")).clicked() {
+                    self.copy(true);
+                }
+                let can_paste = self.clipboard.is_some();
+                if ui.add_enabled(can_paste, egui::Button::new("Paste Into New Layer").shortcut_text("Ctrl+V")).clicked() {
+                    self.paste_new_layer();
+                }
+                if ui.add_enabled(can_paste, egui::Button::new("Paste Into New Image").shortcut_text("Ctrl+Alt+V")).clicked() {
+                    self.paste_new_image();
+                }
+                ui.separator();
+                if ui.add_enabled(has_doc, egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
+                    self.select_all();
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Deselect All").shortcut_text("Ctrl+D")).clicked() {
+                    self.deselect();
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Invert Selection").shortcut_text("Ctrl+I")).clicked() {
+                    self.invert_selection();
+                }
+                ui.separator();
+                if ui.add_enabled(has_doc, egui::Button::new("Erase Selection").shortcut_text("Delete")).clicked() {
+                    self.erase_selection();
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Fill Selection").shortcut_text("Backspace")).clicked() {
+                    self.fill_selection();
+                }
+            });
+
+            ui.menu_button("View", |ui| {
+                if ui.add_enabled(has_doc, egui::Button::new("Zoom In").shortcut_text("Ctrl++")).clicked() {
+                    self.zoom_step(true);
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Zoom Out").shortcut_text("Ctrl+-")).clicked() {
+                    self.zoom_step(false);
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Zoom to Window").shortcut_text("Ctrl+B")).clicked() {
+                    if let Some(d) = self.doc_mut() {
+                        d.view.needs_fit = 3;
+                    }
+                }
+                if ui.add_enabled(has_doc, egui::Button::new("Actual Size").shortcut_text("Ctrl+0")).clicked() {
+                    if let Some(d) = self.doc_mut() {
+                        let a = d.view.offset;
+                        d.zoom_to(1.0, a);
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new("Channels").weak());
+                for (n, v) in ChannelView::ALL.into_iter().enumerate() {
+                    let label = match v {
+                        ChannelView::All => "Normal (with transparency)".to_string(),
+                        ChannelView::Rgb => "Colour only (ignore alpha)".to_string(),
+                        _ => {
+                            let c = v.channel().unwrap();
+                            let tag = self.doc().map(|d| d.labels[c].clone()).unwrap_or_default();
+                            if tag.is_empty() { CHANNEL_NAMES[c].to_string() } else { format!("{} ({tag})", CHANNEL_NAMES[c]) }
+                        }
+                    };
+                    let checked = self.doc().is_some_and(|d| d.channel_view == v);
+                    let shortcut = if v == ChannelView::Alpha { format!("Alt+{} or A", n + 1) } else { format!("Alt+{}", n + 1) };
+                    if ui.add_enabled(has_doc, egui::Button::selectable(checked, label).shortcut_text(shortcut)).clicked() {
+                        if let Some(d) = self.doc_mut() {
+                            d.set_channel_view(v);
+                        }
+                    }
+                }
+            });
+
+            ui.menu_button("Image", |ui| {
+                ui.add_enabled_ui(has_doc, |ui| {
+                    if ui.add(egui::Button::new("Crop to Selection").shortcut_text("Ctrl+Shift+X")).clicked() {
+                        self.crop_to_selection();
+                    }
+                    if ui.add(egui::Button::new("Resize…").shortcut_text("Ctrl+R")).clicked() {
+                        self.dialog = self.doc().map(Dialog::resize);
+                    }
+                    if ui.add(egui::Button::new("Canvas Size…").shortcut_text("Ctrl+Shift+R")).clicked() {
+                        self.dialog = self.doc().map(Dialog::canvas_size);
+                    }
+                    ui.separator();
+                    if ui.button("Flip Horizontal").clicked() {
+                        self.transform_image("Flip Image Horizontal", image::imageops::flip_horizontal);
+                    }
+                    if ui.button("Flip Vertical").clicked() {
+                        self.transform_image("Flip Image Vertical", image::imageops::flip_vertical);
+                    }
+                    if ui.button("Rotate 90° Clockwise").clicked() {
+                        self.transform_image("Rotate 90°", image::imageops::rotate90);
+                    }
+                    if ui.button("Rotate 90° Counter-clockwise").clicked() {
+                        self.transform_image("Rotate -90°", image::imageops::rotate270);
+                    }
+                    if ui.button("Rotate 180°").clicked() {
+                        self.transform_image("Rotate 180°", image::imageops::rotate180);
+                    }
+                    ui.separator();
+                    if ui.add(egui::Button::new("Flatten").shortcut_text("Ctrl+Shift+F")).clicked() {
+                        self.flatten();
+                    }
+                });
+            });
+
+            ui.menu_button("Layers", |ui| {
+                ui.add_enabled_ui(has_doc, |ui| {
+                    if ui.add(egui::Button::new("Add New Layer").shortcut_text("Ctrl+Shift+N")).clicked() {
+                        self.add_layer();
+                    }
+                    if ui.button("Delete Layer").clicked() {
+                        self.delete_layer();
+                    }
+                    if ui.add(egui::Button::new("Duplicate Layer").shortcut_text("Ctrl+Shift+D")).clicked() {
+                        self.duplicate_layer();
+                    }
+                    if ui.add(egui::Button::new("Merge Layer Down").shortcut_text("Ctrl+M")).clicked() {
+                        self.merge_down();
+                    }
+                    if ui.button("Import From File…").clicked() {
+                        self.import_layer();
+                    }
+                    ui.separator();
+                    if ui.button("Flip Layer Horizontal").clicked() {
+                        self.flip_layer(true);
+                    }
+                    if ui.button("Flip Layer Vertical").clicked() {
+                        self.flip_layer(false);
+                    }
+                    if ui.button("Move Layer Up").clicked() {
+                        self.move_layer(true);
+                    }
+                    if ui.button("Move Layer Down").clicked() {
+                        self.move_layer(false);
+                    }
+                    ui.separator();
+                    ui.menu_button("Channels", |ui| self.channel_menu(ui));
+                    ui.separator();
+                    if ui.button("Layer Properties…").clicked() {
+                        self.dialog = self.doc().map(Dialog::layer_props);
+                    }
+                });
+            });
+
+            ui.menu_button("Adjustments", |ui| {
+                ui.add_enabled_ui(has_doc, |ui| {
+                    if ui.add(egui::Button::new("Black and White").shortcut_text("Ctrl+Shift+G")).clicked() {
+                        self.quick_adjust(Adjustment::BlackAndWhite);
+                    }
+                    if ui.button("Brightness / Contrast…").clicked() {
+                        self.open_adjust_dialog(Adjustment::default_bc());
+                    }
+                    if ui.add(egui::Button::new("Hue / Saturation…").shortcut_text("Ctrl+Shift+U")).clicked() {
+                        self.open_adjust_dialog(Adjustment::default_hue_sat());
+                    }
+                    if ui.add(egui::Button::new("Invert Colors").shortcut_text("Ctrl+Shift+I")).clicked() {
+                        self.quick_adjust(Adjustment::Invert);
+                    }
+                    if ui.add(egui::Button::new("Levels…").shortcut_text("Ctrl+L")).clicked() {
+                        self.open_adjust_dialog(Adjustment::default_levels());
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("When the canvas shows one channel,\ninvert, levels and brightness/contrast\nchange only that channel.").weak().small());
+                });
+            });
+
+            ui.menu_button("Effects", |ui| {
+                ui.label(RichText::new("Blur, sharpen, noise and more\narrive in phase 2.").weak());
+            });
+
+            ui.menu_button("Help", |ui| {
+                if ui.button("Keyboard Shortcuts").clicked() {
+                    self.dialog = Some(Dialog::Shortcuts);
+                }
+                if ui.button("About Malen.org").clicked() {
+                    self.dialog = Some(Dialog::Message {
+                        title: "About Malen.org".into(),
+                        text: format!(
+                            "Malen.org {}\n\nA small image editor for making Transport Fever 3 textures on Linux.\n\nCrash logs are written to {}",
+                            env!("CARGO_PKG_VERSION"),
+                            crate::crash_log_dir().display()
+                        ),
+                    });
+                }
+            });
+        });
+    }
+
+    fn channel_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Act on the active layer (and selection)")
+                .weak()
+                .small(),
+        );
+        ui.menu_button("Invert Channel", |ui| {
+            for (c, name) in CHANNEL_NAMES.iter().enumerate() {
+                if ui.button(*name).clicked() {
+                    self.channel_op(ChannelOp::Invert(c));
+                }
+            }
+        });
+        ui.menu_button("Greyscale Into Channel", |ui| {
+            for (c, name) in CHANNEL_NAMES.iter().enumerate() {
+                if ui.button(*name).clicked() {
+                    self.channel_op(ChannelOp::FromLuma(c));
+                }
+            }
+        });
+        if ui.button("Copy / Swap / Fill Channels…").clicked() {
+            self.dialog = Some(Dialog::Channels {
+                from: 3,
+                to: 0,
+                fill_ch: 3,
+                fill_value: 255,
+            });
+        }
+        if ui.button("Channel Labels…").clicked() {
+            if let Some(d) = self.doc() {
+                self.dialog = Some(Dialog::Labels {
+                    labels: d.labels.clone(),
+                });
+            }
+        }
+    }
+
+    pub fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let has_doc = self.doc().is_some();
+        ui.horizontal(|ui| {
+            if ui
+                .button("New")
+                .on_hover_text("New image (Ctrl+N)")
+                .clicked()
+            {
+                self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+            }
+            if ui.button("Open").on_hover_text("Open (Ctrl+O)").clicked() {
+                self.open_dialog();
+            }
+            if ui
+                .add_enabled(has_doc, egui::Button::new("Save"))
+                .on_hover_text("Save (Ctrl+S)")
+                .clicked()
+            {
+                self.save(self.current, false, false);
+            }
+            ui.separator();
+            let (u, r) = self.doc().map_or((false, false), |d| {
+                (d.history.can_undo(), d.history.can_redo())
+            });
+            if ui
+                .add_enabled(u, egui::Button::new("Undo"))
+                .on_hover_text("Ctrl+Z")
+                .clicked()
+            {
+                self.undo();
+            }
+            if ui
+                .add_enabled(r, egui::Button::new("Redo"))
+                .on_hover_text("Ctrl+Y")
+                .clicked()
+            {
+                self.redo();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(has_doc, egui::Button::new("Crop to Selection"))
+                .clicked()
+            {
+                self.crop_to_selection();
+            }
+            if ui
+                .add_enabled(has_doc, egui::Button::new("Deselect"))
+                .clicked()
+            {
+                self.deselect();
+            }
+        });
+    }
+
+    pub fn tool_options(&mut self, ui: &mut egui::Ui) {
+        let tool = self.settings.tool;
+        let ts = &mut self.settings.tools;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tool.name()).strong());
+            ui.separator();
+            match tool {
+                Tool::Brush | Tool::Eraser => {
+                    ui.label("Size");
+                    ui.add(egui::DragValue::new(&mut ts.brush_size).range(1.0..=500.0).speed(0.5).suffix(" px"));
+                    ui.add(egui::Slider::new(&mut ts.brush_size, 1.0..=200.0).logarithmic(true).show_value(false));
+                    ui.label("Hardness");
+                    let mut h = ts.hardness * 100.0;
+                    if ui.add(egui::DragValue::new(&mut h).range(0.0..=100.0).suffix("%")).changed() {
+                        ts.hardness = h / 100.0;
+                    }
+                    ui.checkbox(&mut ts.antialias, "Antialiasing");
+                    if tool == Tool::Brush {
+                        paint_mode(ui, &mut ts.paint_mode);
+                    }
+                    ui.label(RichText::new("[ and ] change size").weak().small());
+                }
+                Tool::Pencil => {
+                    ui.label("1 pixel, no antialiasing, replaces pixels.");
+                }
+                Tool::RectSelect | Tool::EllipseSelect | Tool::Lasso | Tool::MagicWand => {
+                    ui.label("Mode");
+                    egui::ComboBox::from_id_salt("selmode").selected_text(ts.select_mode.name()).show_ui(ui, |ui| {
+                        for m in SelectMode::ALL {
+                            ui.selectable_value(&mut ts.select_mode, m, m.name());
+                        }
+                    });
+                    if tool == Tool::MagicWand {
+                        flood_options(ui, ts);
+                    }
+                    ui.label(RichText::new("Ctrl adds, Alt or right-click subtracts").weak().small());
+                }
+                Tool::Bucket => {
+                    flood_options(ui, ts);
+                    paint_mode(ui, &mut ts.paint_mode);
+                }
+                Tool::Gradient => {
+                    egui::ComboBox::from_id_salt("gshape").selected_text(ts.gradient_shape.name()).show_ui(ui, |ui| {
+                        for s in GradientShape::ALL {
+                            ui.selectable_value(&mut ts.gradient_shape, s, s.name());
+                        }
+                    });
+                    ui.selectable_value(&mut ts.gradient_mode, GradientMode::Color, "Colour");
+                    ui.selectable_value(&mut ts.gradient_mode, GradientMode::Transparency, "Transparency");
+                    ui.label(RichText::new("Right-drag swaps the colours").weak().small());
+                }
+                Tool::Picker => {
+                    ui.label("Sample");
+                    ui.selectable_value(&mut ts.sample, SampleFrom::Layer, "Layer");
+                    ui.selectable_value(&mut ts.sample, SampleFrom::Image, "Image");
+                    ui.label(RichText::new("Left click sets primary, right click secondary").weak().small());
+                }
+                Tool::MoveSelected => {
+                    ui.label("Drag to move the selected pixels (the whole layer if nothing is selected).");
+                }
+                Tool::MoveSelection => {
+                    ui.label("Drag to move the selection outline only.");
+                }
+                Tool::Zoom => {
+                    ui.label("Click to zoom in, right-click to zoom out. Ctrl+wheel zooms anywhere.");
+                }
+                Tool::Pan => {
+                    ui.label("Drag to scroll. Middle-drag or Space+drag works with any tool.");
+                }
+            }
+        });
+    }
+
+    pub fn tool_column(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        let size = Vec2::splat(28.0);
+        egui::Grid::new("toolgrid")
+            .spacing(vec2(4.0, 4.0))
+            .show(ui, |ui| {
+                for (i, tool) in Tool::ALL.into_iter().enumerate() {
+                    let selected = self.settings.tool == tool;
+                    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                    let v = ui.style().interact_selectable(&resp, selected);
+                    if selected || resp.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, v.bg_fill);
+                    }
+                    icons::tool_icon(ui.painter(), rect.shrink(4.0), tool, v.fg_stroke.color);
+                    let resp = resp.on_hover_text(format!("{} ({})", tool.name(), tool.key()));
+                    if resp.clicked() {
+                        self.settings.tool = tool;
+                    }
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+        ui.add_space(10.0);
+        ui.separator();
+        // Primary/secondary swatches like a classic paint program.
+        let (rect, _) = ui.allocate_exact_size(vec2(56.0, 50.0), Sense::hover());
+        let sec = egui::Rect::from_min_size(rect.min + vec2(20.0, 18.0), vec2(30.0, 30.0));
+        let pri = egui::Rect::from_min_size(rect.min + vec2(4.0, 2.0), vec2(30.0, 30.0));
+        swatch(ui, sec, self.settings.secondary);
+        swatch(ui, pri, self.settings.primary);
+        ui.label(RichText::new("X swaps\nD resets").weak().small());
+    }
+
+    pub fn side_panels(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::CollapsingHeader::new(RichText::new("Layers").strong())
+                    .default_open(true)
+                    .show(ui, |ui| self.layers_panel(ui));
+                egui::CollapsingHeader::new(RichText::new("History").strong())
+                    .default_open(true)
+                    .show(ui, |ui| self.history_panel(ui));
+                egui::CollapsingHeader::new(RichText::new("Colors").strong())
+                    .default_open(true)
+                    .show(ui, |ui| self.colors_panel(ui));
+            });
+    }
+
+    fn layers_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = self.docs.get_mut(self.current) else {
+            ui.label(RichText::new("No image open").weak());
+            return;
+        };
+        let mut select = None;
+        let mut toggle = None;
+        let mut open_props = false;
+        egui::ScrollArea::vertical()
+            .id_salt("layers")
+            .max_height(260.0)
+            .show(ui, |ui| {
+                for i in (0..doc.state.layers.len()).rev() {
+                    let l = &doc.state.layers[i];
+                    let active = i == doc.state.active;
+                    ui.horizontal(|ui| {
+                        let mut vis = l.visible;
+                        if ui
+                            .checkbox(&mut vis, "")
+                            .on_hover_text("Show / hide")
+                            .changed()
+                        {
+                            toggle = Some(i);
+                        }
+                        if let Some(t) = doc.layer_thumbs.get(i) {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                            ui.painter().rect_filled(r, 0.0, Color32::from_gray(180));
+                            let s = t.size_vec2();
+                            let fit =
+                                egui::Rect::from_center_size(r.center(), s * (40.0 / s.x.max(s.y)));
+                            ui.painter().image(
+                                t.id(),
+                                fit,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                Color32::WHITE,
+                            );
+                        }
+                        let resp = ui.add(
+                            egui::Button::selectable(active, &l.name)
+                                .min_size(vec2(ui.available_width(), 40.0)),
+                        );
+                        if resp.clicked() {
+                            select = Some(i);
+                        }
+                        if resp.double_clicked() {
+                            select = Some(i);
+                            open_props = true;
+                        }
+                    });
+                }
+            });
+        if let Some(i) = select {
+            doc.state.active = i;
+        }
+        if let Some(i) = toggle {
+            doc.state.layers[i].visible = !doc.state.layers[i].visible;
+            doc.redraw_all();
+            doc.commit(if doc.state.layers[i].visible {
+                "Show Layer"
+            } else {
+                "Hide Layer"
+            });
+        }
+
+        // Quick opacity and blend mode for the active layer.
+        let a = doc.state.active;
+        ui.horizontal(|ui| {
+            ui.label("Opacity");
+            let mut op = (doc.state.layers[a].opacity * 255.0).round();
+            let r = ui.add(egui::Slider::new(&mut op, 0.0..=255.0).integer());
+            if r.changed() {
+                doc.state.layers[a].opacity = op / 255.0;
+                doc.redraw_all();
+            }
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                doc.commit("Layer Opacity");
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Blend");
+            let mut blend = doc.state.layers[a].blend;
+            egui::ComboBox::from_id_salt("blend")
+                .selected_text(blend.name())
+                .show_ui(ui, |ui| {
+                    for m in BlendMode::ALL {
+                        ui.selectable_value(&mut blend, m, m.name());
+                    }
+                });
+            if blend != doc.state.layers[a].blend {
+                doc.state.layers[a].blend = blend;
+                doc.redraw_all();
+                doc.commit("Layer Blend Mode");
+            }
+        });
+        if open_props {
+            self.dialog = self.doc().map(crate::dialogs::Dialog::layer_props);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .small_button("Add")
+                .on_hover_text("Add new layer")
+                .clicked()
+            {
+                self.add_layer();
+            }
+            if ui.small_button("Delete").clicked() {
+                self.delete_layer();
+            }
+            if ui.small_button("Duplicate").clicked() {
+                self.duplicate_layer();
+            }
+            if ui.small_button("Merge down").clicked() {
+                self.merge_down();
+            }
+            if ui
+                .small_button("Up")
+                .on_hover_text("Move layer up")
+                .clicked()
+            {
+                self.move_layer(true);
+            }
+            if ui
+                .small_button("Down")
+                .on_hover_text("Move layer down")
+                .clicked()
+            {
+                self.move_layer(false);
+            }
+            if ui.small_button("Properties").clicked() {
+                self.dialog = self.doc().map(Dialog::layer_props);
+            }
+        });
+    }
+
+    fn history_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = self.docs.get_mut(self.current) else {
+            ui.label(RichText::new("No image open").weak());
+            return;
+        };
+        let cur = doc.history.index();
+        let mut jump = None;
+        egui::ScrollArea::vertical()
+            .id_salt("history")
+            .max_height(200.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for (i, name) in doc.history.names().enumerate() {
+                    let text = if i > cur {
+                        RichText::new(name).weak().italics()
+                    } else {
+                        RichText::new(name)
+                    };
+                    if ui
+                        .add(
+                            egui::Button::selectable(i == cur, text)
+                                .min_size(vec2(ui.available_width(), 0.0)),
+                        )
+                        .clicked()
+                    {
+                        jump = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = jump {
+            self.drag = None;
+            doc.revert();
+            doc.jump(i);
+        }
+        ui.label(
+            RichText::new(format!(
+                "{} steps. Click one to go back to it.",
+                doc.history.len()
+            ))
+            .weak()
+            .small(),
+        );
+    }
+
+    fn colors_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Primary");
+            ui.color_edit_button_srgba_unmultiplied(&mut self.settings.primary);
+            ui.label("Secondary");
+            ui.color_edit_button_srgba_unmultiplied(&mut self.settings.secondary);
+            if ui
+                .small_button("Swap")
+                .on_hover_text("Swap primary and secondary (X)")
+                .clicked()
+            {
+                std::mem::swap(&mut self.settings.primary, &mut self.settings.secondary);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Hex");
+            let mut hex = to_hex(self.settings.primary);
+            if ui
+                .add(egui::TextEdit::singleline(&mut hex).desired_width(90.0))
+                .changed()
+            {
+                if let Some(mut c) = from_hex(&hex) {
+                    if hex.trim().trim_start_matches('#').len() == 6 {
+                        c[3] = self.settings.primary[3];
+                    }
+                    self.settings.primary = c;
+                }
+            }
+            ui.label("Alpha");
+            ui.add(egui::DragValue::new(&mut self.settings.primary[3]).range(0..=255));
+        });
+        // A fixed starter palette; click = primary, right-click = secondary.
+        const PALETTE: [[u8; 3]; 24] = [
+            [0, 0, 0],
+            [64, 64, 64],
+            [128, 128, 128],
+            [192, 192, 192],
+            [255, 255, 255],
+            [128, 0, 0],
+            [255, 0, 0],
+            [255, 128, 0],
+            [255, 220, 0],
+            [128, 128, 0],
+            [0, 128, 0],
+            [0, 200, 0],
+            [0, 128, 128],
+            [0, 200, 255],
+            [0, 0, 128],
+            [0, 64, 255],
+            [128, 0, 128],
+            [255, 0, 255],
+            [96, 64, 32],
+            [160, 112, 64],
+            [240, 200, 160],
+            [40, 60, 40],
+            [70, 90, 110],
+            [150, 30, 40],
+        ];
+        egui::Grid::new("palette")
+            .spacing(vec2(2.0, 2.0))
+            .show(ui, |ui| {
+                for (i, c) in PALETTE.iter().enumerate() {
+                    let col = [c[0], c[1], c[2], 255];
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    ui.painter()
+                        .rect_filled(r, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
+                    if resp.clicked() {
+                        self.settings.primary = col;
+                    }
+                    if resp.secondary_clicked() {
+                        self.settings.secondary = col;
+                    }
+                    if i % 12 == 11 {
+                        ui.end_row();
+                    }
+                }
+            });
+    }
+
+    pub fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let Some(doc) = self.docs.get_mut(self.current) else {
+                ui.label("Ready");
+                return;
+            };
+            match self.cursor_px {
+                Some((x, y)) => ui.label(format!("{x}, {y}")),
+                None => ui.label("-"),
+            };
+            ui.separator();
+            if let Some((x0, y0, x1, y1)) = doc.state.selection.as_ref().and_then(|m| m.bounds()) {
+                ui.label(format!("Selection {} × {}", x1 - x0, y1 - y0));
+                ui.separator();
+            }
+            ui.label(format!("{} × {}", doc.state.width, doc.state.height));
+            if !doc.state.width.is_power_of_two() || !doc.state.height.is_power_of_two() {
+                ui.label(RichText::new("not power of two").color(Color32::from_rgb(230, 150, 40)))
+                    .on_hover_text("Game engines usually want sizes like 512, 1024, 2048 or 4096");
+            }
+            ui.separator();
+            if let Some((msg, t)) = &self.status {
+                if crate::app::now() - t < 8.0 {
+                    ui.label(RichText::new(msg).italics());
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut pct = doc.view.zoom * 100.0;
+                let r = ui.add(
+                    egui::Slider::new(&mut pct, 2.0..=3200.0)
+                        .logarithmic(true)
+                        .suffix("%")
+                        .max_decimals(0),
+                );
+                if r.changed() {
+                    let anchor = doc.view.offset
+                        + vec2(doc.state.width as f32, doc.state.height as f32) * doc.view.zoom
+                            / 2.0;
+                    doc.zoom_to(pct / 100.0, anchor);
+                }
+                ui.separator();
+                for v in ChannelView::ALL.into_iter().rev() {
+                    let text = match v.channel() {
+                        Some(c) if !doc.labels[c].is_empty() => {
+                            format!("{}:{}", v.short(), doc.labels[c])
+                        }
+                        _ => v.short().to_string(),
+                    };
+                    if ui
+                        .selectable_label(doc.channel_view == v, text)
+                        .on_hover_text("Channel view (A toggles alpha)")
+                        .clicked()
+                    {
+                        doc.set_channel_view(v);
+                    }
+                }
+                ui.label("View:");
+            });
+        });
+    }
+
+    pub fn central(&mut self, ui: &mut egui::Ui) {
+        if self.docs.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 3.0);
+                    ui.heading("Malen.org");
+                    ui.label("Open a texture (Ctrl+O), drop one onto the window, or start a new image (Ctrl+N).");
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - 160.0).max(0.0) / 2.0);
+                        if ui.button("Open…").clicked() {
+                            self.open_dialog();
+                        }
+                        if ui.button("New…").clicked() {
+                            self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+                        }
+                    });
+                });
+            });
+            return;
+        }
+        // Tab strip with thumbnails.
+        let mut switch = None;
+        let mut close = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("tabs")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, d) in self.docs.iter().enumerate() {
+                        let frame = egui::Frame::group(ui.style())
+                            .fill(if i == self.current {
+                                ui.visuals().selection.bg_fill.gamma_multiply(0.5)
+                            } else {
+                                ui.visuals().faint_bg_color
+                            })
+                            .inner_margin(4.0);
+                        frame.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if let Some(t) = &d.thumb {
+                                    let s = t.size_vec2();
+                                    ui.add(egui::Image::new((t.id(), s * (28.0 / s.x.max(s.y)))));
+                                }
+                                let r = ui.add(egui::Label::new(d.title()).sense(Sense::click()));
+                                if r.clicked() {
+                                    switch = Some(i);
+                                }
+                                if let Some(p) = &d.path {
+                                    r.on_hover_text(p.display().to_string());
+                                }
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Close (Ctrl+W)")
+                                    .clicked()
+                                {
+                                    close = Some(i);
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        if let Some(i) = switch {
+            self.current = i;
+        }
+        if let Some(i) = close {
+            self.close_doc(i, false);
+            return;
+        }
+        if self.docs.is_empty() {
+            return;
+        }
+        self.canvas(ui);
+    }
+}
+
+fn paint_mode(ui: &mut egui::Ui, m: &mut PaintMode) {
+    ui.separator();
+    ui.selectable_value(m, PaintMode::Normal, "Normal")
+        .on_hover_text("Paint over what is there");
+    ui.selectable_value(m, PaintMode::Overwrite, "Overwrite")
+        .on_hover_text("Replace pixels, alpha included");
+}
+
+fn flood_options(ui: &mut egui::Ui, ts: &mut crate::settings::ToolSettings) {
+    ui.separator();
+    ui.selectable_value(&mut ts.contiguous, true, "Contiguous");
+    ui.selectable_value(&mut ts.contiguous, false, "Global");
+    ui.label("Tolerance");
+    let mut t = ts.tolerance * 100.0;
+    if ui
+        .add(
+            egui::Slider::new(&mut t, 0.0..=100.0)
+                .suffix("%")
+                .max_decimals(0),
+        )
+        .changed()
+    {
+        ts.tolerance = t / 100.0;
+    }
+    ui.label("Sample");
+    ui.selectable_value(&mut ts.sample, SampleFrom::Layer, "Layer");
+    ui.selectable_value(&mut ts.sample, SampleFrom::Image, "Image");
+}
+
+fn swatch(ui: &egui::Ui, r: egui::Rect, c: [u8; 4]) {
+    let p = ui.painter();
+    // Checker behind so transparent colours read clearly.
+    let half = r.width() / 2.0;
+    for (i, j) in [(0, 0), (1, 1)] {
+        p.rect_filled(
+            egui::Rect::from_min_size(
+                r.min + vec2(i as f32 * half, j as f32 * half),
+                Vec2::splat(half),
+            ),
+            0.0,
+            Color32::from_gray(150),
+        );
+    }
+    p.rect_filled(
+        r,
+        0.0,
+        Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]),
+    );
+    p.rect_stroke(
+        r,
+        0.0,
+        egui::Stroke::new(1.0, Color32::BLACK),
+        egui::StrokeKind::Outside,
+    );
+}
+
+pub fn to_hex(c: [u8; 4]) -> String {
+    format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+pub fn from_hex(s: &str) -> Option<[u8; 4]> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 && s.len() != 8 {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
+    Some([b(0)?, b(2)?, b(4)?, if s.len() == 8 { b(6)? } else { 255 }])
+}

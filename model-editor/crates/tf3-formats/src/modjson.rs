@@ -1,0 +1,278 @@
+//! `mod.json` (technical definition) and `_metadata/modinfo.json` (what players see).
+//!
+//! Unknown fields are kept as they were, so reading and writing a file never drops
+//! anything the editor doesn't know about.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModJson {
+    pub mod_id: String,
+    pub revision: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<Dependency>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dependency {
+    #[serde(rename = "mod")]
+    pub target: ModRef,
+    /// Shown to the player when the dependency is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_info: Option<DependencyInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_before: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModRef {
+    pub mod_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_max: Option<u32>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl ModJson {
+    pub fn new(mod_id: impl Into<String>) -> Self {
+        ModJson {
+            mod_id: mod_id.into(),
+            revision: 1,
+            dependencies: Vec::new(),
+            extra: Map::new(),
+        }
+    }
+
+    pub fn depends_on(&self, mod_id: &str) -> bool {
+        self.dependencies.iter().any(|d| d.target.mod_id == mod_id)
+    }
+
+    /// Add a required dependency (does nothing if it's already listed).
+    pub fn add_dependency(&mut self, mod_id: &str, display_name: Option<&str>) {
+        if self.depends_on(mod_id) {
+            return;
+        }
+        self.dependencies.push(Dependency {
+            target: ModRef {
+                mod_id: mod_id.to_string(),
+                revision_min: None,
+                revision_max: None,
+                extra: Map::new(),
+            },
+            mod_info: display_name.map(|n| DependencyInfo {
+                display_name: Some(n.to_string()),
+                url: None,
+                extra: Map::new(),
+            }),
+            load_before: Some(true),
+            optional: Some(false),
+            extra: Map::new(),
+        });
+    }
+
+    pub fn to_json(&self) -> String {
+        pretty(self)
+    }
+}
+
+pub const MAX_NAME_LEN: usize = 32;
+pub const MAX_SUMMARY_LEN: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<Author>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Author {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl ModInfo {
+    pub fn to_json(&self) -> String {
+        pretty(self)
+    }
+}
+
+fn pretty<T: Serialize>(v: &T) -> String {
+    let mut s = serde_json::to_string_pretty(v).expect("plain data always serializes");
+    s.push('\n');
+    s
+}
+
+/// Field-by-field check of a `mod.json`, reporting every problem rather than the
+/// first. Returns plain-language messages.
+pub fn check_mod_json(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(obj) = v.as_object() else {
+        return vec!["mod.json must be a JSON object `{ ... }`".into()];
+    };
+    match obj.get("modId") {
+        None => out.push("modId is missing".into()),
+        Some(Value::String(id)) if !crate::names::is_valid_mod_id(id) => out.push(format!(
+            "modId '{id}' may only use a-z, 0-9 and _ (try '{}')",
+            suggest_mod_id(id)
+        )),
+        Some(Value::String(_)) => {}
+        Some(_) => out.push("modId must be a string".into()),
+    }
+    match obj.get("revision") {
+        None => out.push("revision is missing (use 1 for a first release)".into()),
+        Some(r) if r.as_u64().is_none() => out.push("revision must be a whole number".into()),
+        _ => {}
+    }
+    if let Some(deps) = obj.get("dependencies") {
+        match deps.as_array() {
+            None => out.push("dependencies must be a list `[ ... ]`".into()),
+            Some(list) => {
+                for (i, d) in list.iter().enumerate() {
+                    let id = d
+                        .get("mod")
+                        .and_then(|m| m.get("modId"))
+                        .and_then(Value::as_str);
+                    match id {
+                        None => out.push(format!("dependency #{} has no mod.modId", i + 1)),
+                        Some(id) if !crate::names::is_valid_mod_id(id) => out.push(format!(
+                            "dependency #{} names '{id}', which is not a valid modId",
+                            i + 1
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn check_mod_info(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(obj) = v.as_object() else {
+        return vec!["modinfo.json must be a JSON object `{ ... }`".into()];
+    };
+    match obj.get("name").and_then(Value::as_str) {
+        None => out.push("name is missing".into()),
+        Some(n) if n.chars().count() > MAX_NAME_LEN => out.push(format!(
+            "name is {} characters; the limit is {MAX_NAME_LEN}",
+            n.chars().count()
+        )),
+        _ => {}
+    }
+    if let Some(s) = obj.get("summary").and_then(Value::as_str) {
+        if s.chars().count() > MAX_SUMMARY_LEN {
+            out.push(format!(
+                "summary is {} characters; the limit is {MAX_SUMMARY_LEN}",
+                s.chars().count()
+            ));
+        }
+    }
+    out
+}
+
+/// Turn any name into a valid modId: lowercase, other characters become `_`.
+pub fn suggest_mod_id(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while s.contains("__") {
+        s = s.replace("__", "_");
+    }
+    s.trim_matches('_').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = r#"{
+  "modId": "quarter_br218_red",
+  "revision": 1,
+  "severityAdd": "NONE",
+  "dependencies": [
+    { "mod": { "modId": "someone_br218", "revisionMin": 2 }, "modInfo": { "displayName": "BR 218" }, "loadBefore": true }
+  ],
+  "visible": true
+}"#;
+
+    #[test]
+    fn round_trips_unknown_fields() {
+        let m: ModJson = serde_json::from_str(EXAMPLE).unwrap();
+        assert_eq!(m.mod_id, "quarter_br218_red");
+        assert!(m.depends_on("someone_br218"));
+        let again: ModJson = serde_json::from_str(&m.to_json()).unwrap();
+        assert_eq!(again, m);
+        assert!(m.to_json().contains("\"severityAdd\": \"NONE\""));
+    }
+
+    #[test]
+    fn adds_dependencies_once() {
+        let mut m = ModJson::new("quarter_x");
+        m.add_dependency("orig", Some("Original"));
+        m.add_dependency("orig", None);
+        assert_eq!(m.dependencies.len(), 1);
+        assert!(m.to_json().contains("\"mod\": {"));
+    }
+
+    #[test]
+    fn lists_every_problem() {
+        let v: Value = serde_json::from_str(
+            r#"{ "modId": "My Mod", "dependencies": [ {}, { "mod": { "modId": "X" } } ] }"#,
+        )
+        .unwrap();
+        let p = check_mod_json(&v);
+        assert_eq!(p.len(), 4, "{p:?}");
+        assert!(p[0].contains("try 'my_mod'"));
+        let v: Value = serde_json::from_str(&format!(
+            r#"{{ "name": "{}", "summary": "{}" }}"#,
+            "n".repeat(40),
+            "s".repeat(120)
+        ))
+        .unwrap();
+        assert_eq!(check_mod_info(&v).len(), 2);
+    }
+}

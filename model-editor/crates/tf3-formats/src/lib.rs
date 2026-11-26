@@ -1,0 +1,22 @@
+//! Reading, editing and checking Transport Fever 3 mod files.
+//!
+//! - [`lua`]: reads the Lua data files (`.mdl`, `.mtl`, `.msh`) without running them,
+//!   and edits them in place so formatting and comments survive.
+//! - [`mdl`], [`mtl`], [`msh`]: what's inside models, materials and meshes.
+//! - [`path`]: TF3's path forms (`tex/a.dds`, `/x`, `::/x`, `mod_id::/x`) and how to
+//!   rewrite them when a file is copied into another mod (the heart of a repaint).
+//! - [`modjson`]: `mod.json` and `_metadata/modinfo.json`.
+//! - [`workspace`]: finding files in this mod, the base game and other mods.
+//! - [`validate`]: checks a whole mod and lists every problem at once.
+//! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
+
+pub mod lua;
+pub mod mdl;
+pub mod modjson;
+pub mod msh;
+pub mod mtl;
+pub mod names;
+pub mod path;
+pub mod validate;
+pub mod workspace;
+pub mod write;

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- A paint palette with a thumb hole and three colours. -->
+  <circle cx="64" cy="64" r="60" fill="#3c342c"/>
+  <circle cx="64" cy="64" r="55" fill="#eee8dc"/>
+  <circle cx="48.6" cy="89.6" r="11.5" fill="#3c342c"/>
+  <circle cx="38.4" cy="48.6" r="11.5" fill="#d64034"/>
+  <circle cx="66.6" cy="34.6" r="11.5" fill="#f2b632"/>
+  <circle cx="89.6" cy="57.6" r="11.5" fill="#3478d6"/>
+</svg>

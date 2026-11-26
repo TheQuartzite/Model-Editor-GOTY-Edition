@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Malen.org
+GenericName=Image Editor
+Comment=Paint and edit Transport Fever 3 textures
+Exec=malen %F
+Icon=io.github.thequartzite.Malen
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+Keywords=paint;texture;dds;tga;transport fever;
+MimeType=image/x-tga;image/x-targa;image/x-dds;image/vnd-ms.dds;image/png;image/jpeg;image/bmp;image/openraster;
+StartupWMClass=io.github.thequartzite.Malen

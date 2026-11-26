@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.thequartzite.TF3ModelEditor</id>
+  <name>TF3 Model Editor</name>
+  <summary>Repaint Transport Fever 3 vehicles with the Livery Wizard</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>A personal model editor for Transport Fever 3 reskins. The Livery Wizard writes
+    every file a repaint needs, and the validator lists every problem at once.</p>
+  </description>
+  <launchable type="desktop-id">io.github.thequartzite.TF3ModelEditor.desktop</launchable>
+  <url type="homepage">https://github.com/TheQuartzite/TPF3-bits-and-bobs</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-11-26"/>
+  </releases>
+</component>

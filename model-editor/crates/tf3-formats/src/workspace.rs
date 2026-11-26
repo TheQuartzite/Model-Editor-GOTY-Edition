@@ -127,7 +127,7 @@ impl Workspace {
         n
     }
 
-    fn content_root(&self, scope: &Scope) -> Result<PathBuf, String> {
+    pub fn content_root(&self, scope: &Scope) -> Result<PathBuf, String> {
         match scope {
             Scope::Current => Ok(self.current.content_dir()),
             Scope::Mod(id) if self.current_id.as_deref() == Some(id) => {

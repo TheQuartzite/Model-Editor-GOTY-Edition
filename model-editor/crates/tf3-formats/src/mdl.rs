@@ -156,6 +156,23 @@ impl Mdl {
         }
     }
 
+    /// The node holding `metadata.description.name`, for editing.
+    pub fn name_node(&self) -> Option<&crate::lua::Node> {
+        self.description()?.get("name")
+    }
+
+    /// The nodes holding `metadata.availability.yearFrom` / `yearTo`, for editing.
+    pub fn availability_nodes(&self) -> (Option<&crate::lua::Node>, Option<&crate::lua::Node>) {
+        let a = self
+            .table()
+            .get_table("metadata")
+            .and_then(|m| m.get_table("availability"));
+        (
+            a.and_then(|a| a.get("yearFrom")),
+            a.and_then(|a| a.get("yearTo")),
+        )
+    }
+
     fn description(&self) -> Option<&Table> {
         self.table().get_table("metadata")?.get_table("description")
     }

@@ -181,6 +181,22 @@ impl LuaFile {
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
         line_col(&self.src, offset)
     }
+
+    /// Every string value in the returned table (including inside simple calls),
+    /// in file order. Table keys are not included.
+    pub fn all_strings(&self) -> Vec<(&str, Span)> {
+        fn visit<'a>(n: &'a Node, out: &mut Vec<(&'a str, Span)>) {
+            match &n.value {
+                Value::Str(s) => out.push((s, n.span)),
+                Value::Table(t) => t.entries.iter().for_each(|e| visit(&e.value, out)),
+                Value::Call { args, .. } => args.iter().for_each(|a| visit(a, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        visit(&self.root, &mut out);
+        out
+    }
 }
 
 pub fn line_col(src: &str, offset: usize) -> (usize, usize) {

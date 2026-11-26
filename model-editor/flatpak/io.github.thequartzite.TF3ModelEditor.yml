@@ -1,0 +1,41 @@
+# Flatpak build for the TF3 model editor. Build and install for your user with:
+#   ./flatpak/build.sh
+# The build downloads Rust crates, so it needs network access (fine for a
+# personal build; not suitable for Flathub as-is).
+id: io.github.thequartzite.TF3ModelEditor
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: tf3-model-editor
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Mods, the Steam library and your art files all live under home.
+  - --filesystem=home
+  # Lets "Open in art app" start the art app outside the sandbox.
+  - --talk-name=org.freedesktop.Flatpak
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+  env:
+    CARGO_HOME: /run/build/tf3-model-editor/cargo
+modules:
+  - name: tf3-model-editor
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --locked -p tf3-model-editor -p tf3me
+      - install -Dm755 target/release/tf3-model-editor /app/bin/tf3-model-editor
+      - install -Dm755 target/release/tf3me /app/bin/tf3me
+      - install -Dm644 flatpak/io.github.thequartzite.TF3ModelEditor.desktop /app/share/applications/io.github.thequartzite.TF3ModelEditor.desktop
+      - install -Dm644 flatpak/io.github.thequartzite.TF3ModelEditor.metainfo.xml /app/share/metainfo/io.github.thequartzite.TF3ModelEditor.metainfo.xml
+      - install -Dm644 flatpak/io.github.thequartzite.TF3ModelEditor.svg /app/share/icons/hicolor/scalable/apps/io.github.thequartzite.TF3ModelEditor.svg
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target

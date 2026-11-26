@@ -1,0 +1,16 @@
+#!/bin/sh
+# AppImage entry point. Runs @MAIN_BIN@ from inside the mounted image.
+# Run the AppImage with a tool name (e.g. `./TF3-Model-Editor.AppImage tf3me
+# check mymod`) to start one of the other bundled binaries instead.
+HERE="$(dirname "$(readlink -f "$0")")"
+case "${1:-}" in
+  ""|*/*|@MAIN_BIN@) ;;
+  *)
+    if [ -f "$HERE/usr/bin/$1" ] && [ -x "$HERE/usr/bin/$1" ]; then
+      tool="$1"
+      shift
+      exec "$HERE/usr/bin/$tool" "$@"
+    fi
+    ;;
+esac
+exec "$HERE/usr/bin/@MAIN_BIN@" "$@"

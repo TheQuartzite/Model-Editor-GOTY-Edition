@@ -9,7 +9,9 @@
 //! - [`workspace`]: finding files in this mod, the base game and other mods.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
+//! - [`livery`]: the Livery Wizard engine that plans every file of a repaint.
 
+pub mod livery;
 pub mod lua;
 pub mod mdl;
 pub mod modjson;

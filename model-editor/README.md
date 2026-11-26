@@ -9,44 +9,111 @@ Plan: [TF3 Model Editor Plan](https://claude.ai/artifact/KLZHrTU6k2wgjJ2G8MF2Tv)
 
 ## Status
 
-**Phase 1 of 6: read, write and validate TF3 files.** No window yet; this is the
-foundation the Livery Wizard (phase 2) is built on, plus a small command-line tool.
+**Phase 2 of 6: the Livery Wizard and the editor window.**
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Read/write `.mdl`, `.mtl`, `mod.json`; validator that lists every problem | done |
-| 2 | Livery Wizard, path picker, safe save with diff + confirm, TF2-style window | next |
-| 3 | 3D preview (LOD strip, age/colour, live texture reload) | |
+| 2 | Livery Wizard, path picker, safe save with preview + confirm, TF2-style window, Flatpak | done |
+| 3 | 3D preview (LOD strip, age/colour, live texture reload) | next |
 | 4 | Automatic icons (`_store`, `_small_icon`, `_icon20`) | |
 | 5 | TF2 comforts (overlays, reference model, templates, batch edits) | |
 | 6 | Optional: FBX import, animations | |
 
-## Try it
+![Main window](docs/screenshots/main-window.png)
+
+## Install (Flatpak, Bazzite)
 
 ```sh
 cd model-editor
+./flatpak/build.sh
+flatpak run io.github.thequartzite.TF3ModelEditor
+```
+
+The build uses the Freedesktop 25.08 runtime and its Rust extension, and downloads
+crates while building. On Bazzite, if `flatpak-builder` isn't installed, the script
+uses the `org.flatpak.Builder` Flatpak instead (`flatpak install flathub org.flatpak.Builder`).
+The app can read and write anywhere in your home folder, which covers mods, the
+Steam library and your art files. It never writes inside the game folder.
+
+To run without Flatpak: `cargo run --release -p tf3-model-editor`.
+
+## The Livery Wizard
+
+Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
+
+1. **Vehicle.** Pick a vehicle from the base game or any installed mod, with search,
+   or browse for a `.mdl`.
+2. **Name.** The in-game name, file name (filled in for you), optional years, your
+   name, and the repaint mod's folder. A new mod gets a mod id and name. Picking an
+   existing repaint mod adds the livery to it.
+3. **Textures.** Every material the vehicle uses, with each texture in plain words
+   (Base colour, Normal, Metal / gloss / AO, Recolour mask). Pick new `.dds`/`.tga`
+   files for the maps you want to change. Everything else keeps using the original.
+4. **Review.** Every file that will be written, marked new / replace / same, with
+   notes. Nothing is written until you press **Write files**. Replacing an existing
+   file needs a tick, and the old copy goes to the backups folder.
+
+It writes:
+
+- a copy of the `.mdl`, with every mesh and material path pointed back at the
+  original (`orig_mod::/vehicle/...` or `::/...`) except the repainted materials;
+  the new name; and any new years;
+- a copy of each repainted `.mtl`, with untouched maps pointing at the original and
+  the new ones at your textures (`tex/<file>_<material>_alb.dds` and so on);
+- your textures, copied into the mod;
+- `mod.json` with a dependency on the original mod (merged if the mod exists);
+- `_metadata/modinfo.json` crediting you as creator and the original author as
+  `BASED_ON` (only for a new mod).
+
+Afterwards the new model opens and the mod is validated. Icons still come from the
+official editor's SCREENSHOT button for now (phase 4 automates them).
+
+The wizard's form is autosaved every few seconds. If the editor closes or crashes,
+the next start offers to resume it. `tf3-model-editor --wizard` opens it directly.
+
+![Livery Wizard, textures step](docs/screenshots/livery-wizard-textures.png)
+![Livery Wizard, review step](docs/screenshots/livery-wizard-review.png)
+
+## The window
+
+Laid out like TF2's model editor: menus and the big **LIVERY WIZARD / VALIDATE /
+SCREENSHOT** buttons along the top, the model tree (LODs → nodes → mesh and material
+slots) on the left, details in the middle, problems at the bottom. Clicking a
+problem's file opens that model. Selecting a material shows its textures by plain
+name. Select one and press Ctrl+E to open it in your art app (set the command in
+Settings).
+
+**Ctrl+K** opens the command menu: type part of any command's name. Every shortcut
+can be changed in Settings → Keyboard shortcuts.
+
+| Command | Default |
+|---|---|
+| Command menu | Ctrl+K |
+| Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
+| Livery Wizard | Ctrl+L |
+| Validate | F5 |
+| Show/hide problems | Ctrl+J |
+| Open texture in art app | Ctrl+E |
+| Settings | Ctrl+, |
+
+Settings (game folder, mods folders, your name, art app, shortcuts) are saved to
+`~/.config/tf3-model-editor/config.json`. The game folder is found automatically in
+the usual Steam locations, including Flatpak Steam.
+
+If the editor crashed last time, a banner shows the crash log's path with an
+**Open log** button.
+
+## Command line
+
+```sh
 cargo build --release
-
-# Check a mod. Point at the game and your mods folder so references into them are checked too.
-./target/release/tf3me validate ~/path/to/my_mod \
-    --game ~/.steam/steam/steamapps/common/"Transport Fever 3" \
-    --mods ~/path/to/mods
-
-# See what's inside a model or material, in plain words.
+./target/release/tf3me validate ~/path/to/my_mod --game ~/.steam/steam/steamapps/common/"Transport Fever 3" --mods ~/path/to/mods
 ./target/release/tf3me inspect ~/path/to/my_mod/content/vehicle/bus/bus.mdl
 ```
 
 `--game` and `--mods` can also come from `TF3_GAME_DIR` and `TF3_MODS_DIR`
-(colon-separated). Exit code is 1 when there are errors, so it works in scripts.
-
-Example output:
-
-```text
-error   content/vehicle/bus/bus.mdl  uses files from mod 'someone_bus', but mod.json doesn't list it as a dependency
-        → add it to "dependencies" in mod.json so the game loads it first
-warning content/vehicle/bus/mat/body_red.mtl:2  texture (Base colour + opacity) "tex/body_red_alb.dds" isn't there, but body_red_alb.tga is
-note    1 reference not checked: the game folder isn't set, so base-game files can't be checked
-```
+(colon-separated). Exit code is 1 when there are errors.
 
 ## What the validator checks
 
@@ -70,6 +137,8 @@ model-editor/
   crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving
   crates/crashlog/      verbose crash logs
   crates/tf3me/         command-line tool
+  crates/editor/        the window (egui), Livery Wizard screens
+  flatpak/              Flatpak manifest, desktop entry, icon, build script
 ```
 
 ### How files are edited
@@ -91,8 +160,8 @@ into helper modules) are kept untouched.
 
 `path::rebase_for_copy` turns a reference in a copied file into one that still points
 to the original, e.g. `mat/body.mtl` in someone's bus becomes
-`someone_bus::/vehicle/bus/mat/body.mtl` in your repaint. This is what the Livery
-Wizard will use.
+`someone_bus::/vehicle/bus/mat/body.mtl` in your repaint. The Livery Wizard
+uses it for every path it copies.
 
 ### Saving
 
@@ -113,4 +182,6 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   meshes, so phase 1 only checks they exist.
 - Icon sizes and folders aren't documented in the pages read so far; phase 4 will pin
   them down from the official editor's output.
-- Flatpak packaging comes with the first window (phase 2).
+- The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
+  fails, the error output is what's needed to fix it.
+- There's no 3D preview yet (phase 3).

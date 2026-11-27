@@ -1,0 +1,35 @@
+# Build x86_64 AppImages of both apps. Download them from the run's
+# "Artifacts" section. Runs on version tags, or by hand from the Actions tab.
+name: AppImages
+
+on:
+  push:
+    tags: ["v*", "malen-v*", "model-editor-v*"]
+  pull_request:
+    paths:
+      - "packaging/appimage/**"
+      - ".github/workflows/appimage.yml"
+  workflow_dispatch:
+
+jobs:
+  appimage:
+    # Oldest supported runner keeps the glibc floor low, so the AppImages run
+    # on older distros as well as Bazzite.
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [malen, model-editor]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.app }}
+      - run: sudo apt-get update && sudo apt-get install -y squashfs-tools
+      - run: packaging/appimage/build-appimage.sh ${{ matrix.app }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app }}-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error

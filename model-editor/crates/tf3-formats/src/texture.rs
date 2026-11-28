@@ -1,0 +1,305 @@
+//! Loading `.dds` and `.tga` textures into plain RGBA8 pixels for the 3D preview.
+//!
+//! Formats seen in the base game: DDS BC1, BC2, BC3, BC4, BC5, BC7, uncompressed
+//! BGRA8/RGBA8/R8, and TGA types 2, 3, 10 and 11. Only the top mip level is read.
+//! Rows come out top row first, exactly as stored.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes, RGBA, top row first.
+    pub pixels: Vec<u8>,
+}
+
+impl fmt::Debug for Rgba {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Rgba({}x{})", self.width, self.height)
+    }
+}
+
+/// What a DDS file holds, in words a crash log reader can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DdsFormat {
+    Bc1,
+    Bc2,
+    Bc3,
+    Bc4,
+    Bc5,
+    Bc7,
+    Bgra8,
+    Rgba8,
+    Bgrx8,
+    R8,
+}
+
+/// Load a texture. If `path` is missing but the same name with the other
+/// extension (`.dds` ↔ `.tga`) exists, that one is used and its path returned.
+pub fn load(path: &Path) -> Result<(Rgba, PathBuf), String> {
+    let actual = if path.is_file() {
+        path.to_path_buf()
+    } else {
+        match crate::validate::swap_texture_ext(path).filter(|p| p.is_file()) {
+            Some(p) => p,
+            None => return Err(format!("{} doesn't exist", path.display())),
+        }
+    };
+    let bytes =
+        std::fs::read(&actual).map_err(|e| format!("can't read {}: {e}", actual.display()))?;
+    let ext = actual
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let img = match ext.as_str() {
+        "dds" => decode_dds(&bytes),
+        "tga" => decode_tga(&bytes),
+        _ => {
+            if bytes.starts_with(b"DDS ") {
+                decode_dds(&bytes)
+            } else {
+                decode_tga(&bytes)
+            }
+        }
+    }
+    .map_err(|e| format!("{}: {e}", actual.display()))?;
+    Ok((img, actual))
+}
+
+pub fn decode_tga(bytes: &[u8]) -> Result<Rgba, String> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Tga)
+        .map_err(|e| format!("not a readable TGA ({e})"))?
+        .to_rgba8();
+    Ok(Rgba {
+        width: img.width(),
+        height: img.height(),
+        pixels: img.into_raw(),
+    })
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+pub fn decode_dds(b: &[u8]) -> Result<Rgba, String> {
+    if b.len() < 128 || &b[0..4] != b"DDS " {
+        return Err("not a DDS file (no 'DDS ' header)".into());
+    }
+    let height = u32_at(b, 12);
+    let width = u32_at(b, 16);
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        return Err(format!("odd DDS size {width}x{height}"));
+    }
+    let pf_flags = u32_at(b, 80);
+    let fourcc = &b[84..88];
+    let bits = u32_at(b, 88);
+    let (rmask, amask) = (u32_at(b, 92), u32_at(b, 104));
+    let mut data_at = 128;
+    let fmt = if pf_flags & 0x4 != 0 {
+        match fourcc {
+            b"DXT1" => DdsFormat::Bc1,
+            b"DXT2" | b"DXT3" => DdsFormat::Bc2,
+            b"DXT4" | b"DXT5" => DdsFormat::Bc3,
+            b"ATI1" | b"BC4U" => DdsFormat::Bc4,
+            b"ATI2" | b"BC5U" => DdsFormat::Bc5,
+            b"DX10" => {
+                if b.len() < 148 {
+                    return Err("DDS DX10 header is cut short".into());
+                }
+                data_at = 148;
+                let dxgi = u32_at(b, 128);
+                match dxgi {
+                    70..=72 => DdsFormat::Bc1,
+                    73..=75 => DdsFormat::Bc2,
+                    76..=78 => DdsFormat::Bc3,
+                    79 | 80 => DdsFormat::Bc4,
+                    82 | 83 => DdsFormat::Bc5,
+                    97..=99 => DdsFormat::Bc7,
+                    27..=29 => DdsFormat::Rgba8,
+                    87 | 90 | 91 => DdsFormat::Bgra8,
+                    88 | 92 | 93 => DdsFormat::Bgrx8,
+                    60 | 61 | 65 => DdsFormat::R8,
+                    other => {
+                        return Err(format!(
+                            "DDS uses DXGI format {other}, which the preview can't decode yet"
+                        ))
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "DDS uses FourCC '{}', which the preview can't decode yet",
+                    String::from_utf8_lossy(other)
+                ))
+            }
+        }
+    } else if bits == 32 && rmask == 0x00ff_0000 {
+        if amask != 0 {
+            DdsFormat::Bgra8
+        } else {
+            DdsFormat::Bgrx8
+        }
+    } else if bits == 32 && rmask == 0x0000_00ff {
+        DdsFormat::Rgba8
+    } else if bits == 8 {
+        DdsFormat::R8
+    } else {
+        return Err(format!(
+            "uncompressed DDS with {bits} bits per pixel (red mask {rmask:#x}) isn't supported yet"
+        ));
+    };
+    let data = &b[data_at..];
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; w * h * 4];
+    let block_bytes = match fmt {
+        DdsFormat::Bc1 | DdsFormat::Bc4 => 8,
+        DdsFormat::Bc2 | DdsFormat::Bc3 | DdsFormat::Bc5 | DdsFormat::Bc7 => 16,
+        _ => 0,
+    };
+    if block_bytes > 0 {
+        let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+        let need = bw * bh * block_bytes;
+        if data.len() < need {
+            return Err(format!(
+                "DDS {fmt:?} {width}x{height} needs {need} bytes of pixel data but has {}",
+                data.len()
+            ));
+        }
+        let mut block = [0u8; 64];
+        for by in 0..bh {
+            for bx in 0..bw {
+                let src = &data[(by * bw + bx) * block_bytes..][..block_bytes];
+                block.fill(0);
+                match fmt {
+                    DdsFormat::Bc1 => bcdec_rs::bc1(src, &mut block, 16),
+                    DdsFormat::Bc2 => bcdec_rs::bc2(src, &mut block, 16),
+                    DdsFormat::Bc3 => bcdec_rs::bc3(src, &mut block, 16),
+                    DdsFormat::Bc7 => bcdec_rs::bc7(src, &mut block, 16),
+                    DdsFormat::Bc4 => {
+                        let mut one = [0u8; 16];
+                        bcdec_rs::bc4(src, &mut one, 4, false);
+                        for (i, v) in one.iter().enumerate() {
+                            block[i * 4..i * 4 + 4].copy_from_slice(&[*v, *v, *v, 255]);
+                        }
+                    }
+                    DdsFormat::Bc5 => {
+                        let mut two = [0u8; 32];
+                        bcdec_rs::bc5(src, &mut two, 8, false);
+                        for i in 0..16 {
+                            block[i * 4..i * 4 + 4].copy_from_slice(&[
+                                two[i * 2],
+                                two[i * 2 + 1],
+                                255,
+                                255,
+                            ]);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                for py in 0..4 {
+                    let y = by * 4 + py;
+                    if y >= h {
+                        break;
+                    }
+                    for px in 0..4 {
+                        let x = bx * 4 + px;
+                        if x >= w {
+                            break;
+                        }
+                        let s = (py * 4 + px) * 4;
+                        out[(y * w + x) * 4..][..4].copy_from_slice(&block[s..s + 4]);
+                    }
+                }
+            }
+        }
+    } else {
+        let bpp = if fmt == DdsFormat::R8 { 1 } else { 4 };
+        if data.len() < w * h * bpp {
+            return Err(format!(
+                "DDS {fmt:?} {width}x{height} needs {} bytes of pixel data but has {}",
+                w * h * bpp,
+                data.len()
+            ));
+        }
+        for i in 0..w * h {
+            let p = &data[i * bpp..];
+            let px = match fmt {
+                DdsFormat::Bgra8 => [p[2], p[1], p[0], p[3]],
+                DdsFormat::Bgrx8 => [p[2], p[1], p[0], 255],
+                DdsFormat::Rgba8 => [p[0], p[1], p[2], p[3]],
+                _ => [p[0], p[0], p[0], 255],
+            };
+            out[i * 4..i * 4 + 4].copy_from_slice(&px);
+        }
+    }
+    Ok(Rgba {
+        width,
+        height,
+        pixels: out,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(
+        w: u32,
+        h: u32,
+        flags: u32,
+        fourcc: &[u8; 4],
+        bits: u32,
+        rmask: u32,
+        amask: u32,
+    ) -> Vec<u8> {
+        let mut b = vec![0u8; 128];
+        b[0..4].copy_from_slice(b"DDS ");
+        b[4..8].copy_from_slice(&124u32.to_le_bytes());
+        b[12..16].copy_from_slice(&h.to_le_bytes());
+        b[16..20].copy_from_slice(&w.to_le_bytes());
+        b[76..80].copy_from_slice(&32u32.to_le_bytes());
+        b[80..84].copy_from_slice(&flags.to_le_bytes());
+        b[84..88].copy_from_slice(fourcc);
+        b[88..92].copy_from_slice(&bits.to_le_bytes());
+        b[92..96].copy_from_slice(&rmask.to_le_bytes());
+        b[104..108].copy_from_slice(&amask.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn decodes_bc1_solid_red() {
+        // One 4x4 block: both endpoints pure red (RGB565 0xF800), all indices 0.
+        let mut b = header(4, 4, 0x4, b"DXT1", 0, 0, 0);
+        b.extend_from_slice(&[0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0]);
+        let img = decode_dds(&b).unwrap();
+        assert_eq!((img.width, img.height), (4, 4));
+        assert_eq!(&img.pixels[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&img.pixels[60..64], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn decodes_uncompressed_bgra_and_odd_sizes() {
+        let mut b = header(2, 1, 0x41, b"\0\0\0\0", 32, 0x00ff_0000, 0xff00_0000);
+        b.extend_from_slice(&[10, 20, 30, 40, 1, 2, 3, 4]);
+        let img = decode_dds(&b).unwrap();
+        assert_eq!(img.pixels, vec![30, 20, 10, 40, 3, 2, 1, 4]);
+
+        // A 6x2 BC1 texture covers 2x1 blocks; the extra columns are dropped.
+        let mut b = header(6, 2, 0x4, b"DXT1", 0, 0, 0);
+        b.extend_from_slice(&[0x1F, 0, 0x1F, 0, 0, 0, 0, 0].repeat(2));
+        let img = decode_dds(&b).unwrap();
+        assert_eq!(img.pixels.len(), 6 * 2 * 4);
+        assert_eq!(&img.pixels[20..24], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn explains_what_it_cannot_read() {
+        let b = header(4, 4, 0x4, b"BC6H", 0, 0, 0);
+        assert!(decode_dds(&b).unwrap_err().contains("BC6H"));
+        assert!(decode_dds(b"nope").is_err());
+        let short = header(8, 8, 0x4, b"DXT5", 0, 0, 0);
+        assert!(decode_dds(&short).unwrap_err().contains("needs 64 bytes"));
+    }
+}

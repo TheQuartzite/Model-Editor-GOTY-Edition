@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+bcdec_rs = "0.2"
+image = { version = "0.25", default-features = false, features = ["tga"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,0 +1,937 @@
+//! The 3D preview: the whole model put together (every node of one LOD, moved into
+//! place, with each part's material and base-colour texture), drawn with OpenGL
+//! inside the egui window.
+//!
+//! Loading happens on a background thread so a big model doesn't freeze the
+//! window. Files are watched: when a texture, material, mesh or the model itself is
+//! saved, the preview reloads and keeps the camera where it was.
+//!
+//! Mouse: left-drag orbits, right- or middle-drag pans, the wheel zooms,
+//! double-click frames the model again.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+
+use eframe::egui::{self, Color32, RichText};
+use eframe::egui_glow;
+use eframe::glow::{self, HasContext};
+use tf3_formats::mdl::Mdl;
+use tf3_formats::scene::{self, ModelLocation, Scene};
+use tf3_formats::texture::Rgba;
+use tf3_formats::workspace::Workspace;
+
+/// What the tree has selected, so matching parts can be lit up.
+#[derive(Clone, PartialEq)]
+pub enum Highlight {
+    None,
+    Mesh(String),
+    Material(String),
+}
+
+struct Camera {
+    target: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+}
+
+impl Camera {
+    fn framing(sc: &Scene) -> Camera {
+        let c = (0..3).map(|k| (sc.bb_min[k] + sc.bb_max[k]) * 0.5);
+        let target: Vec<f32> = c.collect();
+        let r = (0..3)
+            .map(|k| (sc.bb_max[k] - sc.bb_min[k]).powi(2))
+            .sum::<f32>()
+            .sqrt()
+            .max(0.5)
+            * 0.5;
+        Camera {
+            target: [target[0], target[1], target[2]],
+            // Three-quarter view from the front-left, like a store screenshot.
+            yaw: 0.7,
+            pitch: 0.3,
+            distance: r * 2.6,
+        }
+    }
+
+    fn eye(&self) -> [f32; 3] {
+        let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
+        [
+            self.target[0] + self.distance * cp * self.yaw.cos(),
+            self.target[1] + self.distance * cp * self.yaw.sin(),
+            self.target[2] + self.distance * sp,
+        ]
+    }
+}
+
+/// Summary of the loaded scene that the UI needs (the geometry lives on the GPU).
+struct Loaded {
+    lod: usize,
+    lod_count: usize,
+    triangles: usize,
+    parts: usize,
+    size: [f32; 3],
+    problems: Vec<String>,
+    watched: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+}
+
+struct Job {
+    rx: Receiver<Result<Scene, String>>,
+    keep_camera: bool,
+}
+
+pub struct Viewport {
+    gl: Option<Arc<glow::Context>>,
+    renderer: Option<Arc<Mutex<Renderer>>>,
+    renderer_error: Option<String>,
+    source: Option<(Workspace, ModelLocation, Mdl)>,
+    lod: usize,
+    camera: Option<Camera>,
+    loaded: Option<Loaded>,
+    job: Option<Job>,
+    load_error: Option<String>,
+    flip_v: bool,
+    show_grid: bool,
+    show_problems: bool,
+    last_poll: f64,
+}
+
+impl Viewport {
+    pub fn new(gl: Option<Arc<glow::Context>>) -> Self {
+        let (renderer, renderer_error) = match &gl {
+            Some(gl) => match Renderer::new(gl) {
+                Ok(r) => (Some(Arc::new(Mutex::new(r))), None),
+                Err(e) => {
+                    crashlog::action(format!("3D preview: renderer failed: {e}"));
+                    (None, Some(e))
+                }
+            },
+            None => (None, Some("this window has no OpenGL context".into())),
+        };
+        Viewport {
+            gl,
+            renderer,
+            renderer_error,
+            source: None,
+            lod: 0,
+            camera: None,
+            loaded: None,
+            job: None,
+            load_error: None,
+            flip_v: false,
+            show_grid: true,
+            show_problems: false,
+            last_poll: 0.0,
+        }
+    }
+
+    /// Show a new model (resets LOD and camera).
+    pub fn set_model(&mut self, ws: Workspace, file: PathBuf, mdl: Option<Mdl>) {
+        self.clear();
+        let Some(mdl) = mdl else { return };
+        let loc = ModelLocation::find(&ws, &file);
+        self.source = Some((ws, loc, mdl));
+        self.lod = 0;
+        self.start_load(false);
+    }
+
+    pub fn clear(&mut self) {
+        self.source = None;
+        self.loaded = None;
+        self.camera = None;
+        self.job = None;
+        self.load_error = None;
+        if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
+            r.lock().unwrap().clear(gl);
+        }
+    }
+
+    fn start_load(&mut self, keep_camera: bool) {
+        let Some((ws, loc, mdl)) = self.source.clone() else {
+            return;
+        };
+        let lod = self.lod;
+        crashlog::action(format!("3D preview: load {} LOD {lod}", loc.file.display()));
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("preview-load".into())
+            .spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    scene::build(&ws, &loc, &mdl, lod)
+                }))
+                .map_err(|p| {
+                    p.downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_else(|| "unknown panic".into())
+                });
+                let _ = tx.send(r.map_err(|e| format!("loading crashed: {e}")));
+            })
+            .expect("spawn preview loader");
+        self.job = Some(Job { rx, keep_camera });
+    }
+
+    /// Re-read the model file itself (it may have been edited) and reload.
+    fn reload(&mut self) {
+        if let Some((_, loc, mdl)) = self.source.as_mut() {
+            match std::fs::read_to_string(&loc.file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| Mdl::parse(t).map_err(|e| e.to_string()))
+            {
+                Ok(m) => *mdl = m,
+                Err(e) => {
+                    self.load_error = Some(format!("can't re-read the model: {e}"));
+                    return;
+                }
+            }
+        }
+        self.start_load(true);
+    }
+
+    fn poll_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.job else { return };
+        let res = match job.rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Err("the loader stopped unexpectedly".into()),
+        };
+        let keep = job.keep_camera;
+        self.job = None;
+        match res {
+            Ok(sc) => {
+                for p in &sc.problems {
+                    crashlog::action(format!("3D preview problem: {p}"));
+                }
+                crashlog::action(format!(
+                    "3D preview: {} parts, {} triangles, {} textures",
+                    sc.parts.len(),
+                    sc.triangles,
+                    sc.textures.len()
+                ));
+                if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
+                    if let Err(e) = r.lock().unwrap().upload(gl, &sc) {
+                        self.load_error = Some(e);
+                    }
+                }
+                if !keep || self.camera.is_none() {
+                    self.camera = Some(Camera::framing(&sc));
+                }
+                self.loaded = Some(Loaded {
+                    lod: sc.lod,
+                    lod_count: sc.lod_count,
+                    triangles: sc.triangles,
+                    parts: sc.parts.len(),
+                    size: [0, 1, 2].map(|k| sc.bb_max[k] - sc.bb_min[k]),
+                    problems: sc.problems.clone(),
+                    watched: sc.watched.clone(),
+                });
+                self.load_error = None;
+            }
+            Err(e) => {
+                crashlog::action(format!("3D preview: {e}"));
+                self.load_error = Some(e);
+            }
+        }
+    }
+
+    /// Reload when any file the preview read has changed on disk.
+    fn poll_files(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if now - self.last_poll < 1.0 || self.job.is_some() {
+            return;
+        }
+        self.last_poll = now;
+        let Some(l) = &self.loaded else { return };
+        let changed = l
+            .watched
+            .iter()
+            .find(|(p, t)| scene::mtime(p) != *t)
+            .map(|(p, _)| p.clone());
+        if let Some(p) = changed {
+            crashlog::action(format!("3D preview: {} changed, reloading", p.display()));
+            self.reload();
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, highlight: &Highlight) {
+        let ctx = ui.ctx().clone();
+        self.poll_job(&ctx);
+        self.poll_files(&ctx);
+
+        // Toolbar.
+        ui.horizontal(|ui| {
+            ui.strong("3D preview");
+            if let Some(l) = &self.loaded {
+                let mut lod = self.lod;
+                egui::ComboBox::from_id_salt("lod")
+                    .selected_text(format!("LOD {lod}"))
+                    .show_ui(ui, |ui| {
+                        for i in 0..l.lod_count {
+                            ui.selectable_value(&mut lod, i, format!("LOD {i}"));
+                        }
+                    });
+                if lod != self.lod {
+                    self.lod = lod;
+                    self.start_load(true);
+                }
+            }
+            if ui
+                .button("Frame")
+                .on_hover_text("Fit the whole model in view (or double-click the view)")
+                .clicked()
+            {
+                self.camera = None;
+                self.start_load(false);
+            }
+            if ui
+                .button("Reload")
+                .on_hover_text("Read every file again. This also happens by itself when a file is saved.")
+                .clicked()
+            {
+                self.reload();
+            }
+            ui.checkbox(&mut self.show_grid, "Grid");
+            ui.checkbox(&mut self.flip_v, "Flip textures")
+                .on_hover_text("Turn every texture upside down. Use it if a livery shows up mirrored top to bottom, and tell me so the default can be fixed.");
+            if self.job.is_some() {
+                ui.spinner();
+                ui.weak("Loading…");
+            }
+        });
+
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 4.0, Color32::from_gray(28));
+
+        if let Some(e) = &self.renderer_error {
+            centered_text(ui, rect, &format!("3D preview isn't available: {e}"));
+            return;
+        }
+        if self.source.is_none() {
+            centered_text(ui, rect, "Open a model to see it here.");
+            return;
+        }
+
+        if let Some(cam) = self.camera.as_mut() {
+            if response.dragged_by(egui::PointerButton::Primary) {
+                let d = response.drag_delta();
+                cam.yaw -= d.x * 0.01;
+                cam.pitch = (cam.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+            }
+            if response.dragged_by(egui::PointerButton::Secondary)
+                || response.dragged_by(egui::PointerButton::Middle)
+            {
+                let d = response.drag_delta();
+                let s = cam.distance * 0.0015;
+                let (sy, cy) = cam.yaw.sin_cos();
+                // Right and up as seen on screen.
+                let right = [-sy, cy, 0.0];
+                let up = [
+                    -cam.pitch.sin() * cy,
+                    -cam.pitch.sin() * sy,
+                    cam.pitch.cos(),
+                ];
+                for k in 0..3 {
+                    cam.target[k] += (-d.x * right[k] + d.y * up[k]) * s;
+                }
+            }
+            if response.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll != 0.0 {
+                    cam.distance = (cam.distance * (-scroll * 0.002).exp()).clamp(0.05, 5000.0);
+                }
+            }
+            if response.double_clicked() {
+                self.camera = None;
+                self.start_load(false);
+            }
+        }
+
+        if let (Some(cam), Some(r)) = (&self.camera, &self.renderer) {
+            let aspect = rect.width() / rect.height().max(1.0);
+            let near = (cam.distance * 0.01).max(0.01);
+            let proj = perspective(0.75, aspect, near, cam.distance * 20.0 + 100.0);
+            let view = look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]);
+            let frame = Frame {
+                view_proj: mul(&proj, &view),
+                eye: cam.eye(),
+                flip_v: self.flip_v,
+                grid: self.show_grid,
+                highlight: highlight.clone(),
+                time: ui.input(|i| i.time) as f32,
+            };
+            if highlight != &Highlight::None {
+                ctx.request_repaint();
+            }
+            let r = r.clone();
+            ui.painter().add(egui::PaintCallback {
+                rect,
+                callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                    // egui's scissor covers the whole panel; narrow it to the view so
+                    // clearing doesn't wipe the toolbar.
+                    let v = info.viewport_in_pixels();
+                    let c = info.clip_rect_in_pixels();
+                    let x0 = v.left_px.max(c.left_px);
+                    let y0 = v.from_bottom_px.max(c.from_bottom_px);
+                    let x1 = (v.left_px + v.width_px).min(c.left_px + c.width_px);
+                    let y1 = (v.from_bottom_px + v.height_px).min(c.from_bottom_px + c.height_px);
+                    if x1 <= x0 || y1 <= y0 {
+                        return;
+                    }
+                    unsafe {
+                        painter.gl().enable(glow::SCISSOR_TEST);
+                        painter.gl().scissor(x0, y0, x1 - x0, y1 - y0);
+                    }
+                    r.lock().unwrap().paint(painter.gl(), &frame);
+                })),
+            });
+        } else if self.job.is_some() {
+            centered_text(ui, rect, "Putting the model together…");
+        }
+
+        self.overlay(ui, rect);
+    }
+
+    /// Size, triangle count and problems, drawn over the top-left of the view.
+    fn overlay(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let area = rect.shrink(8.0);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        if let Some(e) = &self.load_error {
+            child.colored_label(Color32::LIGHT_RED, e);
+        }
+        let Some(l) = &self.loaded else { return };
+        child.label(
+            RichText::new(format!(
+                "LOD {} of {} · {} parts · {} triangles · {:.2} × {:.2} × {:.2} m",
+                l.lod, l.lod_count, l.parts, l.triangles, l.size[0], l.size[1], l.size[2]
+            ))
+            .color(Color32::from_gray(200))
+            .small(),
+        );
+        if l.problems.is_empty() {
+            return;
+        }
+        let label = format!(
+            "{} problem{} putting it together (click to {})",
+            l.problems.len(),
+            if l.problems.len() == 1 { "" } else { "s" },
+            if self.show_problems { "hide" } else { "show" }
+        );
+        if child
+            .add(
+                egui::Label::new(RichText::new(label).color(Color32::from_rgb(255, 190, 90)))
+                    .sense(egui::Sense::click()),
+            )
+            .clicked()
+        {
+            self.show_problems = !self.show_problems;
+        }
+        if self.show_problems {
+            egui::Frame::new()
+                .fill(Color32::from_black_alpha(190))
+                .inner_margin(6.0)
+                .corner_radius(4.0)
+                .show(&mut child, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(area.height() * 0.5)
+                        .show(ui, |ui| {
+                            for p in &l.problems {
+                                ui.label(RichText::new(format!("• {p}")).small());
+                            }
+                            ui.weak("Missing parts are skipped; everything else is still shown.");
+                        });
+                });
+        }
+    }
+
+    pub fn destroy(&mut self) {
+        if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
+            r.lock().unwrap().destroy(gl);
+        }
+    }
+}
+
+fn centered_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(15.0),
+        Color32::GRAY,
+    );
+}
+
+// ----- Rendering -----
+
+#[derive(Clone)]
+struct Frame {
+    view_proj: [f32; 16],
+    eye: [f32; 3],
+    flip_v: bool,
+    grid: bool,
+    highlight: Highlight,
+    time: f32,
+}
+
+struct GpuPart {
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    vertices: i32,
+    texture: Option<PathBuf>,
+    transparent: bool,
+    mesh_path: String,
+    material_path: Option<String>,
+    /// Centre, for sorting see-through parts back to front.
+    centre: [f32; 3],
+}
+
+pub struct Renderer {
+    program: glow::Program,
+    white: glow::Texture,
+    parts: Vec<GpuPart>,
+    textures: HashMap<PathBuf, glow::Texture>,
+    grid: Option<(glow::VertexArray, glow::Buffer, i32)>,
+}
+
+const VERT: &str = r#"
+in vec3 a_pos;
+in vec3 a_nrm;
+in vec2 a_uv;
+uniform mat4 u_view_proj;
+uniform float u_flip;
+out vec3 v_nrm;
+out vec2 v_uv;
+out vec3 v_pos;
+void main() {
+    v_nrm = a_nrm;
+    v_uv = vec2(a_uv.x, u_flip > 0.5 ? 1.0 - a_uv.y : a_uv.y);
+    v_pos = a_pos;
+    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+}
+"#;
+
+const FRAG: &str = r#"
+in vec3 v_nrm;
+in vec2 v_uv;
+in vec3 v_pos;
+uniform sampler2D u_tex;
+uniform vec4 u_tint;
+uniform float u_lit;
+uniform float u_glow;
+uniform float u_opaque;
+uniform vec3 u_eye;
+out vec4 out_color;
+void main() {
+    vec4 c = texture(u_tex, v_uv) * u_tint;
+    vec3 rgb = c.rgb;
+    if (u_lit > 0.5) {
+        vec3 n = normalize(v_nrm);
+        vec3 to_eye = normalize(u_eye - v_pos);
+        if (dot(n, to_eye) < 0.0) n = -n;
+        vec3 sun = normalize(vec3(0.45, 0.35, 0.82));
+        float d = max(dot(n, sun), 0.0);
+        float sky = 0.5 + 0.5 * n.z;
+        rgb *= 0.30 + 0.15 * sky + 0.70 * d;
+    }
+    rgb = mix(rgb, vec3(1.0, 0.55, 0.1), u_glow);
+    out_color = vec4(rgb, u_opaque > 0.5 ? 1.0 : c.a);
+}
+"#;
+
+impl Renderer {
+    fn new(gl: &glow::Context) -> Result<Self, String> {
+        let sv = egui_glow::ShaderVersion::get(gl);
+        if !sv.is_new_shader_interface() {
+            return Err(format!(
+                "the graphics driver only offers {sv:?}; the preview needs OpenGL 3.3 or OpenGL ES 3.0"
+            ));
+        }
+        let header = format!(
+            "{}\n{}",
+            sv.version_declaration(),
+            if sv.version_declaration().contains(" es") {
+                "precision highp float;"
+            } else {
+                ""
+            }
+        );
+        unsafe {
+            let program = gl.create_program()?;
+            let mut shaders = Vec::new();
+            for (kind, src, name) in [
+                (glow::VERTEX_SHADER, VERT, "vertex"),
+                (glow::FRAGMENT_SHADER, FRAG, "fragment"),
+            ] {
+                let s = gl.create_shader(kind)?;
+                gl.shader_source(s, &format!("{header}\n{src}"));
+                gl.compile_shader(s);
+                if !gl.get_shader_compile_status(s) {
+                    return Err(format!(
+                        "{name} shader didn't compile ({}): {}",
+                        sv.version_declaration(),
+                        gl.get_shader_info_log(s)
+                    ));
+                }
+                gl.attach_shader(program, s);
+                shaders.push(s);
+            }
+            gl.bind_attrib_location(program, 0, "a_pos");
+            gl.bind_attrib_location(program, 1, "a_nrm");
+            gl.bind_attrib_location(program, 2, "a_uv");
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                return Err(format!(
+                    "shaders didn't link: {}",
+                    gl.get_program_info_log(program)
+                ));
+            }
+            for s in shaders {
+                gl.detach_shader(program, s);
+                gl.delete_shader(s);
+            }
+            let white = upload_texture(
+                gl,
+                &Rgba {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![255; 4],
+                },
+            )?;
+            let mut r = Renderer {
+                program,
+                white,
+                parts: Vec::new(),
+                textures: HashMap::new(),
+                grid: None,
+            };
+            r.grid = Some(r.make_grid(gl)?);
+            Ok(r)
+        }
+    }
+
+    fn make_grid(
+        &self,
+        gl: &glow::Context,
+    ) -> Result<(glow::VertexArray, glow::Buffer, i32), String> {
+        let mut v: Vec<f32> = Vec::new();
+        let n = 20;
+        for i in -n..=n {
+            let f = i as f32;
+            let e = n as f32;
+            for (a, b) in [([f, -e], [f, e]), ([-e, f], [e, f])] {
+                for p in [a, b] {
+                    v.extend_from_slice(&[p[0], p[1], 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                }
+            }
+        }
+        let (vao, vbo) = unsafe { make_vao(gl, &v)? };
+        Ok((vao, vbo, (v.len() / 8) as i32))
+    }
+
+    fn clear(&mut self, gl: &glow::Context) {
+        unsafe {
+            for p in self.parts.drain(..) {
+                gl.delete_vertex_array(p.vao);
+                gl.delete_buffer(p.vbo);
+            }
+            for (_, t) in self.textures.drain() {
+                gl.delete_texture(t);
+            }
+        }
+    }
+
+    fn destroy(&mut self, gl: &glow::Context) {
+        self.clear(gl);
+        unsafe {
+            if let Some((vao, vbo, _)) = self.grid.take() {
+                gl.delete_vertex_array(vao);
+                gl.delete_buffer(vbo);
+            }
+            gl.delete_texture(self.white);
+            gl.delete_program(self.program);
+        }
+    }
+
+    fn upload(&mut self, gl: &glow::Context, sc: &Scene) -> Result<(), String> {
+        self.clear(gl);
+        for (path, img) in &sc.textures {
+            let t = unsafe { upload_texture(gl, img)? };
+            self.textures.insert(path.clone(), t);
+        }
+        for p in &sc.parts {
+            let n = p.positions.len();
+            if n < 3 {
+                continue;
+            }
+            let mut v = Vec::with_capacity(n * 8);
+            let mut centre = [0.0f32; 3];
+            for i in 0..n {
+                let pos = p.positions[i];
+                let nrm = p.normals.get(i).copied().unwrap_or_else(|| {
+                    // No normals in the mesh: use the triangle's own.
+                    let t = i / 3 * 3;
+                    face_normal(p.positions[t], p.positions[t + 1], p.positions[t + 2])
+                });
+                let uv = p.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                v.extend_from_slice(&[
+                    pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], uv[0], uv[1],
+                ]);
+                for k in 0..3 {
+                    centre[k] += pos[k] / n as f32;
+                }
+            }
+            let (vao, vbo) = unsafe { make_vao(gl, &v)? };
+            let mat = p.material.map(|i| &sc.materials[i]);
+            self.parts.push(GpuPart {
+                vao,
+                vbo,
+                vertices: n as i32,
+                texture: mat.and_then(|m| m.albedo.clone()),
+                transparent: mat.is_some_and(|m| m.transparent),
+                mesh_path: p.mesh_path.clone(),
+                material_path: mat.map(|m| m.path.clone()),
+                centre,
+            });
+        }
+        Ok(())
+    }
+
+    fn paint(&self, gl: &glow::Context, f: &Frame) {
+        unsafe {
+            gl.clear_color(0.11, 0.115, 0.125, 1.0);
+            gl.clear_depth_f32(1.0);
+            gl.depth_mask(true);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            gl.disable(glow::CULL_FACE);
+            gl.use_program(Some(self.program));
+            let u = |n: &str| gl.get_uniform_location(self.program, n);
+            gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &f.view_proj);
+            gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
+            gl.uniform_3_f32(u("u_eye").as_ref(), f.eye[0], f.eye[1], f.eye[2]);
+            gl.uniform_1_i32(u("u_tex").as_ref(), 0);
+            gl.active_texture(glow::TEXTURE0);
+            let pulse = 0.25 + 0.15 * (f.time * 4.0).sin();
+
+            if f.grid {
+                if let Some((vao, _, n)) = &self.grid {
+                    gl.disable(glow::BLEND);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+                    gl.uniform_4_f32(u("u_tint").as_ref(), 0.25, 0.26, 0.28, 1.0);
+                    gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
+                    gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+                    gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
+                    gl.bind_vertex_array(Some(*vao));
+                    gl.draw_arrays(glow::LINES, 0, *n);
+                }
+            }
+
+            gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
+            let draw = |p: &GpuPart| {
+                let lit_up = match &f.highlight {
+                    Highlight::None => false,
+                    Highlight::Mesh(m) => &p.mesh_path == m,
+                    Highlight::Material(m) => p.material_path.as_ref() == Some(m),
+                };
+                let tex = p
+                    .texture
+                    .as_ref()
+                    .and_then(|t| self.textures.get(t))
+                    .copied();
+                // No texture: plain light grey, or faint grey glass.
+                let tint = match (tex.is_some(), p.transparent) {
+                    (true, _) => [1.0, 1.0, 1.0, 1.0],
+                    (false, false) => [0.75, 0.75, 0.75, 1.0],
+                    (false, true) => [0.6, 0.65, 0.7, 0.35],
+                };
+                gl.uniform_4_f32(u("u_tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
+                gl.uniform_1_f32(u("u_glow").as_ref(), if lit_up { pulse } else { 0.0 });
+                gl.bind_vertex_array(Some(p.vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
+            };
+
+            // Solid parts first, then see-through ones back to front.
+            gl.disable(glow::BLEND);
+            gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
+            self.parts.iter().filter(|p| !p.transparent).for_each(draw);
+
+            let mut glass: Vec<&GpuPart> = self.parts.iter().filter(|p| p.transparent).collect();
+            let d2 = |c: &[f32; 3]| (0..3).map(|k| (c[k] - f.eye[k]).powi(2)).sum::<f32>();
+            glass.sort_by(|a, b| d2(&b.centre).total_cmp(&d2(&a.centre)));
+            gl.enable(glow::BLEND);
+            gl.blend_func_separate(
+                glow::SRC_ALPHA,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
+            gl.depth_mask(false);
+            gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+            glass.into_iter().for_each(draw);
+
+            gl.depth_mask(true);
+            gl.disable(glow::DEPTH_TEST);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+        }
+    }
+}
+
+fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
+    [n[0] / l, n[1] / l, n[2] / l]
+}
+
+unsafe fn make_vao(
+    gl: &glow::Context,
+    v: &[f32],
+) -> Result<(glow::VertexArray, glow::Buffer), String> {
+    let vao = gl.create_vertex_array()?;
+    let vbo = gl.create_buffer()?;
+    gl.bind_vertex_array(Some(vao));
+    gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+    let bytes: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
+    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+    let stride = 8 * 4;
+    gl.enable_vertex_attrib_array(0);
+    gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+    gl.enable_vertex_attrib_array(1);
+    gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
+    gl.enable_vertex_attrib_array(2);
+    gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, stride, 24);
+    gl.bind_vertex_array(None);
+    gl.bind_buffer(glow::ARRAY_BUFFER, None);
+    Ok((vao, vbo))
+}
+
+unsafe fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture, String> {
+    let t = gl.create_texture()?;
+    gl.bind_texture(glow::TEXTURE_2D, Some(t));
+    gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+    gl.tex_image_2d(
+        glow::TEXTURE_2D,
+        0,
+        glow::RGBA8 as i32,
+        img.width as i32,
+        img.height as i32,
+        0,
+        glow::RGBA,
+        glow::UNSIGNED_BYTE,
+        glow::PixelUnpackData::Slice(Some(&img.pixels)),
+    );
+    gl.generate_mipmap(glow::TEXTURE_2D);
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MIN_FILTER,
+        glow::LINEAR_MIPMAP_LINEAR as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MAG_FILTER,
+        glow::LINEAR as i32,
+    );
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
+    gl.bind_texture(glow::TEXTURE_2D, None);
+    Ok(t)
+}
+
+// ----- Small column-major matrix helpers -----
+
+fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut o = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
+}
+
+fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    let f = 1.0 / (fovy * 0.5).tan();
+    let mut m = [0.0; 16];
+    m[0] = f / aspect;
+    m[5] = f;
+    m[10] = (far + near) / (near - far);
+    m[11] = -1.0;
+    m[14] = 2.0 * far * near / (near - far);
+    m
+}
+
+fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
+    let norm = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let f = norm([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
+    let s = norm(cross(f, up));
+    let u = cross(s, f);
+    [
+        s[0],
+        u[0],
+        -f[0],
+        0.0,
+        s[1],
+        u[1],
+        -f[1],
+        0.0,
+        s[2],
+        u[2],
+        -f[2],
+        0.0,
+        -dot(s, eye),
+        -dot(u, eye),
+        dot(f, eye),
+        1.0,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_maths_puts_the_target_in_the_middle() {
+        let eye = [10.0, 0.0, 5.0];
+        let vp = mul(
+            &perspective(0.75, 1.5, 0.1, 100.0),
+            &look_at(eye, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]),
+        );
+        let p = [0.0f32, 0.0, 1.0, 1.0];
+        let clip: Vec<f32> = (0..4)
+            .map(|r| (0..4).map(|k| vp[k * 4 + r] * p[k]).sum())
+            .collect();
+        assert!((clip[0] / clip[3]).abs() < 1e-5);
+        assert!((clip[1] / clip[3]).abs() < 1e-5);
+        let z = clip[2] / clip[3];
+        assert!(z > -1.0 && z < 1.0);
+    }
+}

@@ -9,6 +9,7 @@
 //! - [`workspace`]: finding files in this mod, the base game and other mods.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
+//! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
 //! - [`livery`]: the Livery Wizard engine that plans every file of a repaint.
 
 pub mod livery;
@@ -19,6 +20,8 @@ pub mod msh;
 pub mod mtl;
 pub mod names;
 pub mod path;
+pub mod scene;
+pub mod texture;
 pub mod validate;
 pub mod workspace;
 pub mod write;

@@ -5,6 +5,7 @@
 mod app;
 mod commands;
 mod config;
+mod viewport;
 mod wizard;
 
 fn main() -> eframe::Result {
@@ -16,6 +17,9 @@ fn main() -> eframe::Result {
             .with_app_id("io.github.thequartzite.TF3ModelEditor")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([800.0, 500.0]),
+        // The 3D preview needs a depth buffer. Multisampling is left off: not every
+        // driver offers it, and asking for it can stop the window opening at all.
+        depth_buffer: 24,
         ..Default::default()
     };
     eframe::run_native(

@@ -13,6 +13,7 @@ use tf3_formats::workspace::{Location, Workspace};
 
 use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
+use crate::viewport::{Highlight, Viewport};
 use crate::wizard::{Draft, Wizard, WizardEvent};
 
 struct OpenModel {
@@ -52,6 +53,7 @@ pub struct App {
     crash_banner: Option<PathBuf>,
     resume_banner: Option<Draft>,
     last_autosave_check: f64,
+    viewport: Viewport,
 }
 
 #[derive(Clone)]
@@ -89,6 +91,7 @@ impl App {
             crash_banner: crash,
             resume_banner: resume,
             last_autosave_check: 0.0,
+            viewport: Viewport::new(cc.gl.clone()),
         };
         for arg in std::env::args().skip(1) {
             if arg == "--wizard" {
@@ -186,6 +189,7 @@ impl App {
         if path.is_dir() {
             self.mod_root = Some(path.to_path_buf());
             self.model = None;
+            self.viewport.clear();
             self.refresh_workspace();
             self.validate();
             self.status = format!("Opened mod {}", path.display());
@@ -218,6 +222,11 @@ impl App {
         let mdl = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|t| Mdl::parse(t).map_err(|e| e.to_string()));
+        self.viewport.set_model(
+            self.ws.clone(),
+            path.to_path_buf(),
+            mdl.as_ref().ok().cloned(),
+        );
         self.model = Some(OpenModel {
             file: path.to_path_buf(),
             at,
@@ -581,9 +590,10 @@ impl App {
             });
     }
 
-    fn details_panel(&mut self, ui: &mut egui::Ui) {
+    /// The 3D preview fills the middle of the window.
+    fn preview_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            let Some(m) = &self.model else {
+            if self.model.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
                     ui.heading("TF3 model editor");
@@ -591,12 +601,29 @@ impl App {
                     ui.label("Press Ctrl+K to search every command.");
                 });
                 return;
+            }
+            let highlight = match &self.selection {
+                Selection::None => Highlight::None,
+                Selection::Mesh(p) => Highlight::Mesh(p.clone()),
+                Selection::Material(p) => Highlight::Material(p.clone()),
             };
+            self.viewport.show(ui, &highlight);
+        });
+    }
+
+    /// Details of the mesh or material picked in the tree, on the right.
+    fn details_panel(&mut self, ui: &mut egui::Ui) {
+        if self.selection == Selection::None || self.model.is_none() {
+            return;
+        }
+        egui::Panel::right("details")
+            .resizable(true)
+            .default_size(340.0)
+            .show(ui, |ui| {
+            let Some(m) = &self.model else { return };
             let from = m.at.clone();
             match self.selection.clone() {
-                Selection::None => {
-                    preview_placeholder(ui);
-                }
+                Selection::None => {}
                 Selection::Mesh(p) => {
                     ui.heading("Mesh");
                     ui.monospace(&p);
@@ -863,6 +890,7 @@ impl eframe::App for App {
         self.problems_panel(ui);
         self.tree_panel(ui);
         self.details_panel(ui);
+        self.preview_panel(ui);
 
         if let Some(c) = self.palette_window(&ctx) {
             self.run(c, &ctx);
@@ -902,22 +930,11 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.viewport.destroy();
         if let Some(w) = self.wizard.as_mut() {
             w.autosave(&config::autosave_path());
         }
     }
-}
-
-fn preview_placeholder(ui: &mut egui::Ui) {
-    let rect = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(rect, 4.0, Color32::from_gray(28));
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "3D preview arrives in the next phase.\nSelect a mesh or material on the left to see its details.",
-        egui::FontId::proportional(15.0),
-        Color32::GRAY,
-    );
 }
 
 fn describe_path(p: &str) -> String {

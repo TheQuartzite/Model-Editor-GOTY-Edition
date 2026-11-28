@@ -514,7 +514,7 @@ impl Ctx<'_> {
     }
 }
 
-fn swap_texture_ext(p: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn swap_texture_ext(p: &std::path::Path) -> Option<std::path::PathBuf> {
     match p.extension()?.to_str()? {
         "dds" => Some(p.with_extension("tga")),
         "tga" => Some(p.with_extension("dds")),

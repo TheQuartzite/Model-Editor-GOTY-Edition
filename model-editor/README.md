@@ -9,14 +9,14 @@ Plan: [TF3 Model Editor Plan](https://claude.ai/artifact/KLZHrTU6k2wgjJ2G8MF2Tv)
 
 ## Status
 
-**Phase 2 of 6: the Livery Wizard and the editor window.**
+**Phase 3 of 6: the 3D preview.**
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Read/write `.mdl`, `.mtl`, `mod.json`; validator that lists every problem | done |
 | 2 | Livery Wizard, path picker, safe save with preview + confirm, TF2-style window, Flatpak | done |
-| 3 | 3D preview (LOD strip, age/colour, live texture reload) | next |
-| 4 | Automatic icons (`_store`, `_small_icon`, `_icon20`) | |
+| 3 | 3D preview of the whole model, textured, with live reload | done (age/colour sliders still to come) |
+| 4 | Automatic icons (`_store`, `_small_icon`, `_icon20`) | next |
 | 5 | TF2 comforts (overlays, reference model, templates, batch edits) | |
 | 6 | Optional: FBX import, animations | |
 
@@ -74,6 +74,41 @@ the next start offers to resume it. `tf3-model-editor --wizard` opens it directl
 
 ![Livery Wizard, textures step](docs/screenshots/livery-wizard-textures.png)
 ![Livery Wizard, review step](docs/screenshots/livery-wizard-review.png)
+
+## The 3D preview
+
+Opening a model shows the whole thing in the middle of the window, put together the
+way the game does it: every node of the chosen LOD moved into place by its `transf`
+(and its parents'), each mesh part with its own material, and each material's base
+colour texture (`.dds` or `.tga`) applied. Wheels and bogies that share one mesh show
+up at each of their positions. Glass and other see-through materials are drawn
+see-through.
+
+![3D preview](docs/screenshots/3d-preview.png)
+
+- **Mouse:** left-drag turns the model, right- or middle-drag moves it, the wheel
+  zooms, double-click (or **Frame**) fits it back in view.
+- **LOD:** pick any LOD from the list at the top.
+- **Live reload:** save a texture in your art app (or edit an `.mtl`/`.mdl`) and the
+  preview updates by itself within a second, keeping the camera where it was.
+  **Reload** forces it.
+- **Highlight:** selecting a mesh or material in the tree makes every part that
+  uses it glow orange, so you can see which texture paints what.
+- **Problems:** anything that can't be found or read (a missing texture, a mesh
+  without its `.msh.blob`, a `transf` that's a formula) is listed over the view,
+  with the exact path it looked for. The rest of the model is still shown. The
+  same lines go into the crash log's action list.
+- **Flip textures:** turns every texture upside down. TF3's texture orientation
+  isn't documented and the preview hasn't been checked against real game files
+  yet; if a livery appears mirrored top to bottom, tick this and report it so the
+  default can be fixed.
+
+Lighting is a plain sun-and-sky shade. Normal maps, metal/gloss, the recolour
+mask, dirt and rust aren't drawn yet, so the preview shows the base colour as
+painted.
+
+`tf3me scene path/to/model.mdl [--lod N]` prints the same assembly as text (parts,
+materials, textures and problems), which helps when a model looks wrong.
 
 ## The window
 
@@ -134,10 +169,11 @@ All problems are reported in one pass, errors first, each with file and line.
 
 ```
 model-editor/
-  crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving
+  crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
+                        mesh/texture reading and model assembly for the preview
   crates/crashlog/      verbose crash logs
   crates/tf3me/         command-line tool
-  crates/editor/        the window (egui), Livery Wizard screens
+  crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
   flatpak/              Flatpak manifest, desktop entry, icon, build script
 ```
 
@@ -178,10 +214,16 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
 
 ## Not done yet
 
-- `.msh`/`.msh.blob` binary contents are not read or written; repaints don't change
-  meshes, so phase 1 only checks they exist.
+- `.msh`/`.msh.blob` are read for the preview but never written; repaints don't
+  change meshes. The layout (float attributes, a separate `uint32` index list per
+  attribute, offsets and counts in bytes) comes from shipped files, not official
+  docs.
 - Icon sizes and folders aren't documented in the pages read so far; phase 4 will pin
   them down from the official editor's output.
 - The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
   fails, the error output is what's needed to fix it.
-- There's no 3D preview yet (phase 3).
+- The 3D preview hasn't been tried on real TF3 vehicles yet, only on a made-up
+  test bus written in the same format. Texture orientation in particular is a
+  guess (see **Flip textures**).
+- DDS formats the preview can't decode yet (BC6H, a few rare uncompressed ones)
+  are listed as problems; that part is drawn plain grey.

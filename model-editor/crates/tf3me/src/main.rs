@@ -46,6 +46,18 @@ enum Command {
     },
     /// Show what's inside a .mdl or .mtl file in plain words.
     Inspect { file: PathBuf },
+    /// Put a model together like the 3D preview does and list its parts,
+    /// materials, textures and any problems.
+    Scene {
+        file: PathBuf,
+        /// Which LOD, starting at 0.
+        #[arg(long, default_value_t = 0)]
+        lod: usize,
+        #[arg(long, env = "TF3_GAME_DIR")]
+        game: Option<PathBuf>,
+        #[arg(long = "mods", env = "TF3_MODS_DIR", value_delimiter = ':')]
+        mods: Vec<PathBuf>,
+    },
     /// Write a test crash log, to check crash reporting works on this machine.
     #[command(hide = true)]
     CrashTest,
@@ -66,6 +78,12 @@ fn main() -> ExitCode {
             quiet,
         } => cmd_validate(&mod_dir, game.as_deref(), &mods, quiet),
         Command::Inspect { file } => cmd_inspect(&file),
+        Command::Scene {
+            file,
+            lod,
+            game,
+            mods,
+        } => cmd_scene(&file, lod, game.as_deref(), &mods),
         Command::CrashTest => {
             crashlog::set_open_files(vec![PathBuf::from(
                 "/example/content/vehicle/test/test.mdl",
@@ -265,4 +283,75 @@ fn cmd_inspect(file: &Path) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> ExitCode {
+    use tf3_formats::scene::{self, ModelLocation};
+    crashlog::set_open_files(vec![file.to_path_buf()]);
+    let mut ws = Workspace::new(scene::mod_root_of(file).unwrap_or_default());
+    if let Some(g) = game {
+        ws.set_game_dir(g);
+    }
+    for m in mods {
+        ws.add_mods_dir(m);
+    }
+    let mdl = match std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|t| Mdl::parse(t).map_err(|e| e.to_string()))
+    {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("can't read {}: {e}", file.display());
+            return ExitCode::from(2);
+        }
+    };
+    let loc = ModelLocation::find(&ws, file);
+    let sc = scene::build(&ws, &loc, &mdl, lod);
+    println!(
+        "LOD {} of {}: {} part(s), {} triangle(s), size {:.2} x {:.2} x {:.2} m",
+        sc.lod,
+        sc.lod_count,
+        sc.parts.len(),
+        sc.triangles,
+        sc.bb_max[0] - sc.bb_min[0],
+        sc.bb_max[1] - sc.bb_min[1],
+        sc.bb_max[2] - sc.bb_min[2]
+    );
+    for p in &sc.parts {
+        let mat = p
+            .material
+            .map(|i| sc.materials[i].path.as_str())
+            .unwrap_or("(no material)");
+        println!(
+            "  {} part {}: {} triangles, {}",
+            p.node_path,
+            p.submesh + 1,
+            p.positions.len() / 3,
+            mat
+        );
+    }
+    println!("Materials:");
+    for m in &sc.materials {
+        let tex = m.albedo.as_ref().map(|t| {
+            let img = &sc.textures[t];
+            format!("{} ({}x{})", t.display(), img.width, img.height)
+        });
+        println!(
+            "  {} [{}{}] base colour: {}",
+            m.path,
+            m.kind.as_deref().unwrap_or("?"),
+            if m.transparent { ", see-through" } else { "" },
+            tex.as_deref().unwrap_or("none")
+        );
+    }
+    if sc.problems.is_empty() {
+        println!("No problems.");
+        ExitCode::SUCCESS
+    } else {
+        println!("Problems:");
+        for p in &sc.problems {
+            println!("  - {p}");
+        }
+        ExitCode::from(1)
+    }
 }

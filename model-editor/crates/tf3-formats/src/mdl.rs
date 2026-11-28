@@ -38,6 +38,35 @@ pub struct Lod {
     pub span: Span,
 }
 
+/// A node that draws something, with its place in the model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedNode {
+    pub lod: usize,
+    pub node_path: String,
+    pub mesh: String,
+    pub materials: Vec<String>,
+    /// Model-space transform (parent × child × …), column-major 4×4 like `transf`.
+    pub world: [f64; 16],
+    /// Set when a `transf` was there but couldn't be read (maths, a helper call);
+    /// identity was used instead.
+    pub unreadable_transf: bool,
+}
+
+pub const IDENTITY: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// `a × b` for column-major 4×4 matrices.
+pub fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut o = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
+}
+
 impl Mdl {
     pub fn parse(src: impl Into<String>) -> Result<Self, ParseError> {
         Ok(Mdl {
@@ -156,6 +185,86 @@ impl Mdl {
         }
     }
 
+    /// Every node in `lod` that has a mesh, with its model-space transform.
+    /// `transf` is a column-major 4×4 (translation in elements 13–15) and a
+    /// node's transform is its parent's times its own.
+    pub fn placed_nodes(&self, lod: usize) -> Vec<PlacedNode> {
+        fn visit(
+            lod: usize,
+            prefix: &str,
+            i: usize,
+            node: &Table,
+            parent: &[f64; 16],
+            out: &mut Vec<PlacedNode>,
+        ) {
+            let name = node
+                .get_str("name")
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("#{}", i + 1));
+            let path = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let (local, unreadable) = match node.get("transf") {
+                None => (IDENTITY, false),
+                Some(t) => match t
+                    .as_table()
+                    .map(|t| t.array().map(Node::as_number).collect::<Option<Vec<f64>>>())
+                {
+                    Some(Some(v)) if v.len() == 16 => (v.try_into().unwrap(), false),
+                    _ => (IDENTITY, true),
+                },
+            };
+            let world = mat_mul(parent, &local);
+            if let Some(mesh) = node.get_str("mesh") {
+                out.push(PlacedNode {
+                    lod,
+                    node_path: path.clone(),
+                    mesh: mesh.to_string(),
+                    materials: node
+                        .get_table("materials")
+                        .map(|m| {
+                            m.array()
+                                .map(|n| n.as_str().unwrap_or("").to_string())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    world,
+                    unreadable_transf: unreadable,
+                });
+            }
+            if let Some(children) = node.get_table("children") {
+                for (ci, c) in children.array().enumerate() {
+                    if let Some(c) = c.as_table() {
+                        visit(lod, &path, ci, c, &world, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some((_, t)) = self.lod_tables().into_iter().nth(lod) {
+            if let Some(node) = t.get_table("node") {
+                visit(lod, "", 0, node, &IDENTITY, &mut out);
+            }
+        }
+        out
+    }
+
+    /// `boundingInfo.bbMin` / `bbMax`, if both are readable.
+    pub fn bounding_box(&self) -> Option<([f64; 3], [f64; 3])> {
+        let b = self.table().get_table("boundingInfo")?;
+        let read = |k: &str| -> Option<[f64; 3]> {
+            let v: Vec<f64> = b
+                .get_table(k)?
+                .array()
+                .map(Node::as_number)
+                .collect::<Option<_>>()?;
+            v.try_into().ok()
+        };
+        Some((read("bbMin")?, read("bbMax")?))
+    }
+
     /// The node holding `metadata.description.name`, for editing.
     pub fn name_node(&self) -> Option<&crate::lua::Node> {
         self.description()?.get("name")
@@ -267,6 +376,35 @@ end
         );
         assert_eq!(m.name(), Some("VEHICLE_BUS_NAME"));
         assert_eq!(m.availability(), (Some(1995.0), Some(0.0)));
+    }
+
+    #[test]
+    fn places_nodes_with_parent_transforms() {
+        let src = BUS.replace(
+            "name = \"root\",",
+            "name = \"root\", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 10,0,0,1 },",
+        ).replace(
+            "materials = { \"::/shared/wheel.mtl\" } }",
+            "materials = { \"::/shared/wheel.mtl\" }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,2,0.5,1 } }",
+        );
+        let m = Mdl::parse(src).unwrap();
+        let n = m.placed_nodes(0);
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].node_path, "root/body");
+        assert_eq!(&n[0].world[12..15], &[10.0, 0.0, 0.0]);
+        assert_eq!(&n[1].world[12..15], &[10.0, 2.0, 0.5]);
+        assert_eq!(n[1].materials, vec!["::/shared/wheel.mtl"]);
+        assert_eq!(m.placed_nodes(1).len(), 1);
+        assert!(m.placed_nodes(5).is_empty());
+        assert_eq!(m.bounding_box(), Some(([-6.0, -1.3, 0.0], [6.0, 1.3, 3.2])));
+        // Rotation 90° about Z, then a child offset along X lands on Y.
+        let rot = [
+            0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let mut tr = IDENTITY;
+        tr[12] = 3.0;
+        let w = mat_mul(&rot, &tr);
+        assert!((w[13] - 3.0).abs() < 1e-9 && w[12].abs() < 1e-9);
     }
 
     #[test]

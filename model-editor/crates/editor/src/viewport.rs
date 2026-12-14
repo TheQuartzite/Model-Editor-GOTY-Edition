@@ -18,7 +18,7 @@ use eframe::egui::{self, Color32, RichText};
 use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 use tf3_formats::mdl::Mdl;
-use tf3_formats::scene::{self, ModelLocation, Scene};
+use tf3_formats::scene::{self, LightKind, ModelLocation, Scene};
 use tf3_formats::texture::Rgba;
 use tf3_formats::workspace::Workspace;
 
@@ -100,6 +100,7 @@ pub struct Viewport {
     /// animations, for posing.
     anim_scene: Option<Scene>,
     anim: AnimState,
+    lights: LightSwitches,
 }
 
 /// What the animation controls are set to.
@@ -146,6 +147,11 @@ impl Viewport {
                 playing: false,
                 looping: true,
                 last_frame: 0.0,
+            },
+            lights: LightSwitches {
+                night: false,
+                on: [true; 6],
+                blink_lit: true,
             },
         }
     }
@@ -349,6 +355,7 @@ impl Viewport {
         });
 
         self.animation_bar(ui);
+        self.lights_bar(ui);
 
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -407,7 +414,14 @@ impl Viewport {
             if self.anim.playing {
                 ctx.request_repaint();
             }
+            let mut lights = self.lights;
+            let now = ui.input(|i| i.time);
+            lights.blink_lit = (now * 1.5).fract() < 0.5;
+            if lights.on[3] && self.has_lights().0.contains(&LightKind::Blink) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             let frame = Frame {
+                lights,
                 pose,
                 view_proj: mul(&proj, &view),
                 eye: cam.eye(),
@@ -522,6 +536,37 @@ impl Viewport {
         });
     }
 
+    /// Which light switches this model has, and whether it has interior surfaces.
+    fn has_lights(&self) -> (Vec<LightKind>, bool) {
+        let Some(sc) = &self.anim_scene else {
+            return (Vec::new(), false);
+        };
+        let mut kinds: Vec<LightKind> = sc.parts.iter().filter_map(|p| p.light).collect();
+        kinds.sort();
+        kinds.dedup();
+        (kinds, sc.materials.iter().any(|m| m.interior))
+    }
+
+    /// Light switches and the night view. Hidden when the model has no lights.
+    fn lights_bar(&mut self, ui: &mut egui::Ui) {
+        let (kinds, interior) = self.has_lights();
+        if kinds.is_empty() && !interior {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Lights");
+            for (i, k) in LightKind::ALL.iter().enumerate() {
+                let shown = kinds.contains(k) || (*k == LightKind::Interior && interior);
+                if shown {
+                    ui.checkbox(&mut self.lights.on[i], k.label());
+                }
+            }
+            ui.separator();
+            ui.checkbox(&mut self.lights.night, "Night")
+                .on_hover_text("Darken the scene so the lights stand out");
+        });
+    }
+
     fn current_pose(&self) -> Option<Arc<Vec<[f32; 16]>>> {
         let sc = self.anim_scene.as_ref()?;
         let e = self.anim.event.as_ref()?;
@@ -613,6 +658,24 @@ struct Frame {
     time: f32,
     /// Per scene part: where the playing animation has moved it.
     pose: Option<Arc<Vec<[f32; 16]>>>,
+    lights: LightSwitches,
+}
+
+/// The preview's light switches.
+#[derive(Clone, Copy)]
+struct LightSwitches {
+    night: bool,
+    /// Indexed like [`LightKind::ALL`].
+    on: [bool; 6],
+    /// Blinkers are lit in this half of their cycle.
+    blink_lit: bool,
+}
+
+impl LightSwitches {
+    fn is_on(&self, k: LightKind) -> bool {
+        let i = LightKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
+        self.on[i] && (k != LightKind::Blink || self.blink_lit)
+    }
 }
 
 struct GpuPart {
@@ -624,6 +687,9 @@ struct GpuPart {
     cutout: bool,
     /// Index into the scene's parts (and the pose).
     part: usize,
+    light: Option<LightKind>,
+    emissive_color: [f32; 3],
+    interior: bool,
     mesh_path: String,
     material_path: Option<String>,
     /// Centre, for sorting see-through parts back to front.
@@ -668,6 +734,8 @@ uniform float u_glow;
 uniform float u_opaque;
 uniform float u_alpha_min;
 uniform float u_alpha_max;
+uniform float u_sun;
+uniform vec3 u_extra;
 uniform vec3 u_eye;
 out vec4 out_color;
 void main() {
@@ -682,7 +750,7 @@ void main() {
         vec3 sun = normalize(vec3(0.45, 0.35, 0.82));
         float d = max(dot(n, sun), 0.0);
         float sky = 0.5 + 0.5 * n.z;
-        rgb *= 0.30 + 0.15 * sky + 0.70 * d;
+        rgb *= (0.30 + 0.15 * sky + 0.70 * d) * u_sun + u_extra;
     }
     rgb = mix(rgb, vec3(1.0, 0.55, 0.1), u_glow);
     out_color = vec4(rgb, u_opaque > 0.5 ? 1.0 : c.a);
@@ -841,6 +909,9 @@ impl Renderer {
                 transparent: mat.is_some_and(|m| m.transparent),
                 cutout: mat.is_some_and(|m| m.cutout),
                 part: pi,
+                light: p.light,
+                emissive_color: mat.map_or([1.0; 3], |m| m.emissive_color),
+                interior: mat.is_some_and(|m| m.interior),
                 mesh_path: p.mesh_path.clone(),
                 material_path: mat.map(|m| m.path.clone()),
                 centre,
@@ -873,6 +944,7 @@ impl Renderer {
                     gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
                     gl.uniform_4_f32(u("u_tint").as_ref(), 0.25, 0.26, 0.28, 1.0);
                     gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
+                    gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
                     gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
                     gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
                     gl.uniform_1_f32(u("u_alpha_min").as_ref(), -1.0);
@@ -884,6 +956,7 @@ impl Renderer {
             }
 
             gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
+            gl.uniform_1_f32(u("u_sun").as_ref(), if f.lights.night { 0.22 } else { 1.0 });
             let tex_of = |p: &GpuPart| {
                 p.texture
                     .as_ref()
@@ -899,11 +972,32 @@ impl Renderer {
                 };
                 let tex = tex_of(p);
                 // No texture: plain light grey, or blue-grey for glass.
-                let tint = match (tex.is_some(), p.transparent) {
+                let mut tint = match (tex.is_some(), p.transparent) {
                     (true, _) => [1.0, 1.0, 1.0, 1.0],
                     (false, false) => [0.75, 0.75, 0.75, 1.0],
                     (false, true) => [0.6, 0.65, 0.7, 1.0],
                 };
+                let mut lit = 1.0;
+                let mut extra = [0.0f32; 3];
+                if let Some(k) = p.light {
+                    // A light: unshaded, full colour when on, dark glass when off.
+                    lit = 0.0;
+                    let c = p.emissive_color;
+                    tint = if f.lights.is_on(k) {
+                        let w = if tex.is_some() { 1.0 } else { 0.95 };
+                        [c[0] * w, c[1] * w, c[2] * w, 1.0]
+                    } else {
+                        [0.12, 0.12, 0.13, 1.0]
+                    };
+                } else if p.interior && f.lights.is_on(LightKind::Interior) {
+                    extra = if f.lights.night {
+                        [0.85, 0.8, 0.65]
+                    } else {
+                        [0.25, 0.24, 0.2]
+                    };
+                }
+                gl.uniform_1_f32(u("u_lit").as_ref(), lit);
+                gl.uniform_3_f32(u("u_extra").as_ref(), extra[0], extra[1], extra[2]);
                 gl.uniform_4_f32(u("u_tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
                 gl.uniform_1_f32(u("u_glow").as_ref(), if lit_up { pulse } else { 0.0 });

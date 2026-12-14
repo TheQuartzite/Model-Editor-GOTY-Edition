@@ -119,6 +119,19 @@ drop the pixels their alpha switches off.
   combines an animation with the node's own `transf` isn't documented; the preview
   applies it on top of the node (which the base game's shared light animations
   need), and reads `rot` as degrees about X, then Y, then Z.
+- **Lights:** light parts (materials of an `EMISSIVE` type, such as the base
+  game's `vehicle/<type>/emissive/*.mtl`) glow in their colour. A Lights row has a
+  switch for each kind the model has: headlights, tail lights, brake lights,
+  blinkers (they blink), interior and other. **Night** darkens everything else
+  so the lights stand out. Interior lighting brightens surfaces whose material
+  has the interior bit (32) in `light_receiver.lightMask`. TF3 doesn't say which
+  light is which, so the preview guesses from node, mesh and material names and
+  the events that switch them (`headlights`, `train_red_lights.mtl`,
+  `brake_lights_on`, `back_forward_parts_on`…). `tf3me scene` shows the guess.
+- **Base colour:** the preview uses `map_albedo_opacity`, `map_albedo`,
+  `map_albedo_gloss`, `map_color_alpha` or `map_color`, or failing those any
+  `map_albedo…`/`map_color…` slot. A material without one is listed as a problem
+  with the slots it does have.
 - **Flip textures:** turns every texture upside down. TF3's texture orientation
   isn't documented and the preview hasn't been checked against real game files
   yet; if a livery appears mirrored top to bottom, tick this and report it so the

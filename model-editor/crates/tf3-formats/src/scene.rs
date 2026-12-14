@@ -23,6 +23,7 @@ pub const ALBEDO_MAPS: &[&str] = &[
     "map_albedo",
     "map_albedo_gloss",
     "map_color_alpha",
+    "map_color",
 ];
 
 /// Where the model being previewed lives.
@@ -64,7 +65,82 @@ pub struct SceneMaterial {
     /// (`alpha_test.cutout`, or a `map_color_alpha`), e.g. railings.
     pub cutout: bool,
     /// The base-colour texture as found on disk (may be the `.tga` beside a missing `.dds`).
+    /// For a light material, its `map_emissive`.
     pub albedo: Option<PathBuf>,
+    /// A light (`EMISSIVE…` type): drawn glowing when its lights are on.
+    pub emissive: bool,
+    /// `emissive_scale.emissiveScale`, or white.
+    pub emissive_color: [f32; 3],
+    /// `light_receiver.lightMask` has the interior bit (32): lit by interior lights.
+    pub interior: bool,
+}
+
+/// Which switch a light part belongs to in the preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LightKind {
+    Head,
+    Tail,
+    Brake,
+    Blink,
+    Interior,
+    Other,
+}
+
+impl LightKind {
+    pub const ALL: [LightKind; 6] = [
+        LightKind::Head,
+        LightKind::Tail,
+        LightKind::Brake,
+        LightKind::Blink,
+        LightKind::Interior,
+        LightKind::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LightKind::Head => "Headlights",
+            LightKind::Tail => "Tail lights",
+            LightKind::Brake => "Brake lights",
+            LightKind::Blink => "Blinkers",
+            LightKind::Interior => "Interior",
+            LightKind::Other => "Other lights",
+        }
+    }
+
+    /// Guess from the node, mesh and material names and the events that switch it.
+    /// TF3 has no field for this; base-game and mod files name them consistently
+    /// enough (`headlights`, `train_red_lights.mtl`, `brake_lights_on`, …).
+    pub fn guess(words: &[&str]) -> LightKind {
+        let text = words.join(" ").to_lowercase();
+        let has = |ks: &[&str]| ks.iter().any(|k| text.contains(k));
+        if has(&["blink", "indicator", "turn_signal"]) {
+            LightKind::Blink
+        } else if has(&["brake", "stop_light"]) {
+            LightKind::Brake
+        } else if has(&[
+            "interior",
+            "inner_light",
+            "cabin",
+            "salon",
+            "ceiling",
+            "int_light",
+        ]) {
+            LightKind::Interior
+        } else if has(&[
+            "tail",
+            "red_light",
+            "rear",
+            "back_forward_parts",
+            "back_backward_parts",
+            "marker",
+        ]) {
+            LightKind::Tail
+        } else if has(&["head", "front", "fwd", "all_lights", "main_light", "beam"]) {
+            LightKind::Head
+        } else {
+            LightKind::Other
+        }
+    }
 }
 
 /// One drawable piece: one sub-mesh of one node, already moved into place.
@@ -77,6 +153,8 @@ pub struct Part {
     pub submesh: usize,
     /// Index into [`Scene::materials`], or `None` if the node lists too few materials.
     pub material: Option<usize>,
+    /// For a part with a light material: which light switch it belongs to.
+    pub light: Option<LightKind>,
     /// Model-space triangle list.
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -315,6 +393,7 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
             });
             let w = &node.world;
             sc.parts.push(Part {
+                light: None,
                 node_path: node.node_path.clone(),
                 node: node.node,
                 mesh_path: node.mesh.clone(),
@@ -365,6 +444,31 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
                 m.albedo = None;
             }
         }
+    }
+
+    // Lights: name each light part's switch from its names and events.
+    let node_events: Vec<Vec<String>> = {
+        let infos = mdl.nodes(lod);
+        let mut v: Vec<Vec<String>> = Vec::with_capacity(infos.len());
+        for n in &infos {
+            let mut e: Vec<String> = n.parent.map(|p| v[p].clone()).unwrap_or_default();
+            e.extend(n.animations.iter().map(|(k, _)| k.clone()));
+            v.push(e);
+        }
+        v
+    };
+    for p in &mut sc.parts {
+        let Some(m) = p.material.map(|i| &sc.materials[i]) else {
+            continue;
+        };
+        if !m.emissive {
+            continue;
+        }
+        let mut words: Vec<&str> = vec![&p.node_path, &p.mesh_path, &m.path];
+        if let Some(ev) = node_events.get(p.node) {
+            words.extend(ev.iter().map(String::as_str));
+        }
+        p.light = Some(LightKind::guess(&words));
     }
 
     // Bounds from the geometry itself; the .mdl's boundingInfo is often loose.
@@ -466,6 +570,9 @@ fn load_material(
         transparent: false,
         cutout: false,
         albedo: None,
+        emissive: false,
+        emissive_color: [1.0; 3],
+        interior: false,
     };
     let file = match find(ws, &model.file, at, written) {
         Ok(f) => f,
@@ -501,10 +608,62 @@ fn load_material(
     m.cutout =
         !m.transparent && (cutout_flag || textures_.iter().any(|t| t.map == "map_color_alpha"));
     let textures = textures_;
-    let Some(t) = ALBEDO_MAPS
+    let params = mtl.table().get_table("params");
+    let first_props = |param: &str| {
+        params
+            .and_then(|p| p.get_table(param))
+            .and_then(|a| {
+                a.get_table("fragmentProperties")
+                    .or_else(|| a.get_table("vertexProperties"))
+            })
+            .and_then(|f| f.array().next())
+            .and_then(|f| f.as_table())
+    };
+    m.emissive = m.kind.as_deref().is_some_and(|k| k.contains("EMISSIVE"));
+    if let Some(c) = first_props("emissive_scale")
+        .and_then(|t| t.get_table("emissiveScale"))
+        .map(|t| {
+            t.array()
+                .filter_map(|n| n.as_number())
+                .collect::<Vec<f64>>()
+        })
+        .filter(|v| v.len() >= 3)
+    {
+        let max = c.iter().take(3).cloned().fold(0.0, f64::max).max(1e-6);
+        // Only the colour matters here; brightness is the preview's own.
+        m.emissive_color = [c[0], c[1], c[2]].map(|v| (v / max) as f32);
+    }
+    m.interior = first_props("light_receiver")
+        .and_then(|t| t.get_number("lightMask"))
+        .is_some_and(|v| (v as i64) & 32 != 0);
+    let wanted: &[&str] = if m.emissive {
+        &["map_emissive"]
+    } else {
+        ALBEDO_MAPS
+    };
+    let t = wanted
         .iter()
         .find_map(|name| textures.iter().find(|t| t.map == *name))
-    else {
+        .or_else(|| {
+            // Any other colour-looking slot, e.g. `map_color` or a renamed albedo.
+            textures.iter().find(|t| {
+                ["map_albedo", "map_color", "map_diffuse"]
+                    .iter()
+                    .any(|p| t.map.starts_with(p))
+            })
+        });
+    let Some(t) = t else {
+        if !m.emissive {
+            let maps: Vec<&str> = textures.iter().map(|t| t.map.as_str()).collect();
+            problems.push(if maps.is_empty() {
+                format!("material \"{written}\" has no textures at all, so it's drawn plain grey")
+            } else {
+                format!(
+                    "material \"{written}\" has no base colour texture the preview knows (it has: {}), so it's drawn plain grey",
+                    maps.join(", ")
+                )
+            });
+        }
         return m;
     };
     let mtl_at = located(ws, &file);
@@ -513,4 +672,40 @@ fn load_material(
         Err(e) => problems.push(format!("material \"{written}\" base colour {e}")),
     }
     m
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::LightKind;
+
+    #[test]
+    fn guesses_light_switches_from_names() {
+        let g = LightKind::guess;
+        assert_eq!(
+            g(&[
+                "root/headlights",
+                "msh/hl.msh",
+                "::/vehicle/train/emissive/train_all_lights.mtl"
+            ]),
+            LightKind::Head
+        );
+        assert_eq!(
+            g(&[
+                "root/l2",
+                "msh/x.msh",
+                "::/vehicle/train/emissive/train_red_lights.mtl"
+            ]),
+            LightKind::Tail
+        );
+        assert_eq!(
+            g(&["root/bl", "msh/x.msh", "m.mtl", "brake_lights_on"]),
+            LightKind::Brake
+        );
+        assert_eq!(g(&["root/blinklights_lft", "", ""]), LightKind::Blink);
+        assert_eq!(g(&["root/interior_lamps", "", ""]), LightKind::Interior);
+        assert_eq!(
+            g(&["root/x", "", "", "back_forward_parts_on"]),
+            LightKind::Tail
+        );
+    }
 }

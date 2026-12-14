@@ -183,6 +183,64 @@ pub struct Scene {
     pub animations: BTreeMap<String, Vec<(usize, Track)>>,
     /// Helpers the Options panel can draw over the model.
     pub overlays: Overlays,
+    /// `lightSourceList.lights` that cast light, for lighting the preview.
+    pub lights: Vec<LightSource>,
+    /// `labelList.labels`: text such as destination boards.
+    pub labels: Vec<Label>,
+}
+
+/// Shape of a light source (`type`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LightShape {
+    /// A cone along the light's local +X.
+    Spot,
+    Point,
+    /// `CYLINDRICAL`, `CHEAP_CYLINDRICAL` and `PARALLEL`: drawn as a point with
+    /// the same reach, which is close enough for judging brightness.
+    Other,
+}
+
+/// One `lightSourceList` light, placed in model space at rest.
+#[derive(Debug, Clone)]
+pub struct LightSource {
+    /// The node it follows (`meshId`), if found.
+    pub node: Option<usize>,
+    /// Rest placement (column-major). Spots shine along its +X column.
+    pub transf: [f32; 16],
+    pub shape: LightShape,
+    pub kind: LightKind,
+    pub color: [f32; 3],
+    pub strength: f32,
+    /// Reach in metres (`radius`, or `length` for cylinders).
+    pub radius: f32,
+    /// Spot cone half-angles in degrees: full strength inside `angle_min`,
+    /// fading to nothing at `angle_max`.
+    pub angle_min: f32,
+    pub angle_max: f32,
+    /// Lights only interior materials (`mask` 32 without `invertMask`).
+    pub interior_only: bool,
+    pub back_face_lit: bool,
+}
+
+/// One `labelList` label.
+#[derive(Debug, Clone)]
+pub struct Label {
+    pub node: Option<usize>,
+    /// Lower-left corner; text runs along +X, up is +Y (column-major).
+    pub transf: [f32; 16],
+    pub size: [f32; 2],
+    /// `LINE_NAME`, `NEXT_STOP`, `NAME`, …
+    pub kind: String,
+    pub color: [f32; 3],
+    pub alpha: f32,
+    pub emissive: bool,
+    /// -1 left, 0 centre, 1 right.
+    pub align: i8,
+    /// -1 bottom, 0 centre, 1 top.
+    pub valign: i8,
+    /// `NONE`, `CUT` or `SCALE`.
+    pub fitting: String,
+    pub lines: u32,
 }
 
 /// Things from the `.mdl` that aren't meshes but can be drawn as guides, all in
@@ -342,6 +400,132 @@ fn read_overlays(mdl: &Mdl, nodes: &[SceneNode]) -> Overlays {
     o
 }
 
+fn node_index(nodes: &[SceneNode], name: Option<&str>) -> Option<usize> {
+    let n = name.filter(|n| !n.is_empty())?;
+    nodes
+        .iter()
+        .position(|x| x.path.rsplit('/').next() == Some(n))
+}
+
+fn rgb(t: Option<&crate::lua::Table>, or: [f32; 3]) -> [f32; 3] {
+    nums(t)
+        .filter(|v| v.len() >= 3)
+        .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+        .unwrap_or(or)
+}
+
+/// The light sources and labels, placed with the nodes' rest positions.
+fn read_lights_labels(mdl: &Mdl, nodes: &[SceneNode]) -> (Vec<LightSource>, Vec<Label>) {
+    let mut lights = Vec::new();
+    let mut labels = Vec::new();
+    let Some(meta) = mdl.table().get_table("metadata") else {
+        return (lights, labels);
+    };
+    let place = |node: Option<usize>, t: Option<&crate::lua::Table>| -> [f32; 16] {
+        let local = mat_of(t).unwrap_or(IDENTITY);
+        let w = node.map_or(IDENTITY, |i| nodes[i].rest_world);
+        f32m(&mat_mul(&w, &local))
+    };
+    let is_true = |t: &crate::lua::Table, k: &str| {
+        matches!(
+            t.get(k).map(|n| &n.value),
+            Some(crate::lua::Value::Bool(true))
+        )
+    };
+    if let Some(ls) = meta.get_table("lightSourceList") {
+        let list_mesh = ls.get_str("meshId");
+        for l in ls
+            .get_table("lights")
+            .into_iter()
+            .flat_map(|t| t.array())
+            .filter_map(|n| n.as_table())
+        {
+            if l.get_str("mode").is_some_and(|m| m != "LIGHT") {
+                continue;
+            }
+            let mesh = l.get_str("meshId").filter(|s| !s.is_empty()).or(list_mesh);
+            let node = node_index(nodes, mesh);
+            let transf = place(node, l.get_table("transf"));
+            let shape = match l.get_str("type").unwrap_or("POINT") {
+                "SPOT" => LightShape::Spot,
+                "POINT" => LightShape::Point,
+                _ => LightShape::Other,
+            };
+            let color = rgb(l.get_table("color"), [1.0; 3]);
+            let mask = l.get_number("mask").unwrap_or(0.0) as i64;
+            let interior_only = !is_true(l, "invertMask") && mask & 32 != 0 && mask & 2 == 0;
+            let id = l.get_str("lightId").unwrap_or("");
+            let mut kind = LightKind::guess(&[id, mesh.unwrap_or("")]);
+            if interior_only {
+                kind = LightKind::Interior;
+            } else if kind == LightKind::Other {
+                let reddish = color[0] > 0.5 && color[1] < color[0] * 0.6;
+                kind = if reddish {
+                    LightKind::Tail
+                } else if shape == LightShape::Spot {
+                    // A white spot on a vehicle is nearly always a headlight.
+                    LightKind::Head
+                } else {
+                    LightKind::Other
+                };
+            }
+            let radius = l
+                .get_number("radius")
+                .or_else(|| l.get_number("length"))
+                .unwrap_or(if shape == LightShape::Spot { 25.0 } else { 5.0 })
+                as f32;
+            let amax = l.get_number("angleMax").unwrap_or(45.0) as f32;
+            lights.push(LightSource {
+                node,
+                transf,
+                shape,
+                kind,
+                color,
+                strength: l.get_number("strength").unwrap_or(1.0) as f32,
+                radius: radius.max(0.1),
+                angle_min: (l.get_number("angleMin").unwrap_or(0.0) as f32).min(amax),
+                angle_max: amax.clamp(1.0, 89.0),
+                interior_only,
+                back_face_lit: is_true(l, "backFaceLit"),
+            });
+        }
+    }
+    if let Some(ll) = meta.get_table("labelList") {
+        for l in ll
+            .get_table("labels")
+            .into_iter()
+            .flat_map(|t| t.array())
+            .filter_map(|n| n.as_table())
+        {
+            let kind = l.get_str("type").unwrap_or("NONE").to_string();
+            let size = nums(l.get_table("size")).unwrap_or_default();
+            if kind == "NONE" || size.len() < 2 || size[0] <= 0.0 || size[1] <= 0.0 {
+                continue;
+            }
+            let node = node_index(nodes, l.get_str("childId"));
+            let three = |k: &str, a: &str, b: &str| match l.get_str(k) {
+                Some(s) if s == a => -1,
+                Some(s) if s == b => 1,
+                _ => 0,
+            };
+            labels.push(Label {
+                node,
+                transf: place(node, l.get_table("transf")),
+                size: [size[0] as f32, size[1] as f32],
+                kind,
+                color: rgb(l.get_table("color"), [1.0; 3]),
+                alpha: l.get_number("alpha").unwrap_or(1.0).clamp(0.0, 1.0) as f32,
+                emissive: l.get_str("renderMode") == Some("EMISSIVE"),
+                align: three("alignment", "LEFT", "RIGHT"),
+                valign: three("verticalAlignment", "BOTTOM", "TOP"),
+                fitting: l.get_str("fitting").unwrap_or("NONE").to_string(),
+                lines: l.get_number("nLines").unwrap_or(1.0).max(1.0) as u32,
+            });
+        }
+    }
+    (lights, labels)
+}
+
 #[derive(Debug, Clone)]
 pub struct SceneNode {
     pub path: String,
@@ -362,6 +546,12 @@ impl Scene {
     /// For each part, the matrix that moves it from its rest place to where
     /// `event` has it at `t` milliseconds. `None` when nothing moves.
     pub fn pose(&self, event: &str, t: f64) -> Option<Vec<[f32; 16]>> {
+        let nodes = self.node_pose(event, t)?;
+        Some(self.parts.iter().map(|p| nodes[p.node]).collect())
+    }
+
+    /// Like [`Scene::pose`], but for each node.
+    pub fn node_pose(&self, event: &str, t: f64) -> Option<Vec<[f32; 16]>> {
         let tracks = self.animations.get(event)?;
         let mut world: Vec<[f64; 16]> = Vec::with_capacity(self.nodes.len());
         for (i, n) in self.nodes.iter().enumerate() {
@@ -376,12 +566,12 @@ impl Scene {
             world.push(w);
         }
         Some(
-            self.parts
+            self.nodes
                 .iter()
-                .map(|p| {
-                    let n = &self.nodes[p.node];
+                .enumerate()
+                .map(|(i, n)| {
                     let m = match invert(&n.rest_world) {
-                        Some(inv) => mat_mul(&world[p.node], &inv),
+                        Some(inv) => mat_mul(&world[i], &inv),
                         None => IDENTITY,
                     };
                     m.map(|v| v as f32)
@@ -501,6 +691,7 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
     let at = model.at.as_ref();
     load_nodes(ws, model, mdl, lod, &mut sc);
     sc.overlays = read_overlays(mdl, &sc.nodes);
+    (sc.lights, sc.labels) = read_lights_labels(mdl, &sc.nodes);
     let mut meshes: BTreeMap<PathBuf, Result<MeshGeom, String>> = BTreeMap::new();
     let mut mat_index: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -890,5 +1081,70 @@ mod light_tests {
             g(&["root/x", "", "", "back_forward_parts_on"]),
             LightKind::Tail
         );
+    }
+}
+
+#[cfg(test)]
+mod light_label_tests {
+    use super::*;
+
+    #[test]
+    fn reads_light_sources_and_labels() {
+        let src = r#"function data() return {
+            lods = { { node = { name = "RootNode", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 },
+                children = { { name = "headlights_fw", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 5,0,1,1 } } } },
+                visibleFrom = 0, visibleTo = 100 } },
+            metadata = {
+                lightSourceList = { lights = {
+                    { meshId = "headlights_fw", transf = { 0.966,0,-0.258,0, 0,1,0,0, 0.258,0,0.966,0, 0,0,0,1 },
+                      mask = 0, invertMask = true, mode = "LIGHT", color = { 0.9, 0.85, 0.65 },
+                      strength = 3, type = "SPOT", angleMax = 35, angleMin = 5 },
+                    { meshId = "", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, -5,0,1,1 },
+                      mode = "LIGHT", color = { 1, 0.1, 0.05 }, strength = 1, type = "POINT", radius = 3 },
+                    { meshId = "", mode = "DISCARD", type = "POINT" },
+                    { mask = 32, invertMask = false, mode = "LIGHT", type = "POINT", radius = 2 },
+                } },
+                labelList = { labels = {
+                    { childId = "RootNode", type = "LINE_NAME", size = { 0.7, 0.17 },
+                      transf = { 0,1,0,0, 0,0,1,0, 1,0,0,0, 4.31,-0.85,2.79,1 },
+                      color = { 0, 0, 0, 1 }, renderMode = "EMISSIVE", alignment = "LEFT", fitting = "SCALE" },
+                    { type = "NONE", size = { 1, 1 } },
+                } },
+            },
+        } end"#;
+        let mdl = Mdl::parse(src).unwrap();
+        let mut sc = Scene::default();
+        let infos = mdl.nodes(0);
+        assert!(!infos.is_empty());
+        // Nodes as load_nodes would give them, enough for placing.
+        for n in &infos {
+            let local = n.local;
+            let rest_world = match n.parent {
+                Some(p) => mat_mul(&sc.nodes[p].rest_world, &local),
+                None => local,
+            };
+            sc.nodes.push(SceneNode {
+                path: n.node_path.clone(),
+                parent: n.parent,
+                local,
+                rest_world,
+            });
+        }
+        let (lights, labels) = read_lights_labels(&mdl, &sc.nodes);
+        assert_eq!(lights.len(), 3, "the DISCARD one is left out");
+        let head = &lights[0];
+        assert_eq!(head.kind, LightKind::Head);
+        assert_eq!(head.shape, LightShape::Spot);
+        assert!((head.transf[12] - 5.0).abs() < 1e-4, "follows its node");
+        assert!(head.transf[2] < 0.0, "points a little down");
+        assert_eq!(lights[1].kind, LightKind::Tail, "red point light");
+        assert_eq!(lights[2].kind, LightKind::Interior);
+        assert!(lights[2].interior_only);
+        assert_eq!(labels.len(), 1);
+        let l = &labels[0];
+        assert_eq!(l.kind, "LINE_NAME");
+        assert!(l.emissive);
+        assert_eq!(l.align, -1);
+        assert_eq!(l.size, [0.7, 0.17]);
     }
 }

@@ -13,6 +13,8 @@ use tf3_formats::workspace::{Location, Workspace};
 
 use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
+use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
+use crate::hub::{HubEvent, HubWindow};
 use crate::theme;
 use crate::viewport::{Highlight, Viewport};
 use crate::wizard::{Draft, Wizard, WizardEvent};
@@ -29,6 +31,23 @@ enum Selection {
     None,
     Mesh(String),
     Material(String),
+}
+
+/// What the left panel shows: every mod, one mod's models, or the open model.
+#[derive(Clone, Copy, PartialEq)]
+enum PanelView {
+    Mods,
+    Models,
+    Model,
+}
+
+/// Something picked in the left panel, done once the panel is drawn.
+enum Nav {
+    None,
+    To(PanelView),
+    Open(PathBuf),
+    Cmd(Cmd),
+    AddModsFolder,
 }
 
 struct Palette {
@@ -48,6 +67,8 @@ pub struct App {
     /// The open mod's .mdl files, scanned once per mod.
     mod_models: Option<(PathBuf, Vec<PathBuf>)>,
     model_filter: String,
+    mod_filter: String,
+    view: PanelView,
     /// Bumped on every validation, so the problems panel can animate a re-run.
     validated_at: u64,
     show_problems: bool,
@@ -55,6 +76,13 @@ pub struct App {
     settings_open: bool,
     settings_text: Option<SettingsForm>,
     wizard: Option<Wizard>,
+    hub: Option<HubWindow>,
+    deps: Option<DepsWindow>,
+    /// Background check for missing dependencies of the open mod: (mod folder, result).
+    dep_check: Option<(
+        PathBuf,
+        Option<std::sync::mpsc::Receiver<Vec<tf3_formats::deps::Dependency>>>,
+    )>,
     status: String,
     crash_banner: Option<PathBuf>,
     resume_banner: Option<Draft>,
@@ -66,6 +94,7 @@ pub struct App {
 struct SettingsForm {
     game_dir: String,
     mods_dirs: String,
+    hub_dirs: String,
     author: String,
     art_app: String,
     keys: Vec<(Cmd, String)>,
@@ -90,12 +119,17 @@ impl App {
             report: None,
             mod_models: None,
             model_filter: String::new(),
+            mod_filter: String::new(),
+            view: PanelView::Mods,
             validated_at: 0,
             show_problems: true,
             palette: None,
             settings_open: false,
             settings_text: None,
             wizard: None,
+            hub: None,
+            deps: None,
+            dep_check: None,
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
             resume_banner: resume,
@@ -110,6 +144,15 @@ impl App {
                     ..Default::default()
                 });
                 app.wizard = Some(Wizard::new(d, &app.ws));
+            } else if arg == "--hub" {
+                app.hub = Some(HubWindow::new(&app.cfg));
+            } else if arg == "--deps" || arg == "--export" {
+                let tab = if arg == "--export" {
+                    DepsTab::Export
+                } else {
+                    DepsTab::Dependencies
+                };
+                app.deps = Some(DepsWindow::new(tab, &app.ws, &app.cfg));
             } else {
                 app.open_path(Path::new(&arg));
             }
@@ -124,6 +167,14 @@ impl App {
         }
         for m in &cfg.mods_dirs {
             ws.add_mods_dir(m);
+        }
+        // Mod Hub mods only fill gaps, so they go in before the folders you located
+        // by hand (which always win), but after your mods folders.
+        for h in &cfg.hub_dirs {
+            ws.add_hub_dir(h);
+        }
+        for r in &cfg.extra_mods {
+            ws.add_mod_root(r);
         }
         ws
     }
@@ -160,6 +211,22 @@ impl App {
             Cmd::OpenMod => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     self.open_path(&d);
+                }
+            }
+            Cmd::ModHub => {
+                if self.hub.is_none() {
+                    self.hub = Some(HubWindow::new(&self.cfg));
+                }
+            }
+            Cmd::Dependencies | Cmd::ExportMod => {
+                let tab = if cmd == Cmd::ExportMod {
+                    DepsTab::Export
+                } else {
+                    DepsTab::Dependencies
+                };
+                match self.deps.as_mut() {
+                    Some(w) => w.tab = tab,
+                    None => self.deps = Some(DepsWindow::new(tab, &self.ws, &self.cfg)),
                 }
             }
             Cmd::LiveryWizard => {
@@ -201,6 +268,7 @@ impl App {
             self.viewport.clear();
             self.refresh_workspace();
             self.validate();
+            self.view = PanelView::Models;
             self.status = format!("Opened mod {}", path.display());
             crashlog::set_open_files(vec![path.to_path_buf()]);
             return;
@@ -242,6 +310,7 @@ impl App {
             mdl,
         });
         self.selection = Selection::None;
+        self.view = PanelView::Model;
         self.cfg.add_recent(path);
         self.save_config();
         crashlog::set_open_files(vec![path.to_path_buf()]);
@@ -299,6 +368,16 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Esc lets go of the picked mesh or material, when no window wants it.
+        // Checked first: a clicked row keeps keyboard focus, which would skip it.
+        if self.palette.is_none()
+            && self.wizard.is_none()
+            && !self.settings_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.selection = Selection::None;
+            self.selected_texture = None;
+        }
         if ctx.egui_wants_keyboard_input() && self.palette.is_none() {
             // Still allow the command menu while typing elsewhere.
             if let Some(sc) = Cmd::CommandMenu.shortcut(&self.cfg.keybindings) {
@@ -348,6 +427,7 @@ impl App {
                 ui.menu_button("File", |ui| {
                     item(ui, Cmd::OpenModel, &mut cmd);
                     item(ui, Cmd::OpenMod, &mut cmd);
+                    item(ui, Cmd::ModHub, &mut cmd);
                     ui.menu_button("Recent", |ui| {
                         if recent.is_empty() {
                             ui.weak("nothing yet");
@@ -364,6 +444,8 @@ impl App {
                 });
                 ui.menu_button("Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
+                    item(ui, Cmd::Dependencies, &mut cmd);
+                    item(ui, Cmd::ExportMod, &mut cmd);
                     item(ui, Cmd::Validate, &mut cmd);
                     item(ui, Cmd::OpenInArtApp, &mut cmd);
                     ui.separator();
@@ -531,7 +613,7 @@ impl App {
         }
     }
 
-    fn tree_panel(&mut self, ui: &mut egui::Ui) {
+    fn tree_panel(&mut self, ui: &mut egui::Ui) -> Option<Cmd> {
         // The mod's model list is scanned once per mod (and on Rescan).
         if let Some(root) = &self.mod_root {
             if self.mod_models.as_ref().map(|(r, _)| r) != Some(root) {
@@ -540,7 +622,14 @@ impl App {
         } else {
             self.mod_models = None;
         }
-        let mut open = None;
+        // Nothing to show at a level that has nothing in it: step up.
+        if self.view == PanelView::Model && self.model.is_none() {
+            self.view = PanelView::Models;
+        }
+        if self.view == PanelView::Models && self.mod_root.is_none() {
+            self.view = PanelView::Mods;
+        }
+        let mut nav = Nav::None;
         egui::Panel::left("tree")
             .resizable(true)
             .default_size(300.0)
@@ -548,100 +637,236 @@ impl App {
             .show(ui, |ui| {
                 // One line per row: long paths are cut short, the full one shows on hover.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                theme::section_label(ui, "Sheet 01 · Model");
-                ui.add_space(2.0);
+                self.breadcrumb(ui, &mut nav);
+                ui.add_space(4.0);
+                let key = hash(&(
+                    self.view as u8,
+                    &self.mod_root,
+                    self.model.as_ref().map(|m| &m.file),
+                ));
+                theme::change_sweep(ui, "tree-sweep", key, ui.max_rect());
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(p) = self.models_list(ui) {
-                            open = Some(p);
-                        }
-                        if self.model.is_none() {
-                            if self.mod_root.is_none() {
-                                ui.weak("No model open.");
-                                ui.weak("Open a mod folder to list its models, or open a model.");
-                            }
-                            return;
-                        }
-                        self.model_summary(ui);
+                    .show(ui, |ui| match self.view {
+                        PanelView::Mods => self.mods_list(ui, &mut nav),
+                        PanelView::Models => self.models_list(ui, &mut nav),
+                        PanelView::Model => self.model_summary(ui),
                     });
             });
-        if let Some(p) = open {
-            self.open_path(&p);
+        match nav {
+            Nav::None => None,
+            Nav::To(v) => {
+                self.view = v;
+                None
+            }
+            Nav::Open(p) => {
+                self.open_path(&p);
+                None
+            }
+            Nav::Cmd(c) => Some(c),
+            Nav::AddModsFolder => {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    if !self.cfg.mods_dirs.contains(&d) {
+                        self.cfg.mods_dirs.push(d.clone());
+                        self.save_config();
+                    }
+                    self.refresh_workspace();
+                    self.status = format!("Added mods folder {}", d.display());
+                }
+                None
+            }
         }
     }
 
-    /// The models in the open mod. Open while nothing is loaded, folded away once a
-    /// model is open. Returns a model to open.
-    fn models_list(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
-        let (root, models) = self.mod_models.as_ref()?;
-        let mod_name = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let open_file = self.model.as_ref().map(|m| m.file.clone());
-        let mut chosen = None;
-        let mut rescan = false;
-        // A new id each time the open model changes, so the list folds itself away
-        // when a model opens and comes back when none is.
-        egui::CollapsingHeader::new(
-            RichText::new(format!("Models in {mod_name}  ({})", models.len())).strong(),
-        )
-        .id_salt(("mod-models", &open_file))
-        .default_open(open_file.is_none())
-        .show(ui, |ui| {
-            if models.len() > 8 {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.model_filter)
-                        .hint_text("Filter models")
-                        .desired_width(f32::INFINITY),
-                );
-            }
-            if models.is_empty() {
-                ui.weak("No .mdl files under content/.");
-            }
-            let q = self.model_filter.to_lowercase();
-            let content = root.join("content");
-            for m in models {
-                let rel = m.strip_prefix(&content).unwrap_or(m);
-                let rel_s = rel.to_string_lossy();
-                if !q.is_empty() && !rel_s.to_lowercase().contains(&q) {
-                    continue;
+    /// "Mods › mod › model" along the top of the panel; each part goes back to that
+    /// level.
+    fn breadcrumb(&self, ui: &mut egui::Ui, nav: &mut Nav) {
+        let c = theme::p();
+        let mod_name = self
+            .mod_root
+            .as_ref()
+            .and_then(|r| r.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        let model_name = self
+            .model
+            .as_ref()
+            .and_then(|m| m.file.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let up = match self.view {
+                PanelView::Mods => None,
+                PanelView::Models => Some(PanelView::Mods),
+                PanelView::Model => Some(PanelView::Models),
+            };
+            if theme::button_ex(ui, "‹", theme::Kind::Normal, up.is_some())
+                .on_hover_text("Back up one level")
+                .clicked()
+            {
+                if let Some(v) = up {
+                    *nav = Nav::To(v);
                 }
-                let stem = m
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let folder = rel
-                    .parent()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                ui.horizontal(|ui| {
-                    let r = ui
-                        .selectable_label(open_file.as_ref() == Some(m), stem)
-                        .on_hover_text(rel_s.as_ref());
-                    if r.clicked() {
-                        chosen = Some(m.clone());
-                    }
-                    ui.label(RichText::new(folder).small().color(theme::p().muted));
-                });
             }
-            if theme::button(ui, "Rescan").clicked() {
-                rescan = true;
+            let crumb = |ui: &mut egui::Ui, text: &str, here: bool| -> bool {
+                let t = RichText::new(text).monospace().size(11.5);
+                if here {
+                    ui.label(t.color(c.text));
+                    false
+                } else {
+                    ui.add(egui::Label::new(t.color(c.accent)).sense(egui::Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                }
+            };
+            if crumb(ui, "MODS", self.view == PanelView::Mods) {
+                *nav = Nav::To(PanelView::Mods);
+            }
+            if let Some(m) = &mod_name {
+                ui.label(RichText::new("›").color(c.muted));
+                if crumb(ui, m, self.view == PanelView::Models) {
+                    *nav = Nav::To(PanelView::Models);
+                }
+            }
+            if let Some(m) = &model_name {
+                ui.label(RichText::new("›").color(c.muted));
+                if crumb(ui, m, self.view == PanelView::Model) {
+                    *nav = Nav::To(PanelView::Model);
+                }
             }
         });
+    }
+
+    /// Every mod in your mods folders, to switch between them.
+    fn mods_list(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
+        let mut mods: Vec<PathBuf> = self
+            .ws
+            .other_mods
+            .values()
+            .filter_map(|content| content.parent().map(Path::to_path_buf))
+            .collect();
+        if let Some(r) = &self.mod_root {
+            if !mods.contains(r) {
+                mods.push(r.clone());
+            }
+        }
+        mods.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        theme::section_label(ui, &format!("Mods ({})", mods.len()));
+        ui.horizontal(|ui| {
+            if theme::button(ui, "Add mods folder…")
+                .on_hover_text("A folder that holds mods, such as your staging area. Every mod inside it is listed here.")
+                .clicked()
+            {
+                *nav = Nav::AddModsFolder;
+            }
+            if theme::button(ui, "Open mod…").clicked() {
+                *nav = Nav::Cmd(Cmd::OpenMod);
+            }
+        });
+        if mods.is_empty() {
+            ui.add_space(4.0);
+            ui.weak("No mods yet. Add the folder your mods live in.");
+            return;
+        }
+        if mods.len() > 8 {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.mod_filter)
+                    .hint_text("Filter mods")
+                    .desired_width(f32::INFINITY),
+            );
+        }
+        let q = self.mod_filter.to_lowercase();
+        for m in &mods {
+            let name = m
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                continue;
+            }
+            let folder = m
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                let here = self.mod_root.as_ref() == Some(m);
+                let r = ui
+                    .selectable_label(here, &name)
+                    .on_hover_text(m.display().to_string());
+                if r.clicked() {
+                    *nav = if here {
+                        Nav::To(PanelView::Models)
+                    } else {
+                        Nav::Open(m.clone())
+                    };
+                }
+                ui.label(RichText::new(folder).small().color(theme::p().muted));
+            });
+        }
+    }
+
+    /// The models in the open mod. Click one to open it.
+    fn models_list(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
+        let Some((root, models)) = self.mod_models.as_ref() else {
+            return;
+        };
+        let open_file = self.model.as_ref().map(|m| m.file.clone());
+        let mut rescan = false;
+        theme::section_label(ui, &format!("Models ({})", models.len()));
+        if models.len() > 8 {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.model_filter)
+                    .hint_text("Filter models")
+                    .desired_width(f32::INFINITY),
+            );
+        }
+        if models.is_empty() {
+            ui.weak("No .mdl files under content/.");
+        }
+        let q = self.model_filter.to_lowercase();
+        let content = root.join("content");
+        for m in models {
+            let rel = m.strip_prefix(&content).unwrap_or(m);
+            let rel_s = rel.to_string_lossy();
+            if !q.is_empty() && !rel_s.to_lowercase().contains(&q) {
+                continue;
+            }
+            let stem = m
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let folder = rel
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                let here = open_file.as_ref() == Some(m);
+                let r = ui
+                    .selectable_label(here, stem)
+                    .on_hover_text(rel_s.as_ref());
+                if r.clicked() {
+                    *nav = if here {
+                        Nav::To(PanelView::Model)
+                    } else {
+                        Nav::Open(m.clone())
+                    };
+                }
+                ui.label(RichText::new(folder).small().color(theme::p().muted));
+            });
+        }
+        ui.add_space(4.0);
+        if theme::button(ui, "Rescan").clicked() {
+            rescan = true;
+        }
         if rescan {
             self.mod_models = None;
         }
-        ui.add_space(4.0);
-        chosen
     }
 
     /// The open model, compact: its name, the materials a repaint touches, and the
     /// individual meshes folded away until asked for.
     fn model_summary(&mut self, ui: &mut egui::Ui) {
         let Some(m) = &self.model else { return };
-        ui.separator();
         ui.label(
             RichText::new(
                 m.file
@@ -705,7 +930,12 @@ impl App {
                     .selectable_label(self.selection == sel, name)
                     .on_hover_text(path);
                 if r.clicked() {
-                    self.selection = sel;
+                    // Clicking the selected one again lets go of it.
+                    self.selection = if self.selection == sel {
+                        Selection::None
+                    } else {
+                        sel
+                    };
                     self.selected_texture = None;
                 }
                 ui.label(
@@ -760,7 +990,11 @@ impl App {
                                     used.join(", ")
                                 ));
                             if r.clicked() {
-                                self.selection = sel;
+                                self.selection = if self.selection == sel {
+                                    Selection::None
+                                } else {
+                                    sel
+                                };
                             }
                             ui.label(RichText::new(file).small().color(theme::p().muted));
                         });
@@ -808,13 +1042,17 @@ impl App {
             match self.selection.clone() {
                 Selection::None => {}
                 Selection::Mesh(p) => {
-                    theme::section_label(ui, "Detail · Mesh");
+                    if self.detail_header(ui, "Detail · Mesh") {
+                        return;
+                    }
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
                     ui.weak("Meshes are kept as they are; repaints only change materials and textures.");
                 }
                 Selection::Material(p) => {
-                    theme::section_label(ui, "Detail · Material");
+                    if self.detail_header(ui, "Detail · Material") {
+                        return;
+                    }
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
                     let Some(from) = from else {
@@ -862,6 +1100,24 @@ impl App {
                 }
             }
         });
+    }
+
+    /// The details panel's heading with a close button. True if it was closed.
+    fn detail_header(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
+        let mut close = false;
+        ui.horizontal(|ui| {
+            theme::section_label(ui, title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = theme::button(ui, "×")
+                    .on_hover_text("Close (Esc)")
+                    .clicked();
+            });
+        });
+        if close {
+            self.selection = Selection::None;
+            self.selected_texture = None;
+        }
+        close
     }
 
     fn selection_key(&self) -> String {
@@ -960,6 +1216,13 @@ impl App {
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
+            hub_dirs: self
+                .cfg
+                .hub_dirs
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
             author: self.cfg.author.clone(),
             art_app: self.cfg.art_app.clone(),
             keys: Cmd::ALL
@@ -1004,6 +1267,24 @@ impl App {
                                         form.mods_dirs.push('\n');
                                     }
                                     form.mods_dirs.push_str(&d.display().to_string());
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Mod Hub (mod.io)\nfolders, read only");
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut form.hub_dirs)
+                                    .desired_rows(2)
+                                    .desired_width(300.0)
+                                    .hint_text("~/mod.io/common/10640/mods"),
+                            );
+                            if ui.button("Add folder…").clicked() {
+                                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                    if !form.hub_dirs.is_empty() {
+                                        form.hub_dirs.push('\n');
+                                    }
+                                    form.hub_dirs.push_str(&d.display().to_string());
                                 }
                             }
                         });
@@ -1054,6 +1335,13 @@ impl App {
                 .filter(|l| !l.is_empty())
                 .map(PathBuf::from)
                 .collect();
+            self.cfg.hub_dirs = f
+                .hub_dirs
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
             self.cfg.author = f.author.trim().to_string();
             self.cfg.art_app = f.art_app.trim().to_string();
             self.cfg.keybindings = f
@@ -1081,13 +1369,16 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
+        self.check_dependencies(&ctx);
         if let Some(c) = self.top_bar(ui) {
             self.run(c, &ctx);
         }
         self.banners(ui);
         self.status_bar(ui);
         self.problems_panel(ui);
-        self.tree_panel(ui);
+        if let Some(c) = self.tree_panel(ui) {
+            self.run(c, &ctx);
+        }
         self.details_panel(ui);
         self.preview_panel(ui);
 
@@ -1095,6 +1386,8 @@ impl eframe::App for App {
             self.run(c, &ctx);
         }
         self.settings_window(&ctx);
+        self.hub_window(&ctx);
+        self.deps_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {
@@ -1164,6 +1457,171 @@ fn hash(v: &impl std::hash::Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
+}
+
+impl App {
+    /// Open the current model again, e.g. after a dependency was found, so its
+    /// meshes and textures load.
+    fn reload_model(&mut self) {
+        if let Some(f) = self.model.as_ref().map(|m| m.file.clone()) {
+            self.open_path(&f);
+        }
+    }
+
+    /// When a mod is opened, look for its dependencies in the background and say
+    /// in the status bar if any are missing.
+    fn check_dependencies(&mut self, ctx: &egui::Context) {
+        let root = self.ws.current.root.clone();
+        if !self.ws.current.mod_json_path().is_file() {
+            return;
+        }
+        if self.dep_check.as_ref().is_none_or(|(r, _)| *r != root) {
+            let ws = self.ws.clone();
+            let hub_dirs = self.cfg.hub_dirs.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let hub = tf3_formats::deps::hub_index(&hub_dirs);
+                let _ = tx.send(tf3_formats::deps::find(&ws, &hub));
+            });
+            self.dep_check = Some((root, Some(rx)));
+            return;
+        }
+        let Some((_, Some(rx))) = &self.dep_check else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(d) => {
+                let missing: Vec<String> = d
+                    .iter()
+                    .filter(|x| !x.found() && !x.optional)
+                    .map(|x| x.title())
+                    .collect();
+                if !missing.is_empty() {
+                    self.status = format!(
+                        "Needs {} mod(s) that aren't on this machine ({}): see Tools → Mod dependencies ({})",
+                        missing.len(),
+                        missing.join(", "),
+                        Cmd::Dependencies.shortcut_text(&self.cfg.keybindings)
+                    );
+                } else if !d.is_empty() {
+                    crashlog::action(format!("all {} dependencies found", d.len()));
+                }
+                if let Some(c) = self.dep_check.as_mut() {
+                    c.1 = None;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250))
+            }
+            Err(_) => {
+                if let Some(c) = self.dep_check.as_mut() {
+                    c.1 = None;
+                }
+            }
+        }
+    }
+
+    fn deps_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.deps.as_mut() else {
+            return;
+        };
+        // Follow the mod that's open.
+        if w_root_changed(w, &self.ws) {
+            w.rescan(&self.ws, &self.cfg);
+        }
+        match w.show(ctx, &self.ws, &self.cfg) {
+            DepsEvent::None => {}
+            DepsEvent::Close => self.deps = None,
+            DepsEvent::Locate(p) => match tf3_formats::workspace::ModFolder::new(&p).mod_id() {
+                Some(id) => {
+                    self.cfg.extra_mods.retain(|r| {
+                        r != &p
+                            && tf3_formats::workspace::ModFolder::new(r)
+                                .mod_id()
+                                .as_deref()
+                                != Some(id.as_str())
+                    });
+                    self.cfg.extra_mods.push(p.clone());
+                    self.save_config();
+                    self.refresh_workspace();
+                    self.reload_model();
+                    self.validate();
+                    if let Some(w) = self.deps.as_mut() {
+                        w.rescan(&self.ws, &self.cfg);
+                    }
+                    self.dep_check = None;
+                    self.status = format!("Using {} for mod '{id}'", p.display());
+                }
+                None => {
+                    self.status =
+                        format!("{} has no mod.json, so it isn't a mod folder", p.display())
+                }
+            },
+            DepsEvent::SetExportDir(d) => {
+                self.cfg.export_dir = Some(d);
+                self.save_config();
+            }
+            DepsEvent::ModJsonChanged => {
+                self.refresh_workspace();
+                self.validate();
+                if let Some(w) = self.deps.as_mut() {
+                    w.rescan(&self.ws, &self.cfg);
+                }
+            }
+        }
+    }
+
+    fn hub_window(&mut self, ctx: &egui::Context) {
+        let Some(h) = self.hub.as_mut() else {
+            return;
+        };
+        let event = h.show(ctx, &self.cfg);
+        match event {
+            HubEvent::None => {}
+            HubEvent::Close => self.hub = None,
+            HubEvent::OpenModel(p) => self.open_path(&p),
+            HubEvent::Repaint(model) => {
+                if self.wizard.is_some() {
+                    self.status = "Finish or close the Livery Wizard that's open first.".into();
+                    return;
+                }
+                let d = Draft {
+                    author: self.cfg.author.clone(),
+                    model,
+                    ..Default::default()
+                };
+                self.wizard = Some(Wizard::new(d, &self.ws));
+            }
+            HubEvent::SetHubDir(d) => {
+                self.cfg.hub_dirs = vec![d];
+                self.save_config();
+                self.refresh_workspace();
+                if let Some(h) = self.hub.as_mut() {
+                    h.rescan(&self.cfg);
+                }
+            }
+            HubEvent::Ported(dest, source) => {
+                // Remember the folder for next time, and make sure the editor
+                // looks for mods there. Remember the original too, so an export
+                // can leave out what the copy still shares with it.
+                self.cfg.copied_from.insert(dest.clone(), source);
+                self.save_config();
+                if let Some(parent) = dest.parent() {
+                    self.cfg.port_dir = Some(parent.to_path_buf());
+                    if !self.cfg.mods_dirs.iter().any(|d| d == parent) {
+                        self.cfg.mods_dirs.push(parent.to_path_buf());
+                    }
+                    self.save_config();
+                }
+                self.open_path(&dest);
+                self.status = format!("Copied the Mod Hub mod to {}", dest.display());
+            }
+        }
+    }
+}
+
+fn w_root_changed(w: &DepsWindow, ws: &Workspace) -> bool {
+    w.mod_root() != ws.current.root.as_path()
 }
 
 fn describe_path(p: &str) -> String {

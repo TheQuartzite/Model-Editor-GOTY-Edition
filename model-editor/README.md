@@ -38,6 +38,16 @@ Steam library and your art files. It never writes inside the game folder.
 
 To run without Flatpak: `cargo run --release -p tf3-model-editor`.
 
+## Packed game files
+
+The game ships the base game, the DLCs and mods it has cooked with `content/` packed
+into `.zip` archives. The editor reads inside them: packed vehicles show up in the
+Livery Wizard, and the 3D preview finds packed meshes, materials and textures. The
+first time a packed file is needed, its whole archive is unpacked once into
+`~/.cache/tf3-model-editor/unpacked/` (unpacked again if the game updates it). That
+folder is only a cache and can be deleted at any time. The game folder is never
+written to.
+
 ## The Livery Wizard
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
@@ -75,14 +85,122 @@ the next start offers to resume it. `tf3-model-editor --wizard` opens it directl
 ![Livery Wizard, textures step](docs/screenshots/livery-wizard-textures.png)
 ![Livery Wizard, review step](docs/screenshots/livery-wizard-review.png)
 
+## Mods from the Mod Hub (mod.io)
+
+File → Mod Hub mods, or Ctrl+Shift+M (`tf3-model-editor --hub` opens it directly).
+Lists every mod you've subscribed to in TF3's in-game Mod Hub, with its vehicles.
+
+- **Open** shows a vehicle in the 3D preview and model tree, straight from the Mod Hub folder.
+- **Repaint…** starts the Livery Wizard on it. The repaint depends on the Mod Hub
+  mod; nothing is copied.
+- **Copy to a folder of your choice** makes an editable copy of the whole mod.
+  Press **Choose folder…** (or pick one of your mods folders from the list) and
+  the window shows the exact folder the copy will be, before you press **Copy**.
+  Nothing is chosen for you; the folder you pick is remembered for next time and
+  added to the editor's mods folders. TF3 only loads mods from its mods folder
+  (`…/Steam/userdata/<account>/3493540/local/mods`). By default the copy gets a new mod id (`<id>_local`) and every
+  `<id>::` path inside it is changed to match, so it can be on in game next to
+  the original. **Keep original** keeps the id instead; then turn the Mod Hub
+  one off in game. The copy is made in a hidden folder and moved into place at
+  the end, so a failed copy leaves nothing behind.
+
+The Mod Hub folder is never written to: the game updates and deletes mods there.
+The Livery Wizard refuses to write into it, as it does for the game folder.
+
+The editor looks for it in these places, and uses the first that exists (or set
+it in Settings):
+
+| Setup | Folder |
+|---|---|
+| Native Linux (TF3 wiki) | `~/mod.io/common/10640/mods/` |
+| Older mod.io layout | `~/mod.io/10640/mods/` or `~/.local/share/mod.io/10640/mods/` |
+| Flatpak Steam | the same under `~/.var/app/com.valvesoftware.Steam/` |
+| Windows build under Proton | `…/steamapps/compatdata/3493540/pfx/drive_c/users/Public/mod.io/10640/mods/` |
+
+10640 is TF3's id on mod.io. Each mod sits in a folder named by its mod.io id; the
+editor finds `mod.json` in it or one or two folders down. Your own mods folder is
+found too, when none is set: `~/.local/share/Steam/userdata/<account>/3493540/local/mods`.
+
+Mod Hub mods also appear in the Livery Wizard's vehicle list, and references into
+them (`<id>::/...`) are checked by the validator. If you have an edited copy with the
+same id in your own mods folder, that one is used.
+
+From the command line:
+
+```sh
+tf3me hub                          # list Mod Hub mods and where they are
+tf3me hub port 5123456 --to ~/my_mods   # copy one (by mod.io id or modId) into ~/my_mods
+tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
+```
+
+`--mods` on `validate` and `scene` accepts the Mod Hub folder as well.
+
+![Mod Hub mods](docs/screenshots/mod-hub.png)
+
+## Dependencies and export
+
+Tools → **Mod dependencies…** (Ctrl+Shift+D) and **Export mod without dependency
+files…** (Ctrl+Shift+E) open the same window (`tf3-model-editor <mod> --deps` or
+`--export` opens it directly).
+
+**Dependencies.** TF3 mods don't overlay each other: a mod uses another one's files
+only through paths like `other_mod::/vehicle/x.mdl`. The editor finds every mod the
+open mod needs, from three places:
+
+- `mod.json` `dependencies` (by mod id, with the name and download link if given);
+- `_metadata/modinfo.json` `dependencies` (by mod.io id, which is also the name of
+  the mod's folder in the Mod Hub folder);
+- the `"other_mod::..."` paths inside the mod's own files.
+
+Each one is looked up in your mods folders, the Mod Hub folder and the game's DLCs,
+and then its own dependencies are followed too (up to four levels). Found mods are
+read from where they are, nothing is copied, so models that use their meshes,
+materials and textures load in the preview and pass the validator. A missing one is
+named in the status bar when the mod opens; **Locate…** points the editor at a mod
+folder anywhere on disk (remembered in Settings, and it wins over another copy with
+the same id). **Add to mod.json** declares one that files use but `mod.json` doesn't
+list.
+
+![Dependencies](docs/screenshots/dependencies.png)
+
+**Export.** Writes a clean copy of the mod into another folder (such as your staging
+area), without the files it shares with its dependencies, the mod it was copied
+from (copies made with the Mod Hub window are remembered) or the base game. Your
+working folder isn't changed, so you can keep every file there while you work.
+
+- A texture, mesh, blob, material, animation or sound that is byte-for-byte the same
+  as one in a ticked source is left out, and every path to it is pointed at the
+  source's file (`kiel_citybus::/vehicle/bus/tex/body_nrm.dds`).
+- Models (`.mdl`), scripts and anything else are always kept.
+- A material or mesh is only left out when it is at the same path in the source and
+  everything it points to is left out from that source too. So a material whose
+  texture you repainted stays, with its other textures pointed at the original.
+  Textures can match anywhere in a source.
+- Files that a script (`.lua`, `.tl`) names are kept, since paths built in code
+  can't be followed.
+- `mod.json` gets every mod the export now needs, including mods your files already
+  pointed into without declaring them; `modinfo.json` gets the mod.io ids of Mod Hub
+  sources, so mod.io links the mods.
+- Hidden files and backups (`*~`, `*.bak`) are skipped.
+
+**Check files** lists what is kept, left out and rewritten before anything is
+written. An existing export is only replaced when you tick **Replace**, and the old
+one is moved to the editor's backups. The game and Mod Hub folders are never written to.
+
+![Export](docs/screenshots/export.png)
+
 ## The 3D preview
 
 Opening a model shows the whole thing in the middle of the window, put together the
 way the game does it: every node of the chosen LOD moved into place by its `transf`
 (and its parents'), each mesh part with its own material, and each material's base
 colour texture (`.dds` or `.tga`) applied. Wheels and bogies that share one mesh show
-up at each of their positions. Glass and other see-through materials are drawn
-see-through.
+up at each of their positions. See-through materials (`PHYS_TRANSPARENT…`) are
+drawn solid where their texture is opaque and see-through only where its alpha is
+low, so a body that keeps its windows in the same texture looks solid with clear
+windows. If such a texture can't be loaded, the part is drawn solid blue-grey and
+the problem is listed. Cut-out materials (`alpha_test.cutout`, `map_color_alpha`)
+drop the pixels their alpha switches off.
 
 ![3D preview](docs/screenshots/3d-preview.png)
 
@@ -98,6 +216,39 @@ see-through.
   without its `.msh.blob`, a `transf` that's a formula) is listed over the view,
   with the exact path it looked for. The rest of the model is still shown. The
   same lines go into the crash log's action list.
+- **Animation:** when the model's nodes have `animations`, pick an event (doors,
+  lights, `forever`, …) from the list under the toolbar and it plays on the model,
+  with pause, a time slider and loop. `KEYFRAME`, `KEYFRAME_MATRIX` and `FILE_REF`
+  (`.ani` files, also from the base game's archives) all work. How the game
+  combines an animation with the node's own `transf` isn't documented; the preview
+  applies it on top of the node (which the base game's shared light animations
+  need), and reads `rot` as degrees about X, then Y, then Z.
+- **View:** buttons under the toolbar switch between **Lit** (textured and
+  shaded), **Geometry** (plain grey), **Wire** (edges; not on OpenGL ES drivers),
+  **Flat** (textures without shading), **Normals** (surface direction as colour)
+  and the three channels of the metal/gloss/AO map (**Metal**, **Gloss**, **AO**).
+  **AO** darkens by the ambient occlusion baked into each material's
+  `map_metal_gloss_ao`; **Shadow** draws a ground shadow under the model.
+- **Options…** opens a window like the official editor's. *Rendering*: axes,
+  nodes, node names, bounding box (`boundingInfo`), extent box (the geometry),
+  collider, seat, entrance, light source and particle locators, waterline and
+  vertex normals. *Graphics*: ambient occlusion, ground shadow and anti-aliasing
+  (2×/4×/8×, after a restart; if the driver refuses it the editor opens without).
+  These are saved in `~/.config/tf3-model-editor/view.json`. Not there yet: cargo
+  bays and slots, axles/wheels, bogies, label outlines and tangents.
+- **Lights:** light parts (materials of an `EMISSIVE` type, such as the base
+  game's `vehicle/<type>/emissive/*.mtl`) glow in their colour. A Lights row has a
+  switch for each kind the model has: headlights, tail lights, brake lights,
+  blinkers (they blink), interior and other. **Night** darkens everything else
+  so the lights stand out. Interior lighting brightens surfaces whose material
+  has the interior bit (32) in `light_receiver.lightMask`. TF3 doesn't say which
+  light is which, so the preview guesses from node, mesh and material names and
+  the events that switch them (`headlights`, `train_red_lights.mtl`,
+  `brake_lights_on`, `back_forward_parts_on`…). `tf3me scene` shows the guess.
+- **Base colour:** the preview uses `map_albedo_opacity`, `map_albedo`,
+  `map_albedo_gloss`, `map_color_alpha` or `map_color`, or failing those any
+  `map_albedo…`/`map_color…` slot. A material without one is listed as a problem
+  with the slots it does have.
 - **Flip textures:** turns every texture upside down. TF3's texture orientation
   isn't documented and the preview hasn't been checked against real game files
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
@@ -126,13 +277,14 @@ can be changed in Settings → Keyboard shortcuts.
 |---|---|
 | Command menu | Ctrl+K |
 | Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
+| Mod Hub mods | Ctrl+Shift+M |
 | Livery Wizard | Ctrl+L |
 | Validate | F5 |
 | Show/hide problems | Ctrl+J |
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 
-Settings (game folder, mods folders, your name, art app, shortcuts) are saved to
+Settings (game folder, mods folders, Mod Hub folders, your name, art app, shortcuts) are saved to
 `~/.config/tf3-model-editor/config.json`. The game folder is found automatically in
 the usual Steam locations, including Flatpak Steam.
 
@@ -170,7 +322,8 @@ All problems are reported in one pass, errors first, each with file and line.
 ```
 model-editor/
   crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
-                        mesh/texture reading and model assembly for the preview
+                        mesh/texture reading and model assembly for the preview,
+                        dependencies (deps.rs) and clean export (export.rs)
   crates/crashlog/      verbose crash logs
   crates/tf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
@@ -222,8 +375,8 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   them down from the official editor's output.
 - The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
   fails, the error output is what's needed to fix it.
-- The 3D preview hasn't been tried on real TF3 vehicles yet, only on a made-up
-  test bus written in the same format. Texture orientation in particular is a
-  guess (see **Flip textures**).
+- The 3D preview has been checked against a real shipped TF3 model (an asset, not a
+  vehicle), whose decals read correctly without **Flip textures**. Animations were
+  only checked on made-up keyframes.
 - DDS formats the preview can't decode yet (BC6H, a few rare uncompressed ones)
   are listed as problems; that part is drawn plain grey.

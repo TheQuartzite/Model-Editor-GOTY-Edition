@@ -15,6 +15,8 @@ pub struct Config {
     pub mods_dirs: Vec<PathBuf>,
     /// The in-game Mod Hub's mod.io folders. Read only: the game manages them.
     pub hub_dirs: Vec<PathBuf>,
+    /// Where you last chose to put copies of Mod Hub mods.
+    pub port_dir: Option<PathBuf>,
     /// Your name, credited as creator in new mods.
     pub author: String,
     /// Command that opens a texture in the art app; the file path is added at the end.

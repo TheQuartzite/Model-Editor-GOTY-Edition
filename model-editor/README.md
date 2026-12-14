@@ -83,8 +83,12 @@ Lists every mod you've subscribed to in TF3's in-game Mod Hub, with its vehicles
 - **Open** shows a vehicle in the 3D preview and model tree, straight from the Mod Hub folder.
 - **Repaint…** starts the Livery Wizard on it. The repaint depends on the Mod Hub
   mod; nothing is copied.
-- **Copy to my mods folder** makes an editable copy of the whole mod in your mods
-  folder. By default the copy gets a new mod id (`<id>_local`) and every
+- **Copy to a folder of your choice** makes an editable copy of the whole mod.
+  Press **Choose folder…** (or pick one of your mods folders from the list) and
+  the window shows the exact folder the copy will be, before you press **Copy**.
+  Nothing is chosen for you; the folder you pick is remembered for next time and
+  added to the editor's mods folders. TF3 only loads mods from its mods folder
+  (`…/Steam/userdata/<account>/3493540/local/mods`). By default the copy gets a new mod id (`<id>_local`) and every
   `<id>::` path inside it is changed to match, so it can be on in game next to
   the original. **Keep original** keeps the id instead; then turn the Mod Hub
   one off in game. The copy is made in a hidden folder and moved into place at
@@ -115,7 +119,7 @@ From the command line:
 
 ```sh
 tf3me hub                          # list Mod Hub mods and where they are
-tf3me hub port 5123456             # copy one (by mod.io id or modId) to your mods folder
+tf3me hub port 5123456 --to ~/my_mods   # copy one (by mod.io id or modId) into ~/my_mods
 tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
 ```
 

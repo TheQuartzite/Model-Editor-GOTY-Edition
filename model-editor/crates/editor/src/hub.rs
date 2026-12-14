@@ -35,6 +35,8 @@ pub struct HubWindow {
     /// The copy running in the background.
     job: Option<Receiver<Result<PathBuf, String>>>,
     message: Option<(bool, String)>,
+    /// Where the last copy went, for "Show in file manager".
+    last_copy: Option<PathBuf>,
 }
 
 impl HubWindow {
@@ -43,15 +45,17 @@ impl HubWindow {
             mods: Vec::new(),
             search: String::new(),
             selected: None,
+            // Only a folder you picked yourself before; never a guess.
             dest: cfg
-                .mods_dirs
-                .first()
+                .port_dir
+                .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             new_id: String::new(),
             plan: None,
             job: None,
             message: None,
+            last_copy: None,
         };
         w.rescan(cfg);
         if !w.mods.is_empty() {
@@ -101,6 +105,7 @@ impl HubWindow {
                     self.job = None;
                     self.plan = None;
                     self.message = Some((true, format!("Copied to {}", dest.display())));
+                    self.last_copy = Some(dest.clone());
                     event = HubEvent::Ported(dest);
                 }
                 Ok(Err(e)) => {
@@ -265,33 +270,38 @@ impl HubWindow {
 
         ui.add_space(10.0);
         ui.separator();
-        ui.label(RichText::new("Copy to my mods folder").strong());
+        ui.label(RichText::new("Copy to a folder of your choice").strong());
         ui.weak("Makes an editable copy of the whole mod. The Mod Hub original stays as it is.");
         let mut changed = false;
         egui::Grid::new("hub_port").num_columns(2).show(ui, |ui| {
-            ui.label("Mods folder");
+            ui.label("Put the copy in");
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("hub_dest")
-                    .width(320.0)
-                    .selected_text(if self.dest.is_empty() {
-                        "choose…".to_string()
-                    } else {
-                        self.dest.clone()
-                    })
-                    .show_ui(ui, |ui| {
+                if self.dest.is_empty() {
+                    ui.colored_label(Color32::from_rgb(230, 170, 60), "no folder chosen yet");
+                } else {
+                    ui.monospace(&self.dest);
+                }
+                if ui.button("Choose folder…").clicked() {
+                    let mut dlg = rfd::FileDialog::new().set_title("Where should the copy go?");
+                    if !self.dest.is_empty() {
+                        dlg = dlg.set_directory(self.dest.trim());
+                    }
+                    if let Some(d) = dlg.pick_folder() {
+                        self.dest = d.display().to_string();
+                        changed = true;
+                    }
+                }
+                if !cfg.mods_dirs.is_empty() {
+                    ui.menu_button("Your mods folders…", |ui| {
                         for d in &cfg.mods_dirs {
                             let s = d.display().to_string();
                             if ui.selectable_label(self.dest == s, &s).clicked() {
                                 self.dest = s;
                                 changed = true;
+                                ui.close();
                             }
                         }
                     });
-                if ui.button("Browse…").clicked() {
-                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                        self.dest = d.display().to_string();
-                        changed = true;
-                    }
                 }
             });
             ui.end_row();
@@ -311,17 +321,22 @@ impl HubWindow {
             });
             ui.end_row();
         });
-        if changed || self.plan.is_none() {
+        if self.dest.trim().is_empty() {
+            self.plan = None;
+            ui.label("Choose a folder to see exactly where the copy will go. TF3 only loads mods from its mods folder, e.g. …/Steam/userdata/<account>/3493540/local/mods.");
+        } else if changed || self.plan.is_none() {
             self.replan();
         }
         match &self.plan {
             Some(Ok(p)) => {
-                ui.label(format!(
-                    "{} file(s), {}, into {}",
-                    p.files,
-                    modio::human_size(p.bytes),
-                    p.dest.display()
-                ));
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} file(s), {}. The copy will be:",
+                        p.files,
+                        modio::human_size(p.bytes),
+                    ));
+                    ui.monospace(RichText::new(p.dest.display().to_string()).strong());
+                });
                 for n in &p.notes {
                     ui.label(format!("• {n}"));
                 }
@@ -362,7 +377,14 @@ impl HubWindow {
             } else {
                 Color32::LIGHT_RED
             };
-            ui.colored_label(c, msg);
+            ui.horizontal(|ui| {
+                ui.colored_label(c, msg);
+                if let Some(p) = self.last_copy.as_ref().filter(|_| *ok) {
+                    if ui.small_button("Show in file manager").clicked() {
+                        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+                    }
+                }
+            });
         }
         event
     }

@@ -35,6 +35,8 @@ pub struct Config {
     pub last_seen_crash: Option<PathBuf>,
     /// Recently opened models, newest first.
     pub recent: Vec<PathBuf>,
+    /// You said "Not now" to adding the AppImage to the app menu.
+    pub app_menu_declined: bool,
 }
 
 fn xdg(var: &str, fallback: &str) -> PathBuf {

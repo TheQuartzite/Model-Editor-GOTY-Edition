@@ -34,6 +34,7 @@ modules:
       - install -Dm644 flatpak/io.github.thequartzite.TF3ModelEditor.desktop /app/share/applications/io.github.thequartzite.TF3ModelEditor.desktop
       - install -Dm644 flatpak/io.github.thequartzite.TF3ModelEditor.metainfo.xml /app/share/metainfo/io.github.thequartzite.TF3ModelEditor.metainfo.xml
       - install -Dm644 flatpak/io.github.thequartzite.TF3ModelEditor.svg /app/share/icons/hicolor/scalable/apps/io.github.thequartzite.TF3ModelEditor.svg
+      - for s in 48 64 128 256; do install -Dm644 crates/editor/assets/icon/icon-$s.png /app/share/icons/hicolor/${s}x${s}/apps/io.github.thequartzite.TF3ModelEditor.png; done
     sources:
       - type: dir
         path: ..

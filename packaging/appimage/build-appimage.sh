@@ -9,7 +9,7 @@
 # installed, a .zsync file is written next to the AppImage for releases.
 #
 # Each AppImage carries update information (the AppImage spec's .upd_info
-# section) pointing at this repo's GitHub releases, so Gear Lever and
+# section) pointing at the public releases repo, so Gear Lever and
 # AppImageUpdate can find and install newer builds. Set APPIMAGE_UPDATE_INFO
 # to override it, or to "none" to leave it out.
 #
@@ -82,10 +82,13 @@ ln -s "$APP_ID.svg" "$APPDIR/.DirIcon"
 sed "s/@MAIN_BIN@/$MAIN_BIN/" "$HERE/AppRun.in" > "$APPDIR/AppRun"
 chmod 755 "$APPDIR/AppRun"
 
-# Releases of both apps share one repo, so "latest-all" (newest release that
-# has a matching file) is used rather than "latest" (newest release of any app).
-GH_REPO="${GITHUB_REPOSITORY:-TheQuartzite/TPF3-bits-and-bobs}"
-UPDATE_INFO="${APPIMAGE_UPDATE_INFO:-gh-releases-zsync|${GH_REPO%%/*}|${GH_REPO#*/}|latest-all|$NAME-*x86_64.AppImage.zsync}"
+# Releases go to a separate public repo (the code repo is private, and GitHub
+# hides a private repo's releases from anyone not signed in). Both apps share
+# it, so "latest-all" (newest release that has a matching file) is used rather
+# than "latest" (newest release of any app). Keep RELEASES_REPO in step with
+# shared/update-check/src/lib.rs.
+RELEASES_REPO="${RELEASES_REPO:-TheQuartzite/TPF3-bits-and-bobs-releases}"
+UPDATE_INFO="${APPIMAGE_UPDATE_INFO:-gh-releases-zsync|${RELEASES_REPO%%/*}|${RELEASES_REPO#*/}|latest-all|$NAME-*x86_64.AppImage.zsync}"
 
 mkdir -p "$DIST"
 OUT="$DIST/$NAME-$VERSION-x86_64.AppImage"

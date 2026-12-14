@@ -1,8 +1,11 @@
 # Build x86_64 AppImages of both apps.
 #
 # - Push a tag like `model-editor-v0.3.4` or `malen-v0.1.1` to build that app
-#   and publish a GitHub release with the AppImage and its .zsync file. Gear
-#   Lever and the apps' own "Check for updates" look at those releases.
+#   and publish a release with the AppImage and its .zsync file to the public
+#   releases repo (TheQuartzite/TPF3-bits-and-bobs-releases). Gear Lever and
+#   the apps' own "Check for updates" look there, because this repo is private.
+#   Needs a repo secret RELEASES_TOKEN: a fine-grained token with
+#   "Contents: read and write" on the releases repo only.
 #   The tag's version must match the version in the app's Cargo.toml.
 # - A `v*` tag releases both apps under that one tag.
 # - Run it by hand from the Actions tab (or on a PR) to just build; download
@@ -19,7 +22,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASES_REPO: TheQuartzite/TPF3-bits-and-bobs-releases
 
 jobs:
   appimage:
@@ -74,8 +80,11 @@ jobs:
         if: steps.want.outputs.build == 'true' && github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
+          repository: ${{ env.RELEASES_REPO }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
-          generate_release_notes: true
+          body: Built from ${{ github.sha }}.
           files: |
             dist/*.AppImage
             dist/*.zsync

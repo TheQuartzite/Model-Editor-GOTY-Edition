@@ -1,6 +1,6 @@
 //! Update checking shared by the model editor and Malen.org.
 //!
-//! Both apps live in one GitHub repo and are released under their own tags
+//! Both apps are released into one public GitHub repo under their own tags
 //! (`model-editor-v0.3.4`, `malen-v0.1.1`). The checker lists the repo's
 //! releases, keeps the newest one whose tag starts with the app's prefix,
 //! and compares its version with the running build. It never downloads or
@@ -12,9 +12,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-/// Where releases are published. Change here if they ever move.
+/// Where releases are published: a public repo that holds only release
+/// files, because the code repo is private and GitHub hides a private repo's
+/// releases from anyone not signed in. Keep in step with RELEASES_REPO in
+/// packaging/appimage/build-appimage.sh.
 pub const OWNER: &str = "TheQuartzite";
-pub const REPO: &str = "TPF3-bits-and-bobs";
+pub const REPO: &str = "TPF3-bits-and-bobs-releases";
 
 /// What the last check found.
 #[derive(Clone, Debug, PartialEq, Eq)]

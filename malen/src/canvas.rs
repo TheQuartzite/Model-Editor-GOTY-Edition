@@ -161,6 +161,24 @@ impl MalenApp {
         if doc.view.zoom >= 12.0 {
             draw_pixel_grid(&painter, rect, img_rect, doc.view.zoom);
         }
+        // Where the cursor over the wrapped view lands on this image.
+        if let Some(m) = self.wrap.mark.filter(|_| self.wrap.open) {
+            let p = doc.image_to_screen(rect.min, m.px);
+            let accent = blueprint::p().accent;
+            let dark = Stroke::new(3.0, Color32::from_black_alpha(170));
+            let line = Stroke::new(1.5, accent);
+            for s in [dark, line] {
+                painter.line_segment(
+                    [pos2(rect.left(), p.y), pos2(rect.right(), p.y)],
+                    Stroke::new(s.width * 0.5, s.color.gamma_multiply(0.6)),
+                );
+                painter.line_segment(
+                    [pos2(p.x, rect.top()), pos2(p.x, rect.bottom())],
+                    Stroke::new(s.width * 0.5, s.color.gamma_multiply(0.6)),
+                );
+                painter.circle_stroke(p, 9.0, s);
+            }
+        }
 
         // ---- input
         // Replay pointer events in order, so fast strokes keep every point

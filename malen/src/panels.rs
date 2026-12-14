@@ -127,6 +127,13 @@ impl MalenApp {
                     }
                 }
                 ui.separator();
+                if ui
+                    .add(egui::Button::selectable(self.wrap.open, "Wrapped View (on the model)").shortcut_text("Ctrl+Shift+W"))
+                    .clicked()
+                {
+                    self.toggle_wrap();
+                }
+                ui.separator();
                 ui.label(RichText::new("Channels").weak());
                 for (n, v) in ChannelView::ALL.into_iter().enumerate() {
                     let label = match v {
@@ -396,6 +403,20 @@ impl MalenApp {
                 .clicked()
             {
                 self.deselect();
+            }
+            ui.separator();
+            let kind = if self.wrap.open {
+                theme::Kind::Primary
+            } else {
+                theme::Kind::Normal
+            };
+            if ui
+                .scope(|ui| theme::button_ex(ui, "Wrapped View", kind, true))
+                .inner
+                .on_hover_text("See the image on its model, live as you paint (Ctrl+Shift+W)")
+                .clicked()
+            {
+                self.toggle_wrap();
             }
         });
     }
@@ -952,6 +973,15 @@ impl MalenApp {
         }
         if self.docs.is_empty() {
             return;
+        }
+        if self.wrap.open {
+            let w = ui.available_width();
+            egui::Panel::right("wrap")
+                .resizable(true)
+                .default_size(w * 0.45)
+                .size_range(260.0..=(w - 200.0).max(260.0))
+                .frame(theme::panel_frame().inner_margin(egui::Margin::same(8)))
+                .show(ui, |ui| self.wrap_panel(ui));
         }
         let area = ui.available_rect_before_wrap();
         self.canvas(ui);

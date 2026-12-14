@@ -26,6 +26,8 @@ finish-args:
 modules:
   - name: malen
     buildsystem: simple
+    # The whole repo is the source, because Malen uses crates in shared/.
+    subdir: malen
     build-options:
       build-args:
         - --share=network
@@ -39,11 +41,17 @@ modules:
       - install -Dm644 flatpak/io.github.thequartzite.Malen.desktop /app/share/applications/io.github.thequartzite.Malen.desktop
       - install -Dm644 flatpak/io.github.thequartzite.Malen.metainfo.xml /app/share/metainfo/io.github.thequartzite.Malen.metainfo.xml
       - install -Dm644 flatpak/io.github.thequartzite.Malen.svg /app/share/icons/hicolor/scalable/apps/io.github.thequartzite.Malen.svg
+      - for s in 48 64 128 256; do install -Dm644 assets/icon/icon-$s.png /app/share/icons/hicolor/${s}x${s}/apps/io.github.thequartzite.Malen.png; done
     sources:
       - type: dir
-        path: ..
+        path: ../..
         skip:
-          - target
-          - flatpak/build-dir
-          - flatpak/repo
-          - flatpak/.flatpak-builder
+          - .git
+          - dist
+          - malen/target
+          - malen/flatpak/build-dir
+          - malen/flatpak/repo
+          - malen/flatpak/.flatpak-builder
+          - model-editor/target
+          - model-editor/.flatpak-build
+          - model-editor/.flatpak-builder

@@ -27,6 +27,8 @@ build-options:
 modules:
   - name: tf3-model-editor
     buildsystem: simple
+    # The whole repo is the source, because the editor uses crates in shared/.
+    subdir: model-editor
     build-commands:
       - cargo build --release --locked -p tf3-model-editor -p tf3me
       - install -Dm755 target/release/tf3-model-editor /app/bin/tf3-model-editor
@@ -37,6 +39,14 @@ modules:
       - for s in 48 64 128 256; do install -Dm644 crates/editor/assets/icon/icon-$s.png /app/share/icons/hicolor/${s}x${s}/apps/io.github.thequartzite.TF3ModelEditor.png; done
     sources:
       - type: dir
-        path: ..
+        path: ../..
         skip:
-          - target
+          - .git
+          - dist
+          - model-editor/target
+          - model-editor/.flatpak-build
+          - model-editor/.flatpak-builder
+          - malen/target
+          - malen/flatpak/build-dir
+          - malen/flatpak/repo
+          - malen/flatpak/.flatpak-builder

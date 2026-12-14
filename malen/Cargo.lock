@@ -570,6 +570,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "blueprint"
+version = "0.1.0"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -838,6 +845,10 @@ dependencies = [
  "enum-primitive-derive",
  "num-traits",
 ]
+
+[[package]]
+name = "desktop-entry"
+version = "0.1.0"
 
 [[package]]
 name = "dispatch"
@@ -1922,8 +1933,10 @@ dependencies = [
 
 [[package]]
 name = "malen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "blueprint",
+ "desktop-entry",
  "eframe",
  "image",
  "image_dds",

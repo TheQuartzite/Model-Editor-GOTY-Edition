@@ -6,10 +6,12 @@ on:
   push:
     paths:
       - "malen/**"
+      - "shared/**"
       - ".github/workflows/malen.yml"
   pull_request:
     paths:
       - "malen/**"
+      - "shared/**"
       - ".github/workflows/malen.yml"
   workflow_dispatch:
 

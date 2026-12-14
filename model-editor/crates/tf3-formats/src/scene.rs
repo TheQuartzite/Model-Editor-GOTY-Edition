@@ -142,25 +142,7 @@ fn find(
 
 /// Where a found file sits, so paths inside it can be resolved in turn.
 fn located(ws: &Workspace, file: &Path) -> Option<Resolved> {
-    let roots = std::iter::once((Scope::Current, ws.current.content_dir()))
-        .chain(ws.base_content.clone().map(|c| (Scope::BaseGame, c)))
-        .chain(
-            ws.other_mods
-                .iter()
-                .map(|(id, c)| (Scope::Mod(id.clone()), c.clone())),
-        );
-    for (scope, root) in roots {
-        if let Ok(rel) = file.strip_prefix(&root) {
-            if root.as_os_str().is_empty() {
-                continue;
-            }
-            return Some(Resolved {
-                scope,
-                content_path: rel.to_string_lossy().replace('\\', "/"),
-            });
-        }
-    }
-    None
+    ws.resolve_file(file)
 }
 
 fn transform(m: &[f64; 16], p: [f32; 3], w: f64) -> [f32; 3] {

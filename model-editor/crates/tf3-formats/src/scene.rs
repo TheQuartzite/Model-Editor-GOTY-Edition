@@ -73,6 +73,8 @@ pub struct SceneMaterial {
     pub emissive_color: [f32; 3],
     /// `light_receiver.lightMask` has the interior bit (32): lit by interior lights.
     pub interior: bool,
+    /// `map_metal_gloss_ao`: R metal, G gloss, B ambient occlusion.
+    pub mga: Option<PathBuf>,
 }
 
 /// Which switch a light part belongs to in the preview.
@@ -179,6 +181,163 @@ pub struct Scene {
     pub nodes: Vec<SceneNode>,
     /// Animations by event name (`open_doors_left`, `forever`…), each the nodes it moves.
     pub animations: BTreeMap<String, Vec<(usize, Track)>>,
+    /// Helpers the Options panel can draw over the model.
+    pub overlays: Overlays,
+}
+
+/// Things from the `.mdl` that aren't meshes but can be drawn as guides, all in
+/// model space (column-major 4×4 where a matrix is given).
+#[derive(Debug, Clone, Default)]
+pub struct Overlays {
+    /// `boundingInfo` (bbMin, bbMax).
+    pub bounding_box: Option<([f32; 3], [f32; 3])>,
+    /// A `BOX` collider: its placement and half extents.
+    pub collider: Option<([f32; 16], [f32; 3])>,
+    /// A collider of another type, named so the user knows it's there.
+    pub collider_other: Option<String>,
+    /// `seatProvider.seats`: placement, and whether it's a crew seat.
+    pub seats: Vec<([f32; 16], bool)>,
+    /// `transportVehicle.entrances[].path`: the points passengers walk along.
+    pub entrances: Vec<Vec<[f32; 3]>>,
+    /// `lightSourceList.lights`: placement.
+    pub light_sources: Vec<[f32; 16]>,
+    /// `particleSystem.emitters`: where each emits from.
+    pub particles: Vec<[f32; 3]>,
+    /// `waterVehicle.waterLine`: hull outline at water level (x, y).
+    pub waterline: Vec<[f32; 2]>,
+}
+
+fn nums(t: Option<&crate::lua::Table>) -> Option<Vec<f64>> {
+    t?.array().map(|n| n.as_number()).collect()
+}
+
+fn mat_of(t: Option<&crate::lua::Table>) -> Option<[f64; 16]> {
+    nums(t)?.try_into().ok()
+}
+
+fn f32m(m: &[f64; 16]) -> [f32; 16] {
+    m.map(|v| v as f32)
+}
+
+/// Read the overlay helpers from the `.mdl`, placing node-relative ones with the
+/// nodes' rest positions.
+fn read_overlays(mdl: &Mdl, nodes: &[SceneNode]) -> Overlays {
+    let t = mdl.table();
+    let mut o = Overlays {
+        bounding_box: mdl
+            .bounding_box()
+            .map(|(a, b)| (a.map(|v| v as f32), b.map(|v| v as f32))),
+        ..Default::default()
+    };
+    let node_world = |name: Option<&str>| -> [f64; 16] {
+        name.and_then(|n| {
+            nodes
+                .iter()
+                .find(|x| x.path.rsplit('/').next() == Some(n))
+                .map(|x| x.rest_world)
+        })
+        .unwrap_or(IDENTITY)
+    };
+    if let Some(c) = t.get_table("collider") {
+        let kind = c.get_str("type").unwrap_or("");
+        let half = nums(
+            c.get_table("params")
+                .and_then(|p| p.get_table("halfExtents")),
+        )
+        .filter(|v| v.len() == 3);
+        match (kind, half) {
+            ("BOX", Some(h)) => {
+                let m = mat_of(c.get_table("transf")).unwrap_or(IDENTITY);
+                o.collider = Some((f32m(&m), [h[0] as f32, h[1] as f32, h[2] as f32]));
+            }
+            ("", _) => {}
+            (k, _) => o.collider_other = Some(k.to_string()),
+        }
+    }
+    let Some(meta) = t.get_table("metadata") else {
+        return o;
+    };
+    if let Some(seats) = meta
+        .get_table("seatProvider")
+        .and_then(|s| s.get_table("seats"))
+    {
+        for seat in seats.array().filter_map(|n| n.as_table()) {
+            let local = mat_of(seat.get_table("transf")).unwrap_or(IDENTITY);
+            let w = mat_mul(&node_world(seat.get_str("group")), &local);
+            let crew = matches!(
+                seat.get("crew").map(|n| &n.value),
+                Some(crate::lua::Value::Bool(true))
+            );
+            o.seats.push((f32m(&w), crew));
+        }
+    }
+    if let Some(ents) = meta
+        .get_table("transportVehicle")
+        .and_then(|s| s.get_table("entrances"))
+    {
+        for e in ents.array().filter_map(|n| n.as_table()) {
+            let pts: Vec<[f32; 3]> = e
+                .get_table("path")
+                .map(|p| {
+                    p.array()
+                        .filter_map(|q| nums(q.as_table()))
+                        .filter(|v| v.len() == 3)
+                        .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !pts.is_empty() {
+                o.entrances.push(pts);
+            }
+        }
+    }
+    if let Some(ls) = meta.get_table("lightSourceList") {
+        let list_mesh = ls.get_str("meshId");
+        if let Some(lights) = ls.get_table("lights") {
+            for l in lights.array().filter_map(|n| n.as_table()) {
+                let local = mat_of(l.get_table("transf")).unwrap_or(IDENTITY);
+                let w = mat_mul(&node_world(l.get_str("meshId").or(list_mesh)), &local);
+                o.light_sources.push(f32m(&w));
+            }
+        }
+    }
+    if let Some(em) = meta
+        .get_table("particleSystem")
+        .and_then(|p| p.get_table("emitters"))
+    {
+        for e in em.array().filter_map(|n| n.as_table()) {
+            let w = node_world(e.get_str("child"));
+            let pos = e
+                .get_table("position")
+                .and_then(|p| nums(p.get_table("value")).or_else(|| nums(Some(p))))
+                .filter(|v| v.len() == 3)
+                .unwrap_or(vec![0.0; 3]);
+            let p = [0, 1, 2].map(|r| {
+                (w[r] * pos[0] + w[4 + r] * pos[1] + w[8 + r] * pos[2] + w[12 + r]) as f32
+            });
+            o.particles.push(p);
+        }
+    }
+    if let Some(wl) = meta
+        .get_table("waterVehicle")
+        .and_then(|w| w.get_table("waterLine"))
+    {
+        let flat: Vec<f64> = wl.array().filter_map(|n| n.as_number()).collect();
+        if !flat.is_empty() {
+            o.waterline = flat
+                .chunks_exact(2)
+                .map(|c| [c[0] as f32, c[1] as f32])
+                .collect();
+        } else {
+            o.waterline = wl
+                .array()
+                .filter_map(|n| nums(n.as_table()))
+                .filter(|v| v.len() >= 2)
+                .map(|v| [v[0] as f32, v[1] as f32])
+                .collect();
+        }
+    }
+    o
 }
 
 #[derive(Debug, Clone)]
@@ -339,6 +498,7 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
     }
     let at = model.at.as_ref();
     load_nodes(ws, model, mdl, lod, &mut sc);
+    sc.overlays = read_overlays(mdl, &sc.nodes);
     let mut meshes: BTreeMap<PathBuf, Result<MeshGeom, String>> = BTreeMap::new();
     let mut mat_index: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -427,6 +587,20 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
     for m in &mut sc.materials {
         if let Some(f) = &m.file {
             sc.watched.push((f.clone(), mtime(f)));
+        }
+        if let Some(want) = m.mga.clone() {
+            match texture::load(&want) {
+                Ok((img, actual)) => {
+                    sc.watched.push((actual.clone(), mtime(&actual)));
+                    sc.textures.insert(actual.clone(), img);
+                    m.mga = Some(actual);
+                }
+                Err(e) => {
+                    sc.problems
+                        .push(format!("material \"{}\" metal/gloss/AO: {e}", m.path));
+                    m.mga = None;
+                }
+            }
         }
         let Some(want) = m.albedo.clone() else {
             continue;
@@ -573,6 +747,7 @@ fn load_material(
         emissive: false,
         emissive_color: [1.0; 3],
         interior: false,
+        mga: None,
     };
     let file = match find(ws, &model.file, at, written) {
         Ok(f) => f,
@@ -670,6 +845,12 @@ fn load_material(
     match find(ws, &file, mtl_at.as_ref(), &t.path) {
         Ok(p) => m.albedo = Some(p),
         Err(e) => problems.push(format!("material \"{written}\" base colour {e}")),
+    }
+    if let Some(t) = textures.iter().find(|t| t.map == "map_metal_gloss_ao") {
+        match find(ws, &file, mtl_at.as_ref(), &t.path) {
+            Ok(p) => m.mga = Some(p),
+            Err(e) => problems.push(format!("material \"{written}\" metal/gloss/AO {e}")),
+        }
     }
     m
 }

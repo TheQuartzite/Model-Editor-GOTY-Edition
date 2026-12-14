@@ -119,6 +119,19 @@ drop the pixels their alpha switches off.
   combines an animation with the node's own `transf` isn't documented; the preview
   applies it on top of the node (which the base game's shared light animations
   need), and reads `rot` as degrees about X, then Y, then Z.
+- **View:** buttons under the toolbar switch between **Lit** (textured and
+  shaded), **Geometry** (plain grey), **Wire** (edges; not on OpenGL ES drivers),
+  **Flat** (textures without shading), **Normals** (surface direction as colour)
+  and the three channels of the metal/gloss/AO map (**Metal**, **Gloss**, **AO**).
+  **AO** darkens by the ambient occlusion baked into each material's
+  `map_metal_gloss_ao`; **Shadow** draws a ground shadow under the model.
+- **Options…** opens a window like the official editor's. *Rendering*: axes,
+  nodes, node names, bounding box (`boundingInfo`), extent box (the geometry),
+  collider, seat, entrance, light source and particle locators, waterline and
+  vertex normals. *Graphics*: ambient occlusion, ground shadow and anti-aliasing
+  (2×/4×/8×, after a restart; if the driver refuses it the editor opens without).
+  These are saved in `~/.config/tf3-model-editor/view.json`. Not there yet: cargo
+  bays and slots, axles/wheels, bogies, label outlines and tangents.
 - **Lights:** light parts (materials of an `EMISSIVE` type, such as the base
   game's `vehicle/<type>/emissive/*.mtl`) glow in their colour. A Lights row has a
   switch for each kind the model has: headlights, tail lights, brake lights,

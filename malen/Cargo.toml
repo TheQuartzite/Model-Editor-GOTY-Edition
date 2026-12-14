@@ -13,6 +13,7 @@ rayon = "1.12.0"
 rfd = "0.18.0"
 roxmltree = "0.21.2"
 serde = { version = "1.0.229", features = ["derive"] }
+update-check = { path = "../shared/update-check", features = ["ui"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Pixel work is painfully slow unoptimised, so even debug builds optimise

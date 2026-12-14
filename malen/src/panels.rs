@@ -242,6 +242,10 @@ impl MalenApp {
                 if ui.button("Keyboard Shortcuts").clicked() {
                     self.dialog = Some(Dialog::Shortcuts);
                 }
+                if ui.button("Check for Updates…").clicked() {
+                    self.updates.check_now(ui.ctx());
+                    ui.close();
+                }
                 if ui.button("About Malen.org").clicked() {
                     self.dialog = Some(Dialog::Message {
                         title: "About Malen.org".into(),

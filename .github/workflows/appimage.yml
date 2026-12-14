@@ -1,5 +1,12 @@
-# Build x86_64 AppImages of both apps. Download them from the run's
-# "Artifacts" section. Runs on version tags, or by hand from the Actions tab.
+# Build x86_64 AppImages of both apps.
+#
+# - Push a tag like `model-editor-v0.3.4` or `malen-v0.1.1` to build that app
+#   and publish a GitHub release with the AppImage and its .zsync file. Gear
+#   Lever and the apps' own "Check for updates" look at those releases.
+#   The tag's version must match the version in the app's Cargo.toml.
+# - A `v*` tag releases both apps under that one tag.
+# - Run it by hand from the Actions tab (or on a PR) to just build; download
+#   the result from the run's "Artifacts" section.
 name: AppImages
 
 on:
@@ -11,6 +18,9 @@ on:
       - ".github/workflows/appimage.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   appimage:
     # Oldest supported runner keeps the glibc floor low, so the AppImages run
@@ -21,15 +31,52 @@ jobs:
       matrix:
         app: [malen, model-editor]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Skip the other app on a per-app tag
+        id: want
+        shell: bash
+        run: |
+          ref="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF_TYPE" == tag && ( "$ref" == malen-v* || "$ref" == model-editor-v* ) && "$ref" != ${{ matrix.app }}-v* ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.want.outputs.build == 'true'
+        uses: actions/checkout@v4
+      - if: steps.want.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.want.outputs.build == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ matrix.app }}
-      - run: sudo apt-get update && sudo apt-get install -y squashfs-tools
-      - run: packaging/appimage/build-appimage.sh ${{ matrix.app }}
-      - uses: actions/upload-artifact@v4
+      - if: steps.want.outputs.build == 'true'
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools zsync
+      - if: steps.want.outputs.build == 'true'
+        run: packaging/appimage/build-appimage.sh ${{ matrix.app }}
+      - name: Check the tag matches the app version
+        if: steps.want.outputs.build == 'true' && startsWith(github.ref_name, format('{0}-v', matrix.app))
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#${{ matrix.app }}-v}"
+          ls dist/*-"$want"-x86_64.AppImage >/dev/null 2>&1 || {
+            echo "::error::Tag says $want but the build is $(ls dist/*.AppImage). Bump the version in Cargo.toml first."
+            exit 1
+          }
+      - if: steps.want.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.app }}-appimage
-          path: dist/*.AppImage
+          path: |
+            dist/*.AppImage
+            dist/*.zsync
           if-no-files-found: error
+      - name: Publish the release
+        if: steps.want.outputs.build == 'true' && github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.AppImage
+            dist/*.zsync
+          fail_on_unmatched_files: true

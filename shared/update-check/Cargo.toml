@@ -1,0 +1,18 @@
+[package]
+name = "update-check"
+description = "Asks GitHub whether a newer release of one of this repo's apps is out"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+# TLS through rustls with the pure-Rust "ring" backend: no cmake or OpenSSL
+# needed to build, and certificates come from the bundled webpki roots.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+egui = { version = "0.37", default-features = false, optional = true }
+
+[features]
+# The banner and "Check for updates" window both apps show.
+ui = ["dep:egui"]

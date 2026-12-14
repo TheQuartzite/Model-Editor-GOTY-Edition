@@ -23,9 +23,14 @@ finish-args:
   - --filesystem=home
   # Bazzite mounts extra game drives here.
   - --filesystem=/run/media
+  # Help > Check for Updates asks GitHub for the newest release.
+  - --share=network
 modules:
   - name: malen
     buildsystem: simple
+    # The whole repo is the source, because Malen uses the shared
+    # update-check crate next to it; the build runs in malen/.
+    subdir: malen
     build-options:
       build-args:
         - --share=network
@@ -41,9 +46,15 @@ modules:
       - install -Dm644 flatpak/io.github.thequartzite.Malen.svg /app/share/icons/hicolor/scalable/apps/io.github.thequartzite.Malen.svg
     sources:
       - type: dir
-        path: ..
+        path: ../..
         skip:
-          - target
-          - flatpak/build-dir
-          - flatpak/repo
-          - flatpak/.flatpak-builder
+          - .git
+          - dist
+          - malen/target
+          - malen/flatpak/build-dir
+          - malen/flatpak/repo
+          - malen/flatpak/.flatpak-builder
+          - model-editor/target
+          - model-editor/.flatpak-build
+          - model-editor/.flatpak-builder
+          - shared/update-check/target

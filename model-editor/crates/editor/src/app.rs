@@ -54,6 +54,7 @@ pub struct App {
     resume_banner: Option<Draft>,
     last_autosave_check: f64,
     viewport: Viewport,
+    updates: update_check::ui::Updates,
 }
 
 #[derive(Clone)]
@@ -92,6 +93,12 @@ impl App {
             resume_banner: resume,
             last_autosave_check: 0.0,
             viewport: Viewport::new(cc.gl.clone()),
+            updates: update_check::ui::Updates::new(
+                &cc.egui_ctx,
+                "TF3 model editor",
+                "model-editor-v",
+                env!("CARGO_PKG_VERSION"),
+            ),
         };
         for arg in std::env::args().skip(1) {
             if arg == "--wizard" {
@@ -315,6 +322,7 @@ impl App {
         let b = &b;
         let recent = self.cfg.recent.clone();
         let mut open_recent = None;
+        let mut check_updates = false;
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
             let sc = c.shortcut_text(b);
             if ui
@@ -357,6 +365,10 @@ impl App {
                 });
                 ui.menu_button("Help", |ui| {
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
+                    if ui.button("Check for updates…").clicked() {
+                        check_updates = true;
+                        ui.close();
+                    }
                     ui.label(format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
                 // TF2's big action buttons, top right.
@@ -374,6 +386,9 @@ impl App {
         });
         if let Some(r) = open_recent {
             self.open_path(&r);
+        }
+        if check_updates {
+            self.updates.check_now(ui.ctx());
         }
         cmd
     }
@@ -885,6 +900,7 @@ impl eframe::App for App {
         if let Some(c) = self.top_bar(ui) {
             self.run(c, &ctx);
         }
+        self.updates.show(ui);
         self.banners(ui);
         self.status_bar(ui);
         self.problems_panel(ui);

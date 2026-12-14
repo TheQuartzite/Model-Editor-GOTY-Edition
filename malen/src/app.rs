@@ -28,6 +28,7 @@ pub struct MalenApp {
     pub checker: Option<egui::TextureHandle>,
     pub quit_confirmed: bool,
     pub cursor_px: Option<(i64, i64)>,
+    pub updates: update_check::ui::Updates,
 }
 
 impl MalenApp {
@@ -47,6 +48,12 @@ impl MalenApp {
             checker: None,
             quit_confirmed: false,
             cursor_px: None,
+            updates: update_check::ui::Updates::new(
+                &cc.egui_ctx,
+                "Malen.org",
+                "malen-v",
+                env!("CARGO_PKG_VERSION"),
+            ),
         };
         for f in files {
             app.open_path(&f);
@@ -886,6 +893,7 @@ impl eframe::App for MalenApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        self.updates.show(ui);
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::top("tool_options").show(ui, |ui| self.tool_options(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));

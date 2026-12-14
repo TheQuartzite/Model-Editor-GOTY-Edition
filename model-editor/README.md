@@ -204,8 +204,16 @@ drop the pixels their alpha switches off.
 
 ![3D preview](docs/screenshots/3d-preview.png)
 
-- **Mouse:** left-drag turns the model, right- or middle-drag moves it, the wheel
-  zooms, double-click (or **Frame**) fits it back in view.
+- **Mouse:** left-drag turns the model, **Ctrl + left-drag moves the sun**
+  (sideways round the model, up and down for its height; the shadow and shading
+  follow, and it's remembered), right- or middle-drag moves the model, the wheel
+  zooms, double-click (or **Frame**) fits it back in view. *Options › Graphics*
+  shows where the sun is and has **Reset sun**.
+- **Load animation:** a freshly opened model sweeps in as a wireframe, then its
+  surfaces build over it (about a second). Reloads after a save don't replay it.
+  Turn it off in *Options › Graphics*.
+
+  ![Load animation](docs/screenshots/load-animation.gif)
 - **LOD:** pick any LOD from the list at the top.
 - **Live reload:** save a texture in your art app (or edit an `.mtl`/`.mdl`) and the
   preview updates by itself within a second, keeping the camera where it was.
@@ -235,7 +243,7 @@ drop the pixels their alpha switches off.
   vertex normals. *Graphics*: ambient occlusion, ground shadow and anti-aliasing
   (2×/4×/8×, after a restart; if the driver refuses it the editor opens without).
   These are saved in `~/.config/tf3-model-editor/view.json`. Not there yet: cargo
-  bays and slots, axles/wheels, bogies, label outlines and tangents.
+  bays and slots, axles/wheels, bogies and tangents.
 - **Lights:** light parts (materials of an `EMISSIVE` type, such as the base
   game's `vehicle/<type>/emissive/*.mtl`) glow in their colour. A Lights row has a
   switch for each kind the model has: headlights, tail lights, brake lights,
@@ -245,6 +253,25 @@ drop the pixels their alpha switches off.
   light is which, so the preview guesses from node, mesh and material names and
   the events that switch them (`headlights`, `train_red_lights.mtl`,
   `brake_lights_on`, `back_forward_parts_on`…). `tf3me scene` shows the guess.
+- **Light projection:** the model's `lightSourceList` lights shine on the model
+  and on a dark ground plane, with their colour, `strength`, reach (`radius`) and
+  spot cone (`angleMin`/`angleMax`, the spot pointing along the light's own X
+  axis), so you can see how strong headlights and tail lights are; turn **Night**
+  on to judge them as in game. Each light follows its `meshId` node through
+  animations, and lights go out with the Lights switches (headlights,
+  tail lights… guessed from `lightId`/`meshId`, a red colour, or a forward spot).
+  Interior lights (`mask = 32`) only light interior materials. Up to 16 lights at
+  once, brightest first. The cone axis and degree units come from shipped files,
+  not from documentation.
+
+  ![Light projection at night](docs/screenshots/light-projection.png)
+- **Labels:** `labelList` labels (destination boards, line numbers) are drawn
+  on their boards with sample text: a Labels row lets you type the line and
+  destination (and name), so you can check how they fit. `alignment`,
+  `verticalAlignment`, `fitting` (`SCALE`/`CUT`), `nLines`, `color`, `alpha` and
+  `EMISSIVE` (stays bright at night) are followed; a faint outline shows each
+  board's area. Labels are drawn over the picture, so a board facing away is hidden,
+  but one behind another part (from an odd angle) can still show through.
 - **Base colour:** the preview uses `map_albedo_opacity`, `map_albedo`,
   `map_albedo_gloss`, `map_color_alpha` or `map_color`, or failing those any
   `map_albedo…`/`map_color…` slot. A material without one is listed as a problem
@@ -254,7 +281,7 @@ drop the pixels their alpha switches off.
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
   default can be fixed.
 
-Lighting is a plain sun-and-sky shade. Normal maps, metal/gloss, the recolour
+Lighting is a plain sun-and-sky shade plus the model's light sources. Normal maps, metal/gloss, the recolour
 mask, dirt and rust aren't drawn yet, so the preview shows the base colour as
 painted.
 

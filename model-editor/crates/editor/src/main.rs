@@ -5,9 +5,10 @@
 mod app;
 mod commands;
 mod config;
+mod deps_window;
+mod hub;
 mod theme;
 mod view;
-mod hub;
 mod viewport;
 mod wizard;
 

@@ -13,8 +13,9 @@ use tf3_formats::workspace::{Location, Workspace};
 
 use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
-use crate::theme;
+use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::hub::{HubEvent, HubWindow};
+use crate::theme;
 use crate::viewport::{Highlight, Viewport};
 use crate::wizard::{Draft, Wizard, WizardEvent};
 
@@ -76,6 +77,12 @@ pub struct App {
     settings_text: Option<SettingsForm>,
     wizard: Option<Wizard>,
     hub: Option<HubWindow>,
+    deps: Option<DepsWindow>,
+    /// Background check for missing dependencies of the open mod: (mod folder, result).
+    dep_check: Option<(
+        PathBuf,
+        Option<std::sync::mpsc::Receiver<Vec<tf3_formats::deps::Dependency>>>,
+    )>,
     status: String,
     crash_banner: Option<PathBuf>,
     resume_banner: Option<Draft>,
@@ -121,6 +128,8 @@ impl App {
             settings_text: None,
             wizard: None,
             hub: None,
+            deps: None,
+            dep_check: None,
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
             resume_banner: resume,
@@ -137,6 +146,13 @@ impl App {
                 app.wizard = Some(Wizard::new(d, &app.ws));
             } else if arg == "--hub" {
                 app.hub = Some(HubWindow::new(&app.cfg));
+            } else if arg == "--deps" || arg == "--export" {
+                let tab = if arg == "--export" {
+                    DepsTab::Export
+                } else {
+                    DepsTab::Dependencies
+                };
+                app.deps = Some(DepsWindow::new(tab, &app.ws, &app.cfg));
             } else {
                 app.open_path(Path::new(&arg));
             }
@@ -152,9 +168,13 @@ impl App {
         for m in &cfg.mods_dirs {
             ws.add_mods_dir(m);
         }
-        // After your own mods, so an edited copy wins over the Mod Hub original.
+        // Mod Hub mods only fill gaps, so they go in before the folders you located
+        // by hand (which always win), but after your mods folders.
         for h in &cfg.hub_dirs {
             ws.add_hub_dir(h);
+        }
+        for r in &cfg.extra_mods {
+            ws.add_mod_root(r);
         }
         ws
     }
@@ -196,6 +216,17 @@ impl App {
             Cmd::ModHub => {
                 if self.hub.is_none() {
                     self.hub = Some(HubWindow::new(&self.cfg));
+                }
+            }
+            Cmd::Dependencies | Cmd::ExportMod => {
+                let tab = if cmd == Cmd::ExportMod {
+                    DepsTab::Export
+                } else {
+                    DepsTab::Dependencies
+                };
+                match self.deps.as_mut() {
+                    Some(w) => w.tab = tab,
+                    None => self.deps = Some(DepsWindow::new(tab, &self.ws, &self.cfg)),
                 }
             }
             Cmd::LiveryWizard => {
@@ -413,6 +444,8 @@ impl App {
                 });
                 ui.menu_button("Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
+                    item(ui, Cmd::Dependencies, &mut cmd);
+                    item(ui, Cmd::ExportMod, &mut cmd);
                     item(ui, Cmd::Validate, &mut cmd);
                     item(ui, Cmd::OpenInArtApp, &mut cmd);
                     ui.separator();
@@ -1336,6 +1369,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
+        self.check_dependencies(&ctx);
         if let Some(c) = self.top_bar(ui) {
             self.run(c, &ctx);
         }
@@ -1353,6 +1387,7 @@ impl eframe::App for App {
         }
         self.settings_window(&ctx);
         self.hub_window(&ctx);
+        self.deps_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {
@@ -1425,6 +1460,117 @@ fn hash(v: &impl std::hash::Hash) -> u64 {
 }
 
 impl App {
+    /// Open the current model again, e.g. after a dependency was found, so its
+    /// meshes and textures load.
+    fn reload_model(&mut self) {
+        if let Some(f) = self.model.as_ref().map(|m| m.file.clone()) {
+            self.open_path(&f);
+        }
+    }
+
+    /// When a mod is opened, look for its dependencies in the background and say
+    /// in the status bar if any are missing.
+    fn check_dependencies(&mut self, ctx: &egui::Context) {
+        let root = self.ws.current.root.clone();
+        if !self.ws.current.mod_json_path().is_file() {
+            return;
+        }
+        if self.dep_check.as_ref().is_none_or(|(r, _)| *r != root) {
+            let ws = self.ws.clone();
+            let hub_dirs = self.cfg.hub_dirs.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let hub = tf3_formats::deps::hub_index(&hub_dirs);
+                let _ = tx.send(tf3_formats::deps::find(&ws, &hub));
+            });
+            self.dep_check = Some((root, Some(rx)));
+            return;
+        }
+        let Some((_, Some(rx))) = &self.dep_check else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(d) => {
+                let missing: Vec<String> = d
+                    .iter()
+                    .filter(|x| !x.found() && !x.optional)
+                    .map(|x| x.title())
+                    .collect();
+                if !missing.is_empty() {
+                    self.status = format!(
+                        "Needs {} mod(s) that aren't on this machine ({}): see Tools → Mod dependencies ({})",
+                        missing.len(),
+                        missing.join(", "),
+                        Cmd::Dependencies.shortcut_text(&self.cfg.keybindings)
+                    );
+                } else if !d.is_empty() {
+                    crashlog::action(format!("all {} dependencies found", d.len()));
+                }
+                if let Some(c) = self.dep_check.as_mut() {
+                    c.1 = None;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250))
+            }
+            Err(_) => {
+                if let Some(c) = self.dep_check.as_mut() {
+                    c.1 = None;
+                }
+            }
+        }
+    }
+
+    fn deps_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.deps.as_mut() else {
+            return;
+        };
+        // Follow the mod that's open.
+        if w_root_changed(w, &self.ws) {
+            w.rescan(&self.ws, &self.cfg);
+        }
+        match w.show(ctx, &self.ws, &self.cfg) {
+            DepsEvent::None => {}
+            DepsEvent::Close => self.deps = None,
+            DepsEvent::Locate(p) => match tf3_formats::workspace::ModFolder::new(&p).mod_id() {
+                Some(id) => {
+                    self.cfg.extra_mods.retain(|r| {
+                        r != &p
+                            && tf3_formats::workspace::ModFolder::new(r)
+                                .mod_id()
+                                .as_deref()
+                                != Some(id.as_str())
+                    });
+                    self.cfg.extra_mods.push(p.clone());
+                    self.save_config();
+                    self.refresh_workspace();
+                    self.reload_model();
+                    self.validate();
+                    if let Some(w) = self.deps.as_mut() {
+                        w.rescan(&self.ws, &self.cfg);
+                    }
+                    self.dep_check = None;
+                    self.status = format!("Using {} for mod '{id}'", p.display());
+                }
+                None => {
+                    self.status =
+                        format!("{} has no mod.json, so it isn't a mod folder", p.display())
+                }
+            },
+            DepsEvent::SetExportDir(d) => {
+                self.cfg.export_dir = Some(d);
+                self.save_config();
+            }
+            DepsEvent::ModJsonChanged => {
+                self.refresh_workspace();
+                self.validate();
+                if let Some(w) = self.deps.as_mut() {
+                    w.rescan(&self.ws, &self.cfg);
+                }
+            }
+        }
+    }
+
     fn hub_window(&mut self, ctx: &egui::Context) {
         let Some(h) = self.hub.as_mut() else {
             return;
@@ -1454,9 +1600,12 @@ impl App {
                     h.rescan(&self.cfg);
                 }
             }
-            HubEvent::Ported(dest) => {
+            HubEvent::Ported(dest, source) => {
                 // Remember the folder for next time, and make sure the editor
-                // looks for mods there.
+                // looks for mods there. Remember the original too, so an export
+                // can leave out what the copy still shares with it.
+                self.cfg.copied_from.insert(dest.clone(), source);
+                self.save_config();
                 if let Some(parent) = dest.parent() {
                     self.cfg.port_dir = Some(parent.to_path_buf());
                     if !self.cfg.mods_dirs.iter().any(|d| d == parent) {
@@ -1469,6 +1618,10 @@ impl App {
             }
         }
     }
+}
+
+fn w_root_changed(w: &DepsWindow, ws: &Workspace) -> bool {
+    w.mod_root() != ws.current.root.as_path()
 }
 
 fn describe_path(p: &str) -> String {

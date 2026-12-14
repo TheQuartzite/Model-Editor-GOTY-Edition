@@ -13,6 +13,7 @@ use tf3_formats::workspace::{Location, Workspace};
 
 use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
+use crate::theme;
 use crate::viewport::{Highlight, Viewport};
 use crate::wizard::{Draft, Wizard, WizardEvent};
 
@@ -44,6 +45,8 @@ pub struct App {
     /// Texture chosen in the details panel, for "open in art app".
     selected_texture: Option<PathBuf>,
     report: Option<Report>,
+    /// Bumped on every validation, so the problems panel can animate a re-run.
+    validated_at: u64,
     show_problems: bool,
     palette: Option<Palette>,
     settings_open: bool,
@@ -67,7 +70,7 @@ struct SettingsForm {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        theme::apply(&cc.egui_ctx);
         let cfg = Config::load();
         let crash =
             crashlog::latest_crash_log(None).filter(|p| cfg.last_seen_crash.as_ref() != Some(p));
@@ -82,6 +85,7 @@ impl App {
             selection: Selection::None,
             selected_texture: None,
             report: None,
+            validated_at: 0,
             show_problems: true,
             palette: None,
             settings_open: false,
@@ -259,6 +263,7 @@ impl App {
             r.count(Severity::Info)
         );
         self.report = Some(r);
+        self.validated_at += 1;
         self.show_problems = true;
     }
 
@@ -325,8 +330,16 @@ impl App {
                 ui.close();
             }
         };
-        egui::Panel::top("menu").show(ui, |ui| {
+        let find_hint = Cmd::CommandMenu.shortcut_text(b);
+        egui::Panel::top("menu").frame(theme::chrome_frame()).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
+                theme::tag(ui, "brand", 0, "TF3", theme::p().accent);
+                ui.label(
+                    RichText::new("TF3 Model Editor")
+                        .family(theme::semibold())
+                        .color(theme::p().text),
+                );
+                ui.add_space(10.0);
                 ui.menu_button("File", |ui| {
                     item(ui, Cmd::OpenModel, &mut cmd);
                     item(ui, Cmd::OpenMod, &mut cmd);
@@ -361,13 +374,22 @@ impl App {
                 });
                 // TF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled(false, egui::Button::new("SCREENSHOT"))
-                        .on_disabled_hover_text("Automatic icons come in a later phase. For now, use the official editor's SCREENSHOT button.");
-                    if ui.button(RichText::new("VALIDATE").strong()).clicked() {
+                    theme::button_ex(ui, "Screenshot", theme::Kind::Normal, false)
+                        .on_hover_text("Automatic icons come in a later phase. For now, use the official editor's SCREENSHOT button.");
+                    if theme::button(ui, "Validate").clicked() {
                         cmd = Some(Cmd::Validate);
                     }
-                    if ui.button(RichText::new("LIVERY WIZARD").strong()).clicked() {
+                    if theme::primary(ui, "Livery Wizard").clicked() {
                         cmd = Some(Cmd::LiveryWizard);
+                    }
+                    ui.add_space(12.0);
+                    let hint = if find_hint.is_empty() {
+                        "Find a command".to_string()
+                    } else {
+                        format!("Find a command   {find_hint}")
+                    };
+                    if theme::button(ui, RichText::new(hint).color(theme::p().muted)).clicked() {
+                        cmd = Some(Cmd::CommandMenu);
                     }
                 });
             });
@@ -382,43 +404,45 @@ impl App {
         if self.crash_banner.is_none() && self.resume_banner.is_none() {
             return;
         }
-        egui::Panel::top("banners").show(ui, |ui| {
-            if let Some(log) = self.crash_banner.clone() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        Color32::from_rgb(230, 170, 60),
-                        "⚠ The editor crashed last time. A detailed log was saved:",
-                    );
-                    ui.monospace(log.display().to_string());
-                    if ui.button("Open log").clicked() {
-                        open_with_system(&log);
-                    }
-                    if ui.button("Dismiss").clicked() {
-                        self.cfg.last_seen_crash = Some(log.clone());
-                        self.crash_banner = None;
-                        self.save_config();
-                    }
-                });
-            }
-            if let Some(d) = self.resume_banner.clone() {
-                ui.horizontal(|ui| {
-                    let what = if d.livery_name.is_empty() {
-                        "an unfinished livery".to_string()
-                    } else {
-                        format!("the unfinished livery \"{}\"", d.livery_name)
-                    };
-                    ui.label(format!("Autosave found {what}."));
-                    if ui.button("Resume").clicked() {
-                        self.wizard = Some(Wizard::new(d, &self.ws));
-                        self.resume_banner = None;
-                    }
-                    if ui.button("Discard").clicked() {
-                        let _ = std::fs::remove_file(config::autosave_path());
-                        self.resume_banner = None;
-                    }
-                });
-            }
-        });
+        egui::Panel::top("banners")
+            .frame(theme::panel_frame())
+            .show(ui, |ui| {
+                if let Some(log) = self.crash_banner.clone() {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            theme::p().warn,
+                            "⚠ The editor crashed last time. A detailed log was saved:",
+                        );
+                        ui.monospace(log.display().to_string());
+                        if theme::button(ui, "Open log").clicked() {
+                            open_with_system(&log);
+                        }
+                        if theme::button(ui, "Dismiss").clicked() {
+                            self.cfg.last_seen_crash = Some(log.clone());
+                            self.crash_banner = None;
+                            self.save_config();
+                        }
+                    });
+                }
+                if let Some(d) = self.resume_banner.clone() {
+                    ui.horizontal(|ui| {
+                        let what = if d.livery_name.is_empty() {
+                            "an unfinished livery".to_string()
+                        } else {
+                            format!("the unfinished livery \"{}\"", d.livery_name)
+                        };
+                        ui.label(format!("Autosave found {what}."));
+                        if theme::button(ui, "Resume").clicked() {
+                            self.wizard = Some(Wizard::new(d, &self.ws));
+                            self.resume_banner = None;
+                        }
+                        if theme::button(ui, "Discard").clicked() {
+                            let _ = std::fs::remove_file(config::autosave_path());
+                            self.resume_banner = None;
+                        }
+                    });
+                }
+            });
     }
 
     fn problems_panel(&mut self, ui: &mut egui::Ui) {
@@ -429,18 +453,38 @@ impl App {
         egui::Panel::bottom("problems")
             .resizable(true)
             .default_size(160.0)
+            .frame(theme::panel_frame())
             .show(ui, |ui| {
+                let key = self
+                    .report
+                    .as_ref()
+                    .map_or(0, |r| hash(&(r.issues.len(), self.validated_at)));
+                theme::change_sweep(ui, "problems-sweep", key, ui.max_rect());
                 ui.horizontal(|ui| {
-                    ui.strong("Problems");
+                    theme::section_label(ui, "Problems");
                     if let Some(r) = &self.report {
-                        ui.weak(format!(
-                            "{} error(s), {} warning(s), {} note(s)",
-                            r.count(Severity::Error),
+                        let c = theme::p();
+                        let chip =
+                            |ui: &mut egui::Ui, n: usize, one: &str, many: &str, col: Color32| {
+                                let text = format!("{n} {}", if n == 1 { one } else { many });
+                                if n == 0 {
+                                    theme::pill(ui, text, c.muted, c.raised);
+                                } else {
+                                    theme::pill(ui, text, col, col.gamma_multiply(0.16));
+                                }
+                            };
+                        chip(ui, r.count(Severity::Error), "error", "errors", c.err);
+                        chip(
+                            ui,
                             r.count(Severity::Warning),
-                            r.count(Severity::Info)
-                        ));
+                            "warning",
+                            "warnings",
+                            c.warn,
+                        );
+                        chip(ui, r.count(Severity::Info), "note", "notes", c.info);
                     }
                 });
+                ui.add_space(4.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -449,16 +493,13 @@ impl App {
                             return;
                         };
                         if r.issues.is_empty() {
-                            ui.colored_label(
-                                Color32::from_rgb(120, 200, 120),
-                                "No problems found.",
-                            );
+                            ui.colored_label(theme::p().ok, "No problems found.");
                         }
                         for i in &r.issues {
                             let (label, col) = match i.severity {
-                                Severity::Error => ("error", Color32::from_rgb(235, 90, 90)),
-                                Severity::Warning => ("warning", Color32::from_rgb(230, 170, 60)),
-                                Severity::Info => ("note", Color32::from_rgb(110, 170, 220)),
+                                Severity::Error => ("ERROR", theme::p().err),
+                                Severity::Warning => ("WARN ", theme::p().warn),
+                                Severity::Info => ("NOTE ", theme::p().info),
                             };
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(label).color(col).monospace());
@@ -489,9 +530,10 @@ impl App {
         egui::Panel::left("tree")
             .resizable(true)
             .default_size(300.0)
+            .frame(theme::panel_frame())
             .show(ui, |ui| {
-                ui.strong("Model");
-                ui.separator();
+                theme::section_label(ui, "Sheet 01 · Model");
+                ui.add_space(2.0);
                 let Some(m) = &self.model else {
                     ui.weak("No model open.");
                     if let Some(root) = &self.mod_root {
@@ -500,10 +542,15 @@ impl App {
                     return;
                 };
                 ui.label(
-                    m.file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
+                    RichText::new(
+                        m.file
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )
+                    .family(theme::semibold())
+                    .size(14.5)
+                    .color(theme::p().text),
                 );
                 if let Some(at) = &m.at {
                     ui.weak(at.to_string());
@@ -511,7 +558,7 @@ impl App {
                 let mdl = match &m.mdl {
                     Ok(mdl) => mdl,
                     Err(e) => {
-                        ui.colored_label(Color32::LIGHT_RED, format!("Can't read this model: {e}"));
+                        ui.colored_label(theme::p().err, format!("Can't read this model: {e}"));
                         return;
                     }
                 };
@@ -527,10 +574,7 @@ impl App {
                     ui.label(format!("Available: {} to {}", y(from), y(to)));
                 }
                 if !mdl.is_tf3() {
-                    ui.colored_label(
-                        Color32::from_rgb(230, 170, 60),
-                        "TF2 format (no version = 2)",
-                    );
+                    ui.colored_label(theme::p().warn, "TF2 format (no version = 2)");
                 }
                 ui.separator();
                 let meshes = mdl.mesh_refs();
@@ -596,7 +640,7 @@ impl App {
             if self.model.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    ui.heading("TF3 model editor");
+                    ui.heading("TF3 Model Editor");
                     ui.label("Open a model with Ctrl+O, or repaint a vehicle with the Livery Wizard (Ctrl+L).");
                     ui.label("Press Ctrl+K to search every command.");
                 });
@@ -619,19 +663,22 @@ impl App {
         egui::Panel::right("details")
             .resizable(true)
             .default_size(340.0)
+            .frame(theme::panel_frame())
             .show(ui, |ui| {
+            let key = hash(&format!("{}{:?}", self.selection_key(), self.selected_texture));
+            theme::change_sweep(ui, "details-sweep", key, ui.max_rect());
             let Some(m) = &self.model else { return };
             let from = m.at.clone();
             match self.selection.clone() {
                 Selection::None => {}
                 Selection::Mesh(p) => {
-                    ui.heading("Mesh");
+                    theme::section_label(ui, "Detail · Mesh");
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
                     ui.weak("Meshes are kept as they are; repaints only change materials and textures.");
                 }
                 Selection::Material(p) => {
-                    ui.heading("Material");
+                    theme::section_label(ui, "Detail · Material");
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
                     let Some(from) = from else {
@@ -656,7 +703,7 @@ impl App {
                                         if ui.selectable_label(sel, friendly_map_name(&t.map)).clicked() {
                                             self.selected_texture = tex_file.clone();
                                         }
-                                        let col = if tex_file.is_some() { Color32::GRAY } else { Color32::LIGHT_RED };
+                                        let col = if tex_file.is_some() { theme::p().muted } else { theme::p().err };
                                         ui.label(RichText::new(&t.path).monospace().color(col));
                                         ui.end_row();
                                     }
@@ -666,11 +713,11 @@ impl App {
                                 }
                             }
                             Err(e) => {
-                                ui.colored_label(Color32::LIGHT_RED, format!("Can't read: {e}"));
+                                ui.colored_label(theme::p().err, format!("Can't read: {e}"));
                             }
                         },
                         Location::Missing(f) => {
-                            ui.colored_label(Color32::LIGHT_RED, format!("Not found: {}", f.display()));
+                            ui.colored_label(theme::p().err, format!("Not found: {}", f.display()));
                         }
                         Location::Unknown(why) => {
                             ui.weak(format!("Can't look this up: {why}"));
@@ -681,12 +728,28 @@ impl App {
         });
     }
 
+    fn selection_key(&self) -> String {
+        match &self.selection {
+            Selection::None => String::new(),
+            Selection::Mesh(p) => format!("mesh:{p}"),
+            Selection::Material(p) => format!("mat:{p}"),
+        }
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.weak(&self.status);
+        egui::Panel::bottom("status")
+            .frame(theme::chrome_frame())
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let key = hash(&self.status);
+                    theme::tag(ui, "status-tag", key, "STATUS", theme::p().ok);
+                    ui.label(
+                        RichText::new(&self.status)
+                            .size(12.0)
+                            .color(theme::p().muted),
+                    );
+                });
             });
-        });
     }
 
     fn palette_window(&mut self, ctx: &egui::Context) -> Option<Cmd> {
@@ -785,7 +848,7 @@ impl App {
                                     .desired_width(300.0)
                                     .hint_text("…/steamapps/common/Transport Fever 3"),
                             );
-                            if ui.button("Browse…").clicked() {
+                            if theme::button(ui, "Browse…").clicked() {
                                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                                     form.game_dir = d.display().to_string();
                                 }
@@ -799,7 +862,7 @@ impl App {
                                     .desired_rows(3)
                                     .desired_width(300.0),
                             );
-                            if ui.button("Add folder…").clicked() {
+                            if theme::button(ui, "Add folder…").clicked() {
                                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                                     if !form.mods_dirs.is_empty() {
                                         form.mods_dirs.push('\n');
@@ -828,7 +891,7 @@ impl App {
                                 text.is_empty() || crate::commands::parse_shortcut(text).is_some();
                             let mut te = egui::TextEdit::singleline(text).desired_width(140.0);
                             if !ok {
-                                te = te.text_color(Color32::LIGHT_RED);
+                                te = te.text_color(theme::p().err);
                             }
                             ui.add(te);
                             ui.end_row();
@@ -839,7 +902,7 @@ impl App {
                     );
                 });
                 ui.add_space(6.0);
-                if ui.button("Save").clicked() {
+                if theme::primary(ui, "Save").clicked() {
                     save = true;
                 }
             });
@@ -935,6 +998,13 @@ impl eframe::App for App {
             w.autosave(&config::autosave_path());
         }
     }
+}
+
+fn hash(v: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
 }
 
 fn describe_path(p: &str) -> String {

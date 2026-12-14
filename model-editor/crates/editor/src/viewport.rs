@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, Color32, RichText};
 use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
+
+use crate::theme;
 use tf3_formats::mdl::Mdl;
 use tf3_formats::scene::{self, ModelLocation, Scene};
 use tf3_formats::texture::Rgba;
@@ -307,7 +309,7 @@ impl Viewport {
 
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 4.0, Color32::from_gray(28));
+        ui.painter().rect_filled(rect, 0.0, theme::p().viewport);
 
         if let Some(e) = &self.renderer_error {
             centered_text(ui, rect, &format!("3D preview isn't available: {e}"));
@@ -407,7 +409,7 @@ impl Viewport {
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
         if let Some(e) = &self.load_error {
-            child.colored_label(Color32::LIGHT_RED, e);
+            child.colored_label(theme::p().err, e);
         }
         let Some(l) = &self.loaded else { return };
         child.label(
@@ -415,7 +417,7 @@ impl Viewport {
                 "LOD {} of {} · {} parts · {} triangles · {:.2} × {:.2} × {:.2} m",
                 l.lod, l.lod_count, l.parts, l.triangles, l.size[0], l.size[1], l.size[2]
             ))
-            .color(Color32::from_gray(200))
+            .color(theme::p().text_dim)
             .small(),
         );
         if l.problems.is_empty() {
@@ -429,7 +431,7 @@ impl Viewport {
         );
         if child
             .add(
-                egui::Label::new(RichText::new(label).color(Color32::from_rgb(255, 190, 90)))
+                egui::Label::new(RichText::new(label).color(theme::p().warn))
                     .sense(egui::Sense::click()),
             )
             .clicked()
@@ -440,7 +442,7 @@ impl Viewport {
             egui::Frame::new()
                 .fill(Color32::from_black_alpha(190))
                 .inner_margin(6.0)
-                .corner_radius(4.0)
+                .corner_radius(2.0)
                 .show(&mut child, |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(area.height() * 0.5)
@@ -467,7 +469,7 @@ fn centered_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
         egui::Align2::CENTER_CENTER,
         text,
         egui::FontId::proportional(15.0),
-        Color32::GRAY,
+        theme::p().muted,
     );
 }
 
@@ -708,7 +710,8 @@ impl Renderer {
 
     fn paint(&self, gl: &glow::Context, f: &Frame) {
         unsafe {
-            gl.clear_color(0.11, 0.115, 0.125, 1.0);
+            // Matches theme::p().viewport (#0C1424).
+            gl.clear_color(0.047, 0.078, 0.141, 1.0);
             gl.clear_depth_f32(1.0);
             gl.depth_mask(true);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);

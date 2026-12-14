@@ -96,6 +96,21 @@ pub struct Viewport {
     show_grid: bool,
     show_problems: bool,
     last_poll: f64,
+    /// The loaded scene without its geometry (that's on the GPU): nodes and
+    /// animations, for posing.
+    anim_scene: Option<Scene>,
+    anim: AnimState,
+}
+
+/// What the animation controls are set to.
+struct AnimState {
+    /// The event being shown (`open_doors_left`, …); `None` shows the model at rest.
+    event: Option<String>,
+    /// Milliseconds into the animation.
+    time: f64,
+    playing: bool,
+    looping: bool,
+    last_frame: f64,
 }
 
 impl Viewport {
@@ -124,6 +139,14 @@ impl Viewport {
             show_grid: true,
             show_problems: false,
             last_poll: 0.0,
+            anim_scene: None,
+            anim: AnimState {
+                event: None,
+                time: 0.0,
+                playing: false,
+                looping: true,
+                last_frame: 0.0,
+            },
         }
     }
 
@@ -140,6 +163,9 @@ impl Viewport {
     pub fn clear(&mut self) {
         self.source = None;
         self.loaded = None;
+        self.anim_scene = None;
+        self.anim.event = None;
+        self.anim.playing = false;
         self.camera = None;
         self.job = None;
         self.load_error = None;
@@ -231,6 +257,23 @@ impl Viewport {
                     watched: sc.watched.clone(),
                 });
                 self.load_error = None;
+                if self
+                    .anim
+                    .event
+                    .as_ref()
+                    .is_some_and(|e| !sc.animations.contains_key(e))
+                {
+                    self.anim.event = None;
+                    self.anim.playing = false;
+                }
+                let mut sc = sc;
+                for p in &mut sc.parts {
+                    p.positions = Vec::new();
+                    p.normals = Vec::new();
+                    p.uvs = Vec::new();
+                }
+                sc.textures.clear();
+                self.anim_scene = Some(sc);
             }
             Err(e) => {
                 crashlog::action(format!("3D preview: {e}"));
@@ -305,6 +348,8 @@ impl Viewport {
             }
         });
 
+        self.animation_bar(ui);
+
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         ui.painter().rect_filled(rect, 4.0, Color32::from_gray(28));
@@ -358,7 +403,12 @@ impl Viewport {
             let near = (cam.distance * 0.01).max(0.01);
             let proj = perspective(0.75, aspect, near, cam.distance * 20.0 + 100.0);
             let view = look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]);
+            let pose = self.current_pose();
+            if self.anim.playing {
+                ctx.request_repaint();
+            }
             let frame = Frame {
+                pose,
                 view_proj: mul(&proj, &view),
                 eye: cam.eye(),
                 flip_v: self.flip_v,
@@ -396,6 +446,86 @@ impl Viewport {
         }
 
         self.overlay(ui, rect);
+    }
+
+    /// Animation picker and playback controls. Hidden when the model has none.
+    fn animation_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(sc) = &self.anim_scene else { return };
+        if sc.animations.is_empty() {
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let len = self
+            .anim
+            .event
+            .as_ref()
+            .map_or(0.0, |e| sc.animation_length(e));
+        if self.anim.playing {
+            self.anim.time += (now - self.anim.last_frame).clamp(0.0, 0.1) * 1000.0;
+            if self.anim.time > len {
+                if self.anim.looping && len > 0.0 {
+                    self.anim.time %= len;
+                } else {
+                    self.anim.time = len;
+                    self.anim.playing = false;
+                }
+            }
+        }
+        self.anim.last_frame = now;
+        let names: Vec<(String, f64)> = sc
+            .animations
+            .keys()
+            .map(|k| (k.clone(), sc.animation_length(k)))
+            .collect();
+        ui.horizontal(|ui| {
+            ui.label("Animation");
+            let mut pick = self.anim.event.clone();
+            egui::ComboBox::from_id_salt("anim")
+                .selected_text(pick.clone().unwrap_or_else(|| "None (at rest)".into()))
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut pick, None, "None (at rest)");
+                    for (n, l) in &names {
+                        ui.selectable_value(
+                            &mut pick,
+                            Some(n.clone()),
+                            format!("{n}  ({:.1} s)", l / 1000.0),
+                        );
+                    }
+                });
+            if pick != self.anim.event {
+                crashlog::action(format!("3D preview: animation {pick:?}"));
+                self.anim.event = pick;
+                self.anim.time = 0.0;
+                self.anim.playing = self.anim.event.is_some();
+            }
+            ui.add_enabled_ui(self.anim.event.is_some(), |ui| {
+                let label = if self.anim.playing { "Pause" } else { "Play" };
+                if ui.button(label).clicked() {
+                    if !self.anim.playing && self.anim.time >= len {
+                        self.anim.time = 0.0;
+                    }
+                    self.anim.playing = !self.anim.playing;
+                }
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.anim.time, 0.0..=len.max(1.0))
+                            .suffix(" ms")
+                            .fixed_decimals(0),
+                    )
+                    .dragged()
+                {
+                    self.anim.playing = false;
+                }
+                ui.checkbox(&mut self.anim.looping, "Loop");
+            });
+        });
+    }
+
+    fn current_pose(&self) -> Option<Arc<Vec<[f32; 16]>>> {
+        let sc = self.anim_scene.as_ref()?;
+        let e = self.anim.event.as_ref()?;
+        sc.pose(e, self.anim.time).map(Arc::new)
     }
 
     /// Size, triangle count and problems, drawn over the top-left of the view.
@@ -481,6 +611,8 @@ struct Frame {
     grid: bool,
     highlight: Highlight,
     time: f32,
+    /// Per scene part: where the playing animation has moved it.
+    pose: Option<Arc<Vec<[f32; 16]>>>,
 }
 
 struct GpuPart {
@@ -489,6 +621,9 @@ struct GpuPart {
     vertices: i32,
     texture: Option<PathBuf>,
     transparent: bool,
+    cutout: bool,
+    /// Index into the scene's parts (and the pose).
+    part: usize,
     mesh_path: String,
     material_path: Option<String>,
     /// Centre, for sorting see-through parts back to front.
@@ -508,15 +643,17 @@ in vec3 a_pos;
 in vec3 a_nrm;
 in vec2 a_uv;
 uniform mat4 u_view_proj;
+uniform mat4 u_model;
 uniform float u_flip;
 out vec3 v_nrm;
 out vec2 v_uv;
 out vec3 v_pos;
 void main() {
-    v_nrm = a_nrm;
+    vec4 p = u_model * vec4(a_pos, 1.0);
+    v_nrm = mat3(u_model) * a_nrm;
     v_uv = vec2(a_uv.x, u_flip > 0.5 ? 1.0 - a_uv.y : a_uv.y);
-    v_pos = a_pos;
-    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+    v_pos = p.xyz;
+    gl_Position = u_view_proj * p;
 }
 "#;
 
@@ -529,10 +666,14 @@ uniform vec4 u_tint;
 uniform float u_lit;
 uniform float u_glow;
 uniform float u_opaque;
+uniform float u_alpha_min;
+uniform float u_alpha_max;
 uniform vec3 u_eye;
 out vec4 out_color;
 void main() {
     vec4 c = texture(u_tex, v_uv) * u_tint;
+    // Cut-outs and the two passes of see-through materials.
+    if (c.a < u_alpha_min || c.a > u_alpha_max) discard;
     vec3 rgb = c.rgb;
     if (u_lit > 0.5) {
         vec3 n = normalize(v_nrm);
@@ -668,7 +809,7 @@ impl Renderer {
             let t = unsafe { upload_texture(gl, img)? };
             self.textures.insert(path.clone(), t);
         }
-        for p in &sc.parts {
+        for (pi, p) in sc.parts.iter().enumerate() {
             let n = p.positions.len();
             if n < 3 {
                 continue;
@@ -698,6 +839,8 @@ impl Renderer {
                 vertices: n as i32,
                 texture: mat.and_then(|m| m.albedo.clone()),
                 transparent: mat.is_some_and(|m| m.transparent),
+                cutout: mat.is_some_and(|m| m.cutout),
+                part: pi,
                 mesh_path: p.mesh_path.clone(),
                 material_path: mat.map(|m| m.path.clone()),
                 centre,
@@ -732,42 +875,72 @@ impl Renderer {
                     gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
                     gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
                     gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
+                    gl.uniform_1_f32(u("u_alpha_min").as_ref(), -1.0);
+                    gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+                    gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &IDENTITY_F32);
                     gl.bind_vertex_array(Some(*vao));
                     gl.draw_arrays(glow::LINES, 0, *n);
                 }
             }
 
             gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
-            let draw = |p: &GpuPart| {
+            let tex_of = |p: &GpuPart| {
+                p.texture
+                    .as_ref()
+                    .and_then(|t| self.textures.get(t))
+                    .copied()
+            };
+            // `alpha` is (min, max) of the texture alpha drawn in this pass.
+            let draw = |p: &GpuPart, alpha: (f32, f32)| {
                 let lit_up = match &f.highlight {
                     Highlight::None => false,
                     Highlight::Mesh(m) => &p.mesh_path == m,
                     Highlight::Material(m) => p.material_path.as_ref() == Some(m),
                 };
-                let tex = p
-                    .texture
-                    .as_ref()
-                    .and_then(|t| self.textures.get(t))
-                    .copied();
-                // No texture: plain light grey, or faint grey glass.
+                let tex = tex_of(p);
+                // No texture: plain light grey, or blue-grey for glass.
                 let tint = match (tex.is_some(), p.transparent) {
                     (true, _) => [1.0, 1.0, 1.0, 1.0],
                     (false, false) => [0.75, 0.75, 0.75, 1.0],
-                    (false, true) => [0.6, 0.65, 0.7, 0.35],
+                    (false, true) => [0.6, 0.65, 0.7, 1.0],
                 };
                 gl.uniform_4_f32(u("u_tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
                 gl.uniform_1_f32(u("u_glow").as_ref(), if lit_up { pulse } else { 0.0 });
+                gl.uniform_1_f32(u("u_alpha_min").as_ref(), alpha.0);
+                gl.uniform_1_f32(u("u_alpha_max").as_ref(), alpha.1);
+                let m = f
+                    .pose
+                    .as_ref()
+                    .and_then(|ps| ps.get(p.part))
+                    .copied()
+                    .unwrap_or(IDENTITY_F32);
+                gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
                 gl.bind_vertex_array(Some(p.vao));
                 gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
             };
 
-            // Solid parts first, then see-through ones back to front.
+            // Solid pass: opaque parts (cut-outs drop low alpha), plus the solid
+            // areas of see-through parts, e.g. a body whose texture has windows.
+            // A see-through part without a texture is drawn solid: its alpha is
+            // unknown, and drawing it as glass hides what it is.
             gl.disable(glow::BLEND);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
-            self.parts.iter().filter(|p| !p.transparent).for_each(draw);
+            for p in &self.parts {
+                let range = match (p.transparent, tex_of(p).is_some()) {
+                    (true, true) => (0.98, 2.0),
+                    _ if p.cutout && tex_of(p).is_some() => (0.5, 2.0),
+                    _ => (-1.0, 2.0),
+                };
+                draw(p, range);
+            }
 
-            let mut glass: Vec<&GpuPart> = self.parts.iter().filter(|p| p.transparent).collect();
+            // Blended pass: the see-through areas, back to front.
+            let mut glass: Vec<&GpuPart> = self
+                .parts
+                .iter()
+                .filter(|p| p.transparent && tex_of(p).is_some())
+                .collect();
             let d2 = |c: &[f32; 3]| (0..3).map(|k| (c[k] - f.eye[k]).powi(2)).sum::<f32>();
             glass.sort_by(|a, b| d2(&b.centre).total_cmp(&d2(&a.centre)));
             gl.enable(glow::BLEND);
@@ -779,7 +952,7 @@ impl Renderer {
             );
             gl.depth_mask(false);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
-            glass.into_iter().for_each(draw);
+            glass.into_iter().for_each(|p| draw(p, (0.004, 0.98)));
 
             gl.depth_mask(true);
             gl.disable(glow::DEPTH_TEST);
@@ -788,6 +961,10 @@ impl Renderer {
         }
     }
 }
+
+const IDENTITY_F32: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
 
 fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];

@@ -340,9 +340,29 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
             "  {} [{}{}] base colour: {}",
             m.path,
             m.kind.as_deref().unwrap_or("?"),
-            if m.transparent { ", see-through" } else { "" },
+            if m.transparent {
+                ", see-through"
+            } else if m.cutout {
+                ", cut-out"
+            } else {
+                ""
+            },
             tex.as_deref().unwrap_or("none")
         );
+    }
+    if !sc.animations.is_empty() {
+        println!("Animations:");
+        for (event, tracks) in &sc.animations {
+            println!(
+                "  {event}: {:.0} ms, moves {}",
+                sc.animation_length(event),
+                tracks
+                    .iter()
+                    .map(|(n, _)| sc.nodes[*n].path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
     if sc.problems.is_empty() {
         println!("No problems.");

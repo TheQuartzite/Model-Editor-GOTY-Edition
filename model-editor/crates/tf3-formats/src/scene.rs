@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::mdl::Mdl;
+use crate::anim::{self, AnimSource, Track};
+use crate::mdl::{mat_mul, Mdl, IDENTITY};
 use crate::msh::{self, MeshGeom};
 use crate::mtl::Mtl;
 use crate::path::{ResPath, Resolved, Scope};
@@ -57,8 +58,11 @@ pub struct SceneMaterial {
     pub path: String,
     pub file: Option<PathBuf>,
     pub kind: Option<String>,
-    /// Drawn blended (glass, windows) rather than solid.
+    /// Drawn blended (glass, windows) rather than solid: a `PHYS_TRANSPARENT…` type.
     pub transparent: bool,
+    /// An opaque type that still cuts holes where the texture's alpha is low
+    /// (`alpha_test.cutout`, or a `map_color_alpha`), e.g. railings.
+    pub cutout: bool,
     /// The base-colour texture as found on disk (may be the `.tga` beside a missing `.dds`).
     pub albedo: Option<PathBuf>,
 }
@@ -67,6 +71,8 @@ pub struct SceneMaterial {
 #[derive(Debug, Clone)]
 pub struct Part {
     pub node_path: String,
+    /// Index into [`Scene::nodes`] of the node that draws it.
+    pub node: usize,
     pub mesh_path: String,
     pub submesh: usize,
     /// Index into [`Scene::materials`], or `None` if the node lists too few materials.
@@ -91,6 +97,93 @@ pub struct Scene {
     pub bb_max: [f32; 3],
     pub triangles: usize,
     pub problems: Vec<String>,
+    /// Every node of the LOD, parents first (for animation).
+    pub nodes: Vec<SceneNode>,
+    /// Animations by event name (`open_doors_left`, `forever`…), each the nodes it moves.
+    pub animations: BTreeMap<String, Vec<(usize, Track)>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SceneNode {
+    pub path: String,
+    pub parent: Option<usize>,
+    pub local: [f64; 16],
+    /// Where the node sits when nothing plays.
+    pub rest_world: [f64; 16],
+}
+
+impl Scene {
+    /// Length of an animation in milliseconds (its longest track).
+    pub fn animation_length(&self, event: &str) -> f64 {
+        self.animations.get(event).map_or(0.0, |t| {
+            t.iter().map(|(_, t)| t.duration()).fold(0.0, f64::max)
+        })
+    }
+
+    /// For each part, the matrix that moves it from its rest place to where
+    /// `event` has it at `t` milliseconds. `None` when nothing moves.
+    pub fn pose(&self, event: &str, t: f64) -> Option<Vec<[f32; 16]>> {
+        let tracks = self.animations.get(event)?;
+        let mut world: Vec<[f64; 16]> = Vec::with_capacity(self.nodes.len());
+        for (i, n) in self.nodes.iter().enumerate() {
+            let mut local = n.local;
+            for (_, tr) in tracks.iter().filter(|(ni, _)| *ni == i) {
+                local = mat_mul(&local, &tr.sample(t));
+            }
+            let w = match n.parent {
+                Some(p) => mat_mul(&world[p], &local),
+                None => local,
+            };
+            world.push(w);
+        }
+        Some(
+            self.parts
+                .iter()
+                .map(|p| {
+                    let n = &self.nodes[p.node];
+                    let m = match invert(&n.rest_world) {
+                        Some(inv) => mat_mul(&world[p.node], &inv),
+                        None => IDENTITY,
+                    };
+                    m.map(|v| v as f32)
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Inverse of a 4×4 matrix, `None` if it has none (e.g. scaled to zero).
+pub fn invert(m: &[f64; 16]) -> Option<[f64; 16]> {
+    let mut a = [[0.0f64; 8]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            a[r][c] = m[c * 4 + r];
+        }
+        a[r][4 + r] = 1.0;
+    }
+    for col in 0..4 {
+        let piv = (col..4).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
+        if a[piv][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, piv);
+        let d = a[col][col];
+        a[col].iter_mut().for_each(|v| *v /= d);
+        for r in 0..4 {
+            if r != col {
+                let f = a[r][col];
+                let row = a[col];
+                a[r].iter_mut().zip(row).for_each(|(v, p)| *v -= f * p);
+            }
+        }
+    }
+    let mut o = [0.0; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            o[c * 4 + r] = a[r][4 + c];
+        }
+    }
+    Some(o)
 }
 
 pub fn mtime(p: &Path) -> Option<SystemTime> {
@@ -167,6 +260,7 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
         return sc;
     }
     let at = model.at.as_ref();
+    load_nodes(ws, model, mdl, lod, &mut sc);
     let mut meshes: BTreeMap<PathBuf, Result<MeshGeom, String>> = BTreeMap::new();
     let mut mat_index: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -222,6 +316,7 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
             let w = &node.world;
             sc.parts.push(Part {
                 node_path: node.node_path.clone(),
+                node: node.node,
                 mesh_path: node.mesh.clone(),
                 submesh: si,
                 material,
@@ -292,6 +387,71 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
     sc
 }
 
+/// The node tree and every animation on it, with `.ani` files read.
+fn load_nodes(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize, sc: &mut Scene) {
+    let at = model.at.as_ref();
+    let mut files: BTreeMap<PathBuf, Result<anim::MatrixKeys, String>> = BTreeMap::new();
+    for (i, n) in mdl.nodes(lod).into_iter().enumerate() {
+        let rest_world = match n.parent {
+            Some(p) => mat_mul(&sc.nodes[p].rest_world, &n.local),
+            None => n.local,
+        };
+        for (event, src) in &n.animations {
+            let keys = match src {
+                AnimSource::File { id, .. } => match find(ws, &model.file, at, id) {
+                    Ok(f) => {
+                        let r = files
+                            .entry(f.clone())
+                            .or_insert_with(|| {
+                                std::fs::read_to_string(&f)
+                                    .map_err(|e| format!("can't read {}: {e}", f.display()))
+                                    .and_then(|t| anim::parse_ani(&t))
+                            })
+                            .clone();
+                        match r {
+                            Ok(k) => Some(k),
+                            Err(e) => {
+                                sc.problems.push(format!(
+                                    "node \"{}\" animation \"{event}\": {e}",
+                                    n.node_path
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        sc.problems.push(format!(
+                            "node \"{}\" animation \"{event}\" {e}",
+                            n.node_path
+                        ));
+                        continue;
+                    }
+                },
+                AnimSource::Unknown(kind) => {
+                    sc.problems.push(format!(
+                        "node \"{}\" animation \"{event}\": type \"{kind}\" can't be previewed",
+                        n.node_path
+                    ));
+                    continue;
+                }
+                _ => None,
+            };
+            if let Some(t) = Track::new(src, keys) {
+                sc.animations.entry(event.clone()).or_default().push((i, t));
+            }
+        }
+        sc.nodes.push(SceneNode {
+            path: n.node_path,
+            parent: n.parent,
+            local: n.local,
+            rest_world,
+        });
+    }
+    for f in files.keys() {
+        sc.watched.push((f.clone(), mtime(f)));
+    }
+}
+
 fn load_material(
     ws: &Workspace,
     model: &ModelLocation,
@@ -304,6 +464,7 @@ fn load_material(
         file: None,
         kind: None,
         transparent: false,
+        cutout: false,
         albedo: None,
     };
     let file = match find(ws, &model.file, at, written) {
@@ -326,7 +487,20 @@ fn load_material(
     };
     m.kind = mtl.material_type().map(str::to_string);
     m.transparent = m.kind.as_deref().is_some_and(|k| k.contains("TRANSPARENT"));
-    let textures = mtl.textures();
+    // `alpha_test.cutout = true`, or a colour map with on/off alpha.
+    let cutout_flag = mtl
+        .table()
+        .get_table("params")
+        .and_then(|p| p.get_table("alpha_test"))
+        .and_then(|a| a.get_table("fragmentProperties"))
+        .and_then(|f| f.array().next())
+        .and_then(|f| f.as_table())
+        .and_then(|f| f.get("cutout"))
+        .is_some_and(|c| matches!(c.value, crate::lua::Value::Bool(true)));
+    let textures_ = mtl.textures();
+    m.cutout =
+        !m.transparent && (cutout_flag || textures_.iter().any(|t| t.map == "map_color_alpha"));
+    let textures = textures_;
     let Some(t) = ALBEDO_MAPS
         .iter()
         .find_map(|name| textures.iter().find(|t| t.map == *name))

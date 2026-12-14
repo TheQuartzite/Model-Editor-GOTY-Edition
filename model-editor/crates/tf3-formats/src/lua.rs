@@ -90,10 +90,14 @@ impl Table {
         })
     }
 
-    /// Named entries, in order.
+    /// Named entries (`name = …` or `["name"] = …`), in order.
     pub fn named(&self) -> impl Iterator<Item = (&str, &Node)> {
         self.entries.iter().filter_map(|e| match &e.key {
             Key::Name(n) => Some((n.as_str(), &e.value)),
+            Key::Expr(k) => match &k.value {
+                Value::Str(s) => Some((s.as_str(), &e.value)),
+                _ => None,
+            },
             _ => None,
         })
     }

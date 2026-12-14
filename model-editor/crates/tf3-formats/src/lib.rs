@@ -7,11 +7,15 @@
 //!   rewrite them when a file is copied into another mod (the heart of a repaint).
 //! - [`modjson`]: `mod.json` and `_metadata/modinfo.json`.
 //! - [`workspace`]: finding files in this mod, the base game and other mods.
+//! - [`anim`]: node animations and `.ani` files, sampled for the preview.
+//! - [`archive`]: files packed in the `.zip` archives the game ships `content/` in.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
 //! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
 //! - [`livery`]: the Livery Wizard engine that plans every file of a repaint.
 
+pub mod anim;
+pub mod archive;
 pub mod livery;
 pub mod lua;
 pub mod mdl;

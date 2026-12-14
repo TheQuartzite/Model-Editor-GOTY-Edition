@@ -323,11 +323,14 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
             .map(|i| sc.materials[i].path.as_str())
             .unwrap_or("(no material)");
         println!(
-            "  {} part {}: {} triangles, {}",
+            "  {} part {}: {} triangles, {}{}",
             p.node_path,
             p.submesh + 1,
             p.positions.len() / 3,
-            mat
+            mat,
+            p.light
+                .map(|k| format!(" [light: {}]", k.label()))
+                .unwrap_or_default()
         );
     }
     println!("Materials:");
@@ -340,9 +343,33 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
             "  {} [{}{}] base colour: {}",
             m.path,
             m.kind.as_deref().unwrap_or("?"),
-            if m.transparent { ", see-through" } else { "" },
+            if m.transparent {
+                ", see-through"
+            } else if m.emissive {
+                ", light"
+            } else if m.interior {
+                ", interior"
+            } else if m.cutout {
+                ", cut-out"
+            } else {
+                ""
+            },
             tex.as_deref().unwrap_or("none")
         );
+    }
+    if !sc.animations.is_empty() {
+        println!("Animations:");
+        for (event, tracks) in &sc.animations {
+            println!(
+                "  {event}: {:.0} ms, moves {}",
+                sc.animation_length(event),
+                tracks
+                    .iter()
+                    .map(|(n, _)| sc.nodes[*n].path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
     if sc.problems.is_empty() {
         println!("No problems.");

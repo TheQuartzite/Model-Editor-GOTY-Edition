@@ -1,0 +1,375 @@
+//! The 3D preview's view settings (view mode, graphics options, overlays), the
+//! Options window that edits them, and the guide lines the overlays draw.
+//!
+//! Settings are saved to `~/.config/tf3-model-editor/view.json`, apart from the
+//! main settings. Anti-aliasing is read from there at start-up (the window
+//! always waits for the screen's refresh, so there's no VSync switch).
+
+use std::path::PathBuf;
+
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use tf3_formats::scene::Scene;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ViewMode {
+    /// Textured and shaded.
+    #[default]
+    Lit,
+    /// Shaded plain grey: the shapes only.
+    Geometry,
+    /// Edges only.
+    Wire,
+    /// Textured, no shading.
+    Flat,
+    /// Surface directions as colours.
+    Normals,
+    /// The `map_metal_gloss_ao` channels on their own.
+    Metal,
+    Gloss,
+    Ao,
+}
+
+impl ViewMode {
+    pub const ALL: [ViewMode; 8] = [
+        ViewMode::Lit,
+        ViewMode::Geometry,
+        ViewMode::Wire,
+        ViewMode::Flat,
+        ViewMode::Normals,
+        ViewMode::Metal,
+        ViewMode::Gloss,
+        ViewMode::Ao,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewMode::Lit => "Lit",
+            ViewMode::Geometry => "Geometry",
+            ViewMode::Wire => "Wire",
+            ViewMode::Flat => "Flat",
+            ViewMode::Normals => "Normals",
+            ViewMode::Metal => "Metal",
+            ViewMode::Gloss => "Gloss",
+            ViewMode::Ao => "AO",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            ViewMode::Lit => "Textured and shaded, like in game",
+            ViewMode::Geometry => "Plain grey with shading: just the shapes",
+            ViewMode::Wire => "Only the triangle edges",
+            ViewMode::Flat => "Textures with no shading",
+            ViewMode::Normals => "Which way each surface faces, as colours",
+            ViewMode::Metal => "Red channel of the metal/gloss/AO map (white = metal)",
+            ViewMode::Gloss => "Green channel of the metal/gloss/AO map (white = shiny)",
+            ViewMode::Ao => "Blue channel of the metal/gloss/AO map (dark = shaded)",
+        }
+    }
+
+    /// The number the shader uses.
+    pub fn code(self) -> i32 {
+        ViewMode::ALL.iter().position(|m| *m == self).unwrap_or(0) as i32
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewSettings {
+    pub mode: ViewMode,
+    // Graphics
+    /// Darken by the ambient occlusion baked into each material's metal/gloss/AO map.
+    pub ambient_occlusion: bool,
+    /// A shadow on the ground under the model.
+    pub shadow: bool,
+    /// Multisampling: 0 (off), 2, 4 or 8. Takes effect after a restart.
+    pub anti_aliasing: u16,
+    // Render settings
+    pub axes: bool,
+    pub nodes: bool,
+    pub node_names: bool,
+    pub bounding_box: bool,
+    pub extent_box: bool,
+    pub collider: bool,
+    // Locator settings
+    pub seats: bool,
+    pub entrances: bool,
+    pub light_sources: bool,
+    pub particles: bool,
+    pub waterline: bool,
+    // Vertex settings
+    pub normals: bool,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        ViewSettings {
+            mode: ViewMode::Lit,
+            ambient_occlusion: true,
+            shadow: true,
+            anti_aliasing: 4,
+            axes: false,
+            nodes: false,
+            node_names: false,
+            bounding_box: false,
+            extent_box: false,
+            collider: false,
+            seats: false,
+            entrances: false,
+            light_sources: false,
+            particles: false,
+            waterline: false,
+            normals: false,
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("tf3-model-editor")
+        .join("view.json")
+}
+
+impl ViewSettings {
+    pub fn load() -> Self {
+        std::fs::read_to_string(path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let p = path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Ok(t) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(p, t);
+        }
+    }
+}
+
+/// The Options window. Returns true if anything changed.
+pub fn options_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    tab: &mut usize,
+    v: &mut ViewSettings,
+    started: u16,
+    wire_ok: bool,
+) -> bool {
+    let before = v.clone();
+    egui::Window::new("Options")
+        .open(open)
+        .resizable(false)
+        .default_width(460.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(tab, 0, "Rendering");
+                ui.selectable_value(tab, 1, "Graphics");
+            });
+            ui.separator();
+            if *tab == 0 {
+                ui.strong("Render settings");
+                ui.checkbox(&mut v.axes, "Axes")
+                    .on_hover_text("X red, Y green, Z blue, from the model's origin");
+                ui.checkbox(&mut v.nodes, "Nodes")
+                    .on_hover_text("A small axis cross at every node");
+                ui.checkbox(&mut v.node_names, "Node names");
+                ui.checkbox(&mut v.bounding_box, "Bounding box")
+                    .on_hover_text("boundingInfo from the .mdl (yellow)");
+                ui.checkbox(&mut v.extent_box, "Extent box")
+                    .on_hover_text("The box around the geometry of this LOD (cyan)");
+                ui.checkbox(&mut v.collider, "Collider")
+                    .on_hover_text("The .mdl's collider box (magenta)");
+                ui.add_space(6.0);
+                ui.strong("Locator settings");
+                ui.checkbox(&mut v.seats, "Seat locators")
+                    .on_hover_text("seatProvider seats: crew orange, passengers green");
+                ui.checkbox(&mut v.entrances, "Entrance locators")
+                    .on_hover_text("transportVehicle entrances: the paths passengers walk");
+                ui.checkbox(&mut v.light_sources, "Light source locators")
+                    .on_hover_text("lightSourceList lights (yellow)");
+                ui.checkbox(&mut v.particles, "Particle system locators");
+                ui.checkbox(&mut v.waterline, "Waterline")
+                    .on_hover_text("waterVehicle waterLine (ships)");
+                ui.add_space(6.0);
+                ui.strong("Vertex settings");
+                ui.checkbox(&mut v.normals, "Normals")
+                    .on_hover_text("A short line along each vertex normal");
+            } else {
+                ui.strong("Graphics settings");
+                ui.checkbox(&mut v.ambient_occlusion, "Ambient occlusion").on_hover_text(
+                    "Darken creases and insides by the AO baked into each material's metal/gloss/AO map",
+                );
+                ui.checkbox(&mut v.shadow, "Ground shadow");
+                ui.horizontal(|ui| {
+                    ui.label("Anti-aliasing");
+                    egui::ComboBox::from_id_salt("aa")
+                        .selected_text(match v.anti_aliasing {
+                            0 => "Off".to_string(),
+                            n => format!("{n}x"),
+                        })
+                        .show_ui(ui, |ui| {
+                            for n in [0u16, 2, 4, 8] {
+                                let l = if n == 0 { "Off".into() } else { format!("{n}x") };
+                                ui.selectable_value(&mut v.anti_aliasing, n, l);
+                            }
+                        });
+                });
+                if v.anti_aliasing != started {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 190, 90),
+                        "Anti-aliasing changes after restarting the editor.",
+                    );
+                }
+                if !wire_ok {
+                    ui.weak("Wire view isn't available with this graphics driver (OpenGL ES).");
+                }
+                ui.weak("Bloom, reflections and screen-space effects aren't part of the preview.");
+            }
+            ui.add_space(8.0);
+            if ui.button("Reset to default").clicked() {
+                let mode = v.mode;
+                *v = ViewSettings {
+                    mode,
+                    ..Default::default()
+                };
+            }
+        });
+    *v != before
+}
+
+/// Line segments for the overlays: each vertex is position, colour, unused uv
+/// (8 floats), two vertices per segment.
+pub fn overlay_lines(v: &ViewSettings, sc: &Scene) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut seg = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+        out.extend_from_slice(&[a[0], a[1], a[2], c[0], c[1], c[2], 0.0, 0.0]);
+        out.extend_from_slice(&[b[0], b[1], b[2], c[0], c[1], c[2], 0.0, 0.0]);
+    };
+    let size = (0..3)
+        .map(|k| sc.bb_max[k] - sc.bb_min[k])
+        .fold(0.0f32, f32::max)
+        .max(0.5);
+    let apply = |m: &[f32; 16], p: [f32; 3]| -> [f32; 3] {
+        [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
+    };
+    let cross =
+        |seg: &mut dyn FnMut([f32; 3], [f32; 3], [f32; 3]), m: &[f32; 16], s: f32, rgb: bool| {
+            let o = apply(m, [0.0; 3]);
+            for (k, c) in [[1.0, 0.25, 0.25], [0.3, 1.0, 0.3], [0.35, 0.5, 1.0]]
+                .iter()
+                .enumerate()
+            {
+                let mut d = [0.0; 3];
+                d[k] = s;
+                let col = if rgb { *c } else { [1.0, 0.9, 0.3] };
+                seg(o, apply(m, d), col);
+            }
+        };
+    let boxed = |seg: &mut dyn FnMut([f32; 3], [f32; 3], [f32; 3]),
+                 m: &[f32; 16],
+                 lo: [f32; 3],
+                 hi: [f32; 3],
+                 c: [f32; 3]| {
+        let corner = |i: usize| {
+            apply(
+                m,
+                [
+                    if i & 1 == 0 { lo[0] } else { hi[0] },
+                    if i & 2 == 0 { lo[1] } else { hi[1] },
+                    if i & 4 == 0 { lo[2] } else { hi[2] },
+                ],
+            )
+        };
+        for i in 0..8usize {
+            for bit in [1, 2, 4] {
+                if i & bit == 0 {
+                    seg(corner(i), corner(i | bit), c);
+                }
+            }
+        }
+    };
+    let id: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let o = &sc.overlays;
+    if v.axes {
+        cross(&mut seg, &id, size * 0.35, true);
+    }
+    if v.nodes {
+        for n in &sc.nodes {
+            cross(&mut seg, &n.rest_world.map(|x| x as f32), size * 0.04, true);
+        }
+    }
+    if v.bounding_box {
+        if let Some((lo, hi)) = o.bounding_box {
+            boxed(&mut seg, &id, lo, hi, [1.0, 0.85, 0.2]);
+        }
+    }
+    if v.extent_box {
+        boxed(&mut seg, &id, sc.bb_min, sc.bb_max, [0.3, 0.9, 1.0]);
+    }
+    if v.collider {
+        if let Some((m, h)) = o.collider {
+            boxed(&mut seg, &m, h.map(|x| -x), h, [1.0, 0.3, 0.9]);
+        }
+    }
+    if v.seats {
+        for (m, crew) in &o.seats {
+            let c = if *crew {
+                [1.0, 0.6, 0.2]
+            } else {
+                [0.4, 1.0, 0.5]
+            };
+            boxed(&mut seg, m, [-0.2, -0.2, 0.0], [0.2, 0.2, 0.45], c);
+            // Facing direction.
+            seg(apply(m, [0.0, 0.0, 0.25]), apply(m, [0.45, 0.0, 0.25]), c);
+        }
+    }
+    if v.entrances {
+        for path in &o.entrances {
+            for w in path.windows(2) {
+                seg(w[0], w[1], [1.0, 1.0, 1.0]);
+            }
+            for p in path {
+                let m = translate(*p);
+                cross(&mut seg, &m, 0.15, false);
+            }
+        }
+    }
+    if v.light_sources {
+        for m in &o.light_sources {
+            cross(&mut seg, m, 0.3, false);
+            let p = apply(m, [0.0; 3]);
+            let q = apply(m, [-0.3, 0.0, 0.0]);
+            seg(p, q, [1.0, 0.9, 0.3]);
+        }
+    }
+    if v.particles {
+        for p in &o.particles {
+            cross(&mut seg, &translate(*p), 0.25, true);
+        }
+    }
+    if v.waterline && o.waterline.len() > 1 {
+        let n = o.waterline.len();
+        for i in 0..n {
+            let a = o.waterline[i];
+            let b = o.waterline[(i + 1) % n];
+            seg([a[0], a[1], 0.0], [b[0], b[1], 0.0], [0.3, 0.6, 1.0]);
+        }
+    }
+    out
+}
+
+fn translate(p: [f32; 3]) -> [f32; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, p[0], p[1], p[2], 1.0,
+    ]
+}

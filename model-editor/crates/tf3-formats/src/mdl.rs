@@ -50,6 +50,20 @@ pub struct PlacedNode {
     /// Set when a `transf` was there but couldn't be read (maths, a helper call);
     /// identity was used instead.
     pub unreadable_transf: bool,
+    /// Index of this node in [`Mdl::nodes`] for the same LOD.
+    pub node: usize,
+}
+
+/// Any node of one LOD (with or without a mesh), for animation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeInfo {
+    pub node_path: String,
+    /// Index of the parent in the same list; `None` for the LOD's root node.
+    pub parent: Option<usize>,
+    /// The node's own `transf` (identity if unreadable).
+    pub local: [f64; 16],
+    /// `animations = { event = {...} }` on this node, in file order.
+    pub animations: Vec<(String, crate::anim::AnimSource)>,
 }
 
 pub const IDENTITY: [f64; 16] = [
@@ -189,13 +203,27 @@ impl Mdl {
     /// `transf` is a column-major 4×4 (translation in elements 13–15) and a
     /// node's transform is its parent's times its own.
     pub fn placed_nodes(&self, lod: usize) -> Vec<PlacedNode> {
-        fn visit(
+        self.walk_lod(lod).1
+    }
+
+    /// Every node of one LOD, parents before children.
+    pub fn nodes(&self, lod: usize) -> Vec<NodeInfo> {
+        self.walk_lod(lod).0
+    }
+
+    fn walk_lod(&self, lod: usize) -> (Vec<NodeInfo>, Vec<PlacedNode>) {
+        struct W {
             lod: usize,
+            nodes: Vec<NodeInfo>,
+            placed: Vec<PlacedNode>,
+        }
+        fn visit(
+            w: &mut W,
             prefix: &str,
             i: usize,
             node: &Table,
-            parent: &[f64; 16],
-            out: &mut Vec<PlacedNode>,
+            parent: Option<usize>,
+            parent_world: &[f64; 16],
         ) {
             let name = node
                 .get_str("name")
@@ -216,10 +244,17 @@ impl Mdl {
                     _ => (IDENTITY, true),
                 },
             };
-            let world = mat_mul(parent, &local);
+            let world = mat_mul(parent_world, &local);
+            let index = w.nodes.len();
+            w.nodes.push(NodeInfo {
+                node_path: path.clone(),
+                parent,
+                local,
+                animations: crate::anim::node_animations(node),
+            });
             if let Some(mesh) = node.get_str("mesh") {
-                out.push(PlacedNode {
-                    lod,
+                w.placed.push(PlacedNode {
+                    lod: w.lod,
                     node_path: path.clone(),
                     mesh: mesh.to_string(),
                     materials: node
@@ -232,26 +267,30 @@ impl Mdl {
                         .unwrap_or_default(),
                     world,
                     unreadable_transf: unreadable,
+                    node: index,
                 });
             }
             if let Some(children) = node.get_table("children") {
                 for (ci, c) in children.array().enumerate() {
                     if let Some(c) = c.as_table() {
-                        visit(lod, &path, ci, c, &world, out);
+                        visit(w, &path, ci, c, Some(index), &world);
                     }
                 }
             }
         }
-        let mut out = Vec::new();
+        let mut w = W {
+            lod,
+            nodes: Vec::new(),
+            placed: Vec::new(),
+        };
         if let Some((_, t)) = self.lod_tables().into_iter().nth(lod) {
             if let Some(node) = t.get_table("node") {
-                visit(lod, "", 0, node, &IDENTITY, &mut out);
+                visit(&mut w, "", 0, node, None, &IDENTITY);
             }
         }
-        out
+        (w.nodes, w.placed)
     }
 
-    /// `boundingInfo.bbMin` / `bbMax`, if both are readable.
     pub fn bounding_box(&self) -> Option<([f64; 3], [f64; 3])> {
         let b = self.table().get_table("boundingInfo")?;
         let read = |k: &str| -> Option<[f64; 3]> {

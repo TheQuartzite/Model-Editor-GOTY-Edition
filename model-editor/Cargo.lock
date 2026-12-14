@@ -212,6 +212,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "blueprint"
+version = "0.1.0"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -484,6 +491,10 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "desktop-entry"
+version = "0.1.0"
 
 [[package]]
 name = "dispatch"
@@ -2326,7 +2337,9 @@ dependencies = [
 name = "tf3-model-editor"
 version = "0.4.0"
 dependencies = [
+ "blueprint",
  "crashlog",
+ "desktop-entry",
  "eframe",
  "rfd",
  "serde",

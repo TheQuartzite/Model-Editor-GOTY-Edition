@@ -1,11 +1,13 @@
 [package]
 name = "malen"
-version = "0.1.0"
+version = "0.2.0"
 description = "Malen.org: a Paint.NET-style image editor for Linux, tuned for Transport Fever 3 textures"
 publish = false
 edition = "2024"
 
 [dependencies]
+blueprint = { path = "../shared/blueprint" }
+desktop-entry = { path = "../shared/desktop-entry" }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wayland", "x11", "wgpu", "persistence", "accesskit"] }
 image = "0.25"
 image_dds = "0.7"

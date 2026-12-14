@@ -1,9 +1,11 @@
 //! Menus, toolbars, the tool column, the right-hand panels, and the status bar.
 
+use blueprint as theme;
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, vec2};
 
 use crate::adjust::{Adjustment, CHANNEL_NAMES, ChannelOp};
 use crate::app::MalenApp;
+use crate::desktop::MenuEntry;
 use crate::dialogs::Dialog;
 use crate::doc::ChannelView;
 use crate::document::BlendMode;
@@ -16,6 +18,13 @@ impl MalenApp {
     pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let has_doc = self.doc().is_some();
         egui::MenuBar::new().ui(ui, |ui| {
+            theme::tag(ui, "brand", 0, "MALEN", theme::p().accent);
+            ui.label(
+                RichText::new("Malen.org")
+                    .family(theme::semibold())
+                    .color(theme::p().text),
+            );
+            ui.add_space(10.0);
             ui.menu_button("File", |ui| {
                 if ui.add(egui::Button::new("New…").shortcut_text("Ctrl+N")).clicked() {
                     self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
@@ -242,6 +251,25 @@ impl MalenApp {
                 if ui.button("Keyboard Shortcuts").clicked() {
                     self.dialog = Some(Dialog::Shortcuts);
                 }
+                match self.menu_entry.clone() {
+                    MenuEntry::NotAppImage => {}
+                    MenuEntry::Missing => {
+                        if ui.button("Add to App Menu").clicked() {
+                            self.add_to_app_menu();
+                        }
+                    }
+                    MenuEntry::Ours => {
+                        if ui.button("Remove from App Menu").clicked() {
+                            self.remove_from_app_menu();
+                        }
+                    }
+                    MenuEntry::OtherTool(p) => {
+                        ui.weak("In the app menu").on_hover_text(format!(
+                            "Another tool (such as Gear Lever) added it: {}",
+                            p.display()
+                        ));
+                    }
+                }
                 if ui.button("About Malen.org").clicked() {
                     self.dialog = Some(Dialog::Message {
                         title: "About Malen.org".into(),
@@ -293,21 +321,42 @@ impl MalenApp {
         }
     }
 
+    pub fn menu_banner_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(
+                "Add Malen.org to your app menu, with its own icon in the launcher and taskbar?",
+            );
+            if theme::primary(ui, "Add to app menu").clicked() {
+                self.add_to_app_menu();
+            }
+            if theme::button(ui, "Not now")
+                .on_hover_text("You can do this later from Help.")
+                .clicked()
+            {
+                self.menu_banner = false;
+                self.settings.app_menu_declined = true;
+            }
+        });
+    }
+
     pub fn toolbar(&mut self, ui: &mut egui::Ui) {
         let has_doc = self.doc().is_some();
         ui.horizontal(|ui| {
-            if ui
-                .button("New")
+            if theme::button(ui, "New")
                 .on_hover_text("New image (Ctrl+N)")
                 .clicked()
             {
                 self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
             }
-            if ui.button("Open").on_hover_text("Open (Ctrl+O)").clicked() {
+            if theme::button(ui, "Open")
+                .on_hover_text("Open (Ctrl+O)")
+                .clicked()
+            {
                 self.open_dialog();
             }
             if ui
-                .add_enabled(has_doc, egui::Button::new("Save"))
+                .scope(|ui| theme::button_ex(ui, "Save", theme::Kind::Normal, has_doc))
+                .inner
                 .on_hover_text("Save (Ctrl+S)")
                 .clicked()
             {
@@ -318,14 +367,16 @@ impl MalenApp {
                 (d.history.can_undo(), d.history.can_redo())
             });
             if ui
-                .add_enabled(u, egui::Button::new("Undo"))
+                .scope(|ui| theme::button_ex(ui, "Undo", theme::Kind::Normal, u))
+                .inner
                 .on_hover_text("Ctrl+Z")
                 .clicked()
             {
                 self.undo();
             }
             if ui
-                .add_enabled(r, egui::Button::new("Redo"))
+                .scope(|ui| theme::button_ex(ui, "Redo", theme::Kind::Normal, r))
+                .inner
                 .on_hover_text("Ctrl+Y")
                 .clicked()
             {
@@ -333,13 +384,15 @@ impl MalenApp {
             }
             ui.separator();
             if ui
-                .add_enabled(has_doc, egui::Button::new("Crop to Selection"))
+                .scope(|ui| theme::button_ex(ui, "Crop to Selection", theme::Kind::Normal, has_doc))
+                .inner
                 .clicked()
             {
                 self.crop_to_selection();
             }
             if ui
-                .add_enabled(has_doc, egui::Button::new("Deselect"))
+                .scope(|ui| theme::button_ex(ui, "Deselect", theme::Kind::Normal, has_doc))
+                .inner
                 .clicked()
             {
                 self.deselect();
@@ -351,7 +404,7 @@ impl MalenApp {
         let tool = self.settings.tool;
         let ts = &mut self.settings.tools;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tool.name()).strong());
+            theme::section_label(ui, tool.name());
             ui.separator();
             match tool {
                 Tool::Brush | Tool::Eraser => {
@@ -429,11 +482,32 @@ impl MalenApp {
                 for (i, tool) in Tool::ALL.into_iter().enumerate() {
                     let selected = self.settings.tool == tool;
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-                    let v = ui.style().interact_selectable(&resp, selected);
-                    if selected || resp.hovered() {
-                        ui.painter().rect_filled(rect, 4.0, v.bg_fill);
-                    }
-                    icons::tool_icon(ui.painter(), rect.shrink(4.0), tool, v.fg_stroke.color);
+                    let c = theme::p();
+                    let hover = ui.ctx().animate_bool_with_time(
+                        resp.id.with("hover"),
+                        resp.hovered(),
+                        0.15,
+                    );
+                    let fg = if selected {
+                        ui.painter().rect_filled(rect, theme::RADIUS, c.accent);
+                        c.on_accent
+                    } else {
+                        ui.painter().rect_filled(
+                            rect,
+                            theme::RADIUS,
+                            c.raised.gamma_multiply(hover),
+                        );
+                        if hover > 0.0 {
+                            // Accent bar sweeping in along the bottom, like the buttons.
+                            let bar = egui::Rect::from_min_size(
+                                rect.left_bottom() - vec2(0.0, 2.0),
+                                vec2(rect.width() * hover, 2.0),
+                            );
+                            ui.painter().rect_filled(bar, 0.0, c.accent);
+                        }
+                        c.text_dim.lerp_to_gamma(c.text, hover)
+                    };
+                    icons::tool_icon(ui.painter(), rect.shrink(4.0), tool, fg);
                     let resp = resp.on_hover_text(format!("{} ({})", tool.name(), tool.key()));
                     if resp.clicked() {
                         self.settings.tool = tool;
@@ -458,13 +532,13 @@ impl MalenApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                egui::CollapsingHeader::new(RichText::new("Layers").strong())
+                egui::CollapsingHeader::new(section_title("Layers"))
                     .default_open(true)
                     .show(ui, |ui| self.layers_panel(ui));
-                egui::CollapsingHeader::new(RichText::new("History").strong())
+                egui::CollapsingHeader::new(section_title("History"))
                     .default_open(true)
                     .show(ui, |ui| self.history_panel(ui));
-                egui::CollapsingHeader::new(RichText::new("Colors").strong())
+                egui::CollapsingHeader::new(section_title("Colors"))
                     .default_open(true)
                     .show(ui, |ui| self.colors_panel(ui));
             });
@@ -732,6 +806,8 @@ impl MalenApp {
 
     pub fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            let key = self.status.as_ref().map_or(0, |(_, t)| t.to_bits());
+            theme::tag(ui, "status", key, "STATUS", theme::p().ok);
             let Some(doc) = self.docs.get_mut(self.current) else {
                 ui.label("Ready");
                 return;
@@ -747,7 +823,7 @@ impl MalenApp {
             }
             ui.label(format!("{} × {}", doc.state.width, doc.state.height));
             if !doc.state.width.is_power_of_two() || !doc.state.height.is_power_of_two() {
-                ui.label(RichText::new("not power of two").color(Color32::from_rgb(230, 150, 40)))
+                ui.label(RichText::new("not power of two").color(theme::p().warn))
                     .on_hover_text("Game engines usually want sizes like 512, 1024, 2048 or 4096");
             }
             ui.separator();
@@ -796,14 +872,19 @@ impl MalenApp {
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() / 3.0);
-                    ui.heading("Malen.org");
+                    ui.label(
+                        RichText::new("Malen.org")
+                            .family(theme::semibold())
+                            .size(20.0)
+                            .color(theme::p().text),
+                    );
                     ui.label("Open a texture (Ctrl+O), drop one onto the window, or start a new image (Ctrl+N).");
                     ui.horizontal(|ui| {
                         ui.add_space((ui.available_width() - 160.0).max(0.0) / 2.0);
-                        if ui.button("Open…").clicked() {
+                        if theme::primary(ui, "Open…").clicked() {
                             self.open_dialog();
                         }
-                        if ui.button("New…").clicked() {
+                        if theme::button(ui, "New…").clicked() {
                             self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
                         }
                     });
@@ -819,14 +900,17 @@ impl MalenApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (i, d) in self.docs.iter().enumerate() {
-                        let frame = egui::Frame::group(ui.style())
-                            .fill(if i == self.current {
-                                ui.visuals().selection.bg_fill.gamma_multiply(0.5)
-                            } else {
-                                ui.visuals().faint_bg_color
-                            })
+                        let c = theme::p();
+                        let on = i == self.current;
+                        let frame = egui::Frame::new()
+                            .fill(if on { c.raised } else { c.panel })
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                if on { c.line_strong } else { c.line },
+                            ))
+                            .corner_radius(theme::RADIUS)
                             .inner_margin(4.0);
-                        frame.show(ui, |ui| {
+                        let tab = frame.show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 if let Some(t) = &d.thumb {
                                     let s = t.size_vec2();
@@ -848,6 +932,14 @@ impl MalenApp {
                                 }
                             });
                         });
+                        if on {
+                            let r = tab.response.rect;
+                            let bar = egui::Rect::from_min_max(
+                                r.left_bottom() - vec2(0.0, 2.0),
+                                r.right_bottom(),
+                            );
+                            ui.painter().rect_filled(bar, 0.0, c.accent);
+                        }
                     }
                 });
             });
@@ -861,7 +953,10 @@ impl MalenApp {
         if self.docs.is_empty() {
             return;
         }
+        let area = ui.available_rect_before_wrap();
         self.canvas(ui);
+        // The canvas "lands" with a sweep when you switch images.
+        theme::change_sweep(ui, "doc-sweep", self.current as u64, area);
     }
 }
 
@@ -932,4 +1027,13 @@ pub fn from_hex(s: &str) -> Option<[u8; 4]> {
     }
     let b = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
     Some([b(0)?, b(2)?, b(4)?, if s.len() == 8 { b(6)? } else { 255 }])
+}
+
+/// A side panel heading in the Blueprint style: small upper-case mono text.
+fn section_title(text: &str) -> RichText {
+    RichText::new(text.to_uppercase())
+        .monospace()
+        .size(10.5)
+        .extra_letter_spacing(1.2)
+        .color(theme::p().muted)
 }

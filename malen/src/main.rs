@@ -4,6 +4,7 @@
 mod adjust;
 mod app;
 mod canvas;
+mod desktop;
 mod dialogs;
 mod doc;
 mod document;
@@ -66,19 +67,19 @@ fn main() -> eframe::Result<()> {
     install_crash_logger();
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
-    let icon = eframe::egui::IconData {
-        rgba: icons::app_icon_rgba(128),
-        width: 128,
-        height: 128,
-    };
+    // Keep an app menu entry Malen made pointing at this AppImage after updates.
+    let _ = desktop_entry::refresh(&desktop::APP);
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Malen.org")
+        .with_app_id(APP_ID)
+        .with_inner_size([1400.0, 900.0])
+        .with_min_inner_size([800.0, 500.0])
+        .with_drag_and_drop(true);
+    if let Some(icon) = desktop::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Malen.org")
-            .with_app_id(APP_ID)
-            .with_icon(icon)
-            .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([800.0, 500.0])
-            .with_drag_and_drop(true),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

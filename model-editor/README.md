@@ -75,6 +75,54 @@ the next start offers to resume it. `tf3-model-editor --wizard` opens it directl
 ![Livery Wizard, textures step](docs/screenshots/livery-wizard-textures.png)
 ![Livery Wizard, review step](docs/screenshots/livery-wizard-review.png)
 
+## Mods from the Mod Hub (mod.io)
+
+File → Mod Hub mods, or Ctrl+Shift+M (`tf3-model-editor --hub` opens it directly).
+Lists every mod you've subscribed to in TF3's in-game Mod Hub, with its vehicles.
+
+- **Open** shows a vehicle in the 3D preview and model tree, straight from the Mod Hub folder.
+- **Repaint…** starts the Livery Wizard on it. The repaint depends on the Mod Hub
+  mod; nothing is copied.
+- **Copy to my mods folder** makes an editable copy of the whole mod in your mods
+  folder. By default the copy gets a new mod id (`<id>_local`) and every
+  `<id>::` path inside it is changed to match, so it can be on in game next to
+  the original. **Keep original** keeps the id instead; then turn the Mod Hub
+  one off in game. The copy is made in a hidden folder and moved into place at
+  the end, so a failed copy leaves nothing behind.
+
+The Mod Hub folder is never written to: the game updates and deletes mods there.
+The Livery Wizard refuses to write into it, as it does for the game folder.
+
+The editor looks for it in these places, and uses the first that exists (or set
+it in Settings):
+
+| Setup | Folder |
+|---|---|
+| Native Linux (TF3 wiki) | `~/mod.io/common/10640/mods/` |
+| Older mod.io layout | `~/mod.io/10640/mods/` or `~/.local/share/mod.io/10640/mods/` |
+| Flatpak Steam | the same under `~/.var/app/com.valvesoftware.Steam/` |
+| Windows build under Proton | `…/steamapps/compatdata/3493540/pfx/drive_c/users/Public/mod.io/10640/mods/` |
+
+10640 is TF3's id on mod.io. Each mod sits in a folder named by its mod.io id; the
+editor finds `mod.json` in it or one or two folders down. Your own mods folder is
+found too, when none is set: `~/.local/share/Steam/userdata/<account>/3493540/local/mods`.
+
+Mod Hub mods also appear in the Livery Wizard's vehicle list, and references into
+them (`<id>::/...`) are checked by the validator. If you have an edited copy with the
+same id in your own mods folder, that one is used.
+
+From the command line:
+
+```sh
+tf3me hub                          # list Mod Hub mods and where they are
+tf3me hub port 5123456             # copy one (by mod.io id or modId) to your mods folder
+tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
+```
+
+`--mods` on `validate` and `scene` accepts the Mod Hub folder as well.
+
+![Mod Hub mods](docs/screenshots/mod-hub.png)
+
 ## The 3D preview
 
 Opening a model shows the whole thing in the middle of the window, put together the
@@ -126,13 +174,14 @@ can be changed in Settings → Keyboard shortcuts.
 |---|---|
 | Command menu | Ctrl+K |
 | Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
+| Mod Hub mods | Ctrl+Shift+M |
 | Livery Wizard | Ctrl+L |
 | Validate | F5 |
 | Show/hide problems | Ctrl+J |
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 
-Settings (game folder, mods folders, your name, art app, shortcuts) are saved to
+Settings (game folder, mods folders, Mod Hub folders, your name, art app, shortcuts) are saved to
 `~/.config/tf3-model-editor/config.json`. The game folder is found automatically in
 the usual Steam locations, including Flatpak Steam.
 

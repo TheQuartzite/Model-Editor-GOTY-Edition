@@ -1,10 +1,11 @@
 //! TF3 model editor window.
 //!
-//! `tf3-model-editor [--wizard] [path/to/model.mdl | path/to/mod]`
+//! `tf3-model-editor [--wizard | --hub] [path/to/model.mdl | path/to/mod]`
 
 mod app;
 mod commands;
 mod config;
+mod hub;
 mod viewport;
 mod wizard;
 

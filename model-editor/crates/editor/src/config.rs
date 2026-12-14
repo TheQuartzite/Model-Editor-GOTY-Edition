@@ -17,6 +17,14 @@ pub struct Config {
     pub hub_dirs: Vec<PathBuf>,
     /// Where you last chose to put copies of Mod Hub mods.
     pub port_dir: Option<PathBuf>,
+    /// Single mod folders you pointed the editor at for a missing dependency.
+    /// They win over the same mod found anywhere else.
+    pub extra_mods: Vec<PathBuf>,
+    /// Copies made from the Mod Hub: copy's folder → the original's folder, so an
+    /// export can leave out what the copy still shares with the original.
+    pub copied_from: BTreeMap<PathBuf, PathBuf>,
+    /// Where exported mods go, e.g. the staging area.
+    pub export_dir: Option<PathBuf>,
     /// Your name, credited as creator in new mods.
     pub author: String,
     /// Command that opens a texture in the art app; the file path is added at the end.

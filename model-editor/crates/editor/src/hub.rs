@@ -21,8 +21,8 @@ pub enum HubEvent {
     Repaint(String),
     /// Use this folder as the Mod Hub folder from now on.
     SetHubDir(PathBuf),
-    /// A copy was made here: refresh and open it.
-    Ported(PathBuf),
+    /// A copy was made at the first folder, from the second: refresh and open it.
+    Ported(PathBuf, PathBuf),
 }
 
 pub struct HubWindow {
@@ -33,7 +33,7 @@ pub struct HubWindow {
     new_id: String,
     plan: Option<Result<PortPlan, String>>,
     /// The copy running in the background.
-    job: Option<Receiver<Result<PathBuf, String>>>,
+    job: Option<Receiver<Result<(PathBuf, PathBuf), String>>>,
     message: Option<(bool, String)>,
     /// Where the last copy went, for "Show in file manager".
     last_copy: Option<PathBuf>,
@@ -101,12 +101,12 @@ impl HubWindow {
         // A finished copy.
         if let Some(rx) = &self.job {
             match rx.try_recv() {
-                Ok(Ok(dest)) => {
+                Ok(Ok((dest, source))) => {
                     self.job = None;
                     self.plan = None;
                     self.message = Some((true, format!("Copied to {}", dest.display())));
                     self.last_copy = Some(dest.clone());
-                    event = HubEvent::Ported(dest);
+                    event = HubEvent::Ported(dest, source);
                 }
                 Ok(Err(e)) => {
                     self.job = None;
@@ -360,7 +360,8 @@ impl HubWindow {
                     ));
                     let (tx, rx) = mpsc::channel();
                     std::thread::spawn(move || {
-                        let _ = tx.send(modio::port(&plan));
+                        let source = plan.source.clone();
+                        let _ = tx.send(modio::port(&plan).map(|d| (d, source)));
                     });
                     self.job = Some(rx);
                     self.message = None;

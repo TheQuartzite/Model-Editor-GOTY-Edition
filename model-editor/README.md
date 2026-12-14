@@ -137,6 +137,58 @@ tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
 
 ![Mod Hub mods](docs/screenshots/mod-hub.png)
 
+## Dependencies and export
+
+Tools → **Mod dependencies…** (Ctrl+Shift+D) and **Export mod without dependency
+files…** (Ctrl+Shift+E) open the same window (`tf3-model-editor <mod> --deps` or
+`--export` opens it directly).
+
+**Dependencies.** TF3 mods don't overlay each other: a mod uses another one's files
+only through paths like `other_mod::/vehicle/x.mdl`. The editor finds every mod the
+open mod needs, from three places:
+
+- `mod.json` `dependencies` (by mod id, with the name and download link if given);
+- `_metadata/modinfo.json` `dependencies` (by mod.io id, which is also the name of
+  the mod's folder in the Mod Hub folder);
+- the `"other_mod::..."` paths inside the mod's own files.
+
+Each one is looked up in your mods folders, the Mod Hub folder and the game's DLCs,
+and then its own dependencies are followed too (up to four levels). Found mods are
+read from where they are, nothing is copied, so models that use their meshes,
+materials and textures load in the preview and pass the validator. A missing one is
+named in the status bar when the mod opens; **Locate…** points the editor at a mod
+folder anywhere on disk (remembered in Settings, and it wins over another copy with
+the same id). **Add to mod.json** declares one that files use but `mod.json` doesn't
+list.
+
+![Dependencies](docs/screenshots/dependencies.png)
+
+**Export.** Writes a clean copy of the mod into another folder (such as your staging
+area), without the files it shares with its dependencies, the mod it was copied
+from (copies made with the Mod Hub window are remembered) or the base game. Your
+working folder isn't changed, so you can keep every file there while you work.
+
+- A texture, mesh, blob, material, animation or sound that is byte-for-byte the same
+  as one in a ticked source is left out, and every path to it is pointed at the
+  source's file (`kiel_citybus::/vehicle/bus/tex/body_nrm.dds`).
+- Models (`.mdl`), scripts and anything else are always kept.
+- A material or mesh is only left out when it is at the same path in the source and
+  everything it points to is left out from that source too. So a material whose
+  texture you repainted stays, with its other textures pointed at the original.
+  Textures can match anywhere in a source.
+- Files that a script (`.lua`, `.tl`) names are kept, since paths built in code
+  can't be followed.
+- `mod.json` gets every mod the export now needs, including mods your files already
+  pointed into without declaring them; `modinfo.json` gets the mod.io ids of Mod Hub
+  sources, so mod.io links the mods.
+- Hidden files and backups (`*~`, `*.bak`) are skipped.
+
+**Check files** lists what is kept, left out and rewritten before anything is
+written. An existing export is only replaced when you tick **Replace**, and the old
+one is moved to the editor's backups. The game and Mod Hub folders are never written to.
+
+![Export](docs/screenshots/export.png)
+
 ## The 3D preview
 
 Opening a model shows the whole thing in the middle of the window, put together the
@@ -270,7 +322,8 @@ All problems are reported in one pass, errors first, each with file and line.
 ```
 model-editor/
   crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
-                        mesh/texture reading and model assembly for the preview
+                        mesh/texture reading and model assembly for the preview,
+                        dependencies (deps.rs) and clean export (export.rs)
   crates/crashlog/      verbose crash logs
   crates/tf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)

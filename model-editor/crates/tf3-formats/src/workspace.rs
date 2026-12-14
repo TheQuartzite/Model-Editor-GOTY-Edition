@@ -131,6 +131,15 @@ impl Workspace {
         n
     }
 
+    /// Register one mod folder (the one holding `mod.json`). Unlike the folders
+    /// above, it replaces a mod with the same id found earlier. Returns its id.
+    pub fn add_mod_root(&mut self, root: &Path) -> Option<String> {
+        let m = ModFolder::new(root);
+        let id = m.mod_id()?;
+        self.other_mods.insert(id.clone(), m.content_dir());
+        Some(id)
+    }
+
     /// Register every mod in a Mod Hub (mod.io) folder, where each mod sits in a
     /// folder named by its mod.io id, sometimes a level or two further down. Mods
     /// already registered keep their folder, so add your own mods folders first:

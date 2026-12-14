@@ -131,6 +131,28 @@ impl Workspace {
         n
     }
 
+    /// Register every mod in a Mod Hub (mod.io) folder, where each mod sits in a
+    /// folder named by its mod.io id, sometimes a level or two further down. Mods
+    /// already registered keep their folder, so add your own mods folders first:
+    /// then an edited copy wins over the Mod Hub original. Returns how many were found.
+    pub fn add_hub_dir(&mut self, dir: &Path) -> usize {
+        let mut n = 0;
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        for e in entries.flatten() {
+            let Some(root) = crate::modio::find_mod_root(&e.path()) else {
+                continue;
+            };
+            let m = ModFolder::new(root);
+            if let Some(id) = m.mod_id() {
+                self.other_mods.entry(id).or_insert_with(|| m.content_dir());
+                n += 1;
+            }
+        }
+        n
+    }
+
     pub fn content_root(&self, scope: &Scope) -> Result<PathBuf, String> {
         match scope {
             Scope::Current => Ok(self.current.content_dir()),

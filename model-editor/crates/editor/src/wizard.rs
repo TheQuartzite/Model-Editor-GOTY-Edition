@@ -682,7 +682,7 @@ impl Wizard {
             let opts = CommitOptions {
                 allow_overwrite: self.allow_overwrite,
                 backup_dir: Some(crate::config::backup_dir()),
-                protected: cfg.game_dir.iter().cloned().collect(),
+                protected: cfg.protected_dirs(),
             };
             match plan.plan.commit(&opts) {
                 Ok(r) => {

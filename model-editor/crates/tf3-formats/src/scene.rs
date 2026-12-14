@@ -325,7 +325,9 @@ fn read_overlays(mdl: &Mdl, nodes: &[SceneNode]) -> Overlays {
         let flat: Vec<f64> = wl.array().filter_map(|n| n.as_number()).collect();
         if !flat.is_empty() {
             o.waterline = flat
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| [c[0] as f32, c[1] as f32])
                 .collect();
         } else {

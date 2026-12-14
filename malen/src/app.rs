@@ -34,6 +34,10 @@ pub struct MalenApp {
     pub menu_entry: desktop::MenuEntry,
     /// Offer to add the AppImage to the app menu.
     pub menu_banner: bool,
+    /// The open texture shown on its model.
+    pub wrap: crate::wrap::WrapView,
+    /// Send the wrapped view the whole image next frame.
+    pub wrap_full: bool,
 }
 
 impl MalenApp {
@@ -56,7 +60,14 @@ impl MalenApp {
             cursor_px: None,
             menu_entry: desktop_entry::status(&desktop::APP),
             menu_banner: false,
+            wrap: Default::default(),
+            wrap_full: true,
         };
+        app.wrap.open = app.settings.wrap_open;
+        app.wrap.flip_v = app.settings.wrap_flip_v;
+        if let Some(rs) = cc.wgpu_render_state.as_ref() {
+            crate::wrap::gpu::Gpu::install(rs);
+        }
         app.menu_banner =
             app.menu_entry == desktop::MenuEntry::Missing && !app.settings.app_menu_declined;
         for f in files {
@@ -692,6 +703,9 @@ impl MalenApp {
         if k(cmd, Key::N) {
             self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
         }
+        if k(cs, Key::W) {
+            self.toggle_wrap();
+        }
         if k(cmd, Key::W) && !self.docs.is_empty() {
             self.close_doc(self.current, false);
         }
@@ -867,6 +881,91 @@ impl MalenApp {
         }
     }
 
+    pub fn toggle_wrap(&mut self) {
+        self.wrap.open = !self.wrap.open;
+        self.wrap_full = true;
+        // The canvas changes size, so fit the image to it again.
+        for d in &mut self.docs {
+            d.view.needs_fit = 3;
+        }
+    }
+
+    /// The wrapped view beside the canvas.
+    pub fn wrap_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::wrap::{CanvasInfo, WrapAction};
+        let ctx = ui.ctx().clone();
+        let full = std::mem::take(&mut self.wrap_full);
+        let cursor = self.cursor_px;
+        let info = self.docs.get_mut(self.current).map(|d| {
+            d.texture(&ctx);
+            let pending = d.take_wrap_upload(full);
+            CanvasInfo {
+                key: d.key,
+                path: d.path.as_deref(),
+                size: [d.state.width, d.state.height],
+                pending,
+                cursor,
+            }
+        });
+        // Load the model remembered for this texture, or the only one found.
+        if let Some(tex) = info.as_ref().and_then(|i| i.path) {
+            self.wrap.search(Some(tex));
+            let want = self
+                .settings
+                .wrap_models
+                .get(tex)
+                .cloned()
+                .filter(|m| m.is_file())
+                .or_else(|| self.wrap.candidates.first().cloned());
+            match want {
+                Some(m) => self.wrap.load(m),
+                None => {
+                    if self
+                        .wrap
+                        .model()
+                        .is_some_and(|m| !self.wrap.candidates.iter().any(|c| c == m))
+                    {
+                        self.wrap.unload();
+                    }
+                }
+            }
+        }
+        let tex = info.as_ref().and_then(|i| i.path).map(Path::to_path_buf);
+        match self.wrap.ui(ui, info) {
+            WrapAction::None => {}
+            WrapAction::Close => self.toggle_wrap(),
+            WrapAction::NeedFullCanvas => {
+                self.wrap_full = true;
+                ctx.request_repaint();
+            }
+            WrapAction::Chose(m) => self.choose_wrap_model(tex, m),
+            WrapAction::Browse => {
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title("Choose the model to wrap this texture on")
+                    .add_filter("TF3 model", &["mdl"]);
+                if let Some(dir) = tex.as_deref().and_then(|t| {
+                    t.ancestors()
+                        .find(|a| a.file_name().is_some_and(|n| n == "content"))
+                        .map(Path::to_path_buf)
+                }) {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(m) = dlg.pick_file() {
+                    self.choose_wrap_model(tex, m);
+                }
+            }
+        }
+    }
+
+    fn choose_wrap_model(&mut self, tex: Option<PathBuf>, model: PathBuf) {
+        if let Some(t) = tex {
+            self.settings.wrap_models.insert(t, model.clone());
+        }
+        self.wrap.unload();
+        self.wrap.load(model);
+        self.wrap_full = true;
+    }
+
     pub fn zoom_step(&mut self, up: bool) {
         if let Some(d) = self.doc_mut() {
             let z = crate::doc::zoom_step(d.view.zoom, up);
@@ -958,6 +1057,8 @@ impl eframe::App for MalenApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.settings.wrap_open = self.wrap.open;
+        self.settings.wrap_flip_v = self.wrap.flip_v;
         eframe::set_value(storage, "settings", &self.settings);
     }
 }

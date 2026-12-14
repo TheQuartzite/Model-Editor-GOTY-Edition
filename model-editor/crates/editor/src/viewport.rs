@@ -6,8 +6,12 @@
 //! window. Files are watched: when a texture, material, mesh or the model itself is
 //! saved, the preview reloads and keeps the camera where it was.
 //!
-//! Mouse: left-drag orbits, right- or middle-drag pans, the wheel zooms,
-//! double-click frames the model again.
+//! Mouse: left-drag orbits, Ctrl + left-drag moves the sun, right- or
+//! middle-drag pans, the wheel zooms, double-click frames the model again.
+//!
+//! A freshly opened model plays a short build-up: its wireframe sweeps in, then
+//! the surfaces sweep over it. Labels (`labelList`) are drawn with sample text,
+//! and `lightSourceList` lights shine on the model and a ground plane.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,7 +24,7 @@ use eframe::glow::{self, HasContext};
 
 use crate::theme;
 use tf3_formats::mdl::Mdl;
-use tf3_formats::scene::{self, LightKind, ModelLocation, Scene};
+use tf3_formats::scene::{self, LightKind, LightShape, ModelLocation, Scene};
 use tf3_formats::texture::Rgba;
 use tf3_formats::workspace::Workspace;
 
@@ -110,6 +114,29 @@ pub struct Viewport {
     started: u16,
     options_open: bool,
     options_tab: usize,
+    /// When the load animation started (egui time), and whether one is due on
+    /// the next frame.
+    intro: Option<f64>,
+    intro_pending: bool,
+    /// Ctrl + left-drag is moving the sun.
+    sun_drag: bool,
+    /// Sample text for labels.
+    label_line: String,
+    label_dest: String,
+    label_name: String,
+}
+
+/// Seconds the load animation takes: wireframe sweep, then surface sweep.
+const INTRO_WIRE: f64 = 0.7;
+const INTRO_SOLID_START: f64 = 0.45;
+const INTRO_SOLID: f64 = 0.85;
+/// Most lights the shader takes at once.
+const MAX_LAMPS: usize = 16;
+
+fn ease(t: f64) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    // Ease out cubic: fast in, soft landing.
+    (1.0 - (1.0 - t).powi(3)) as f32
 }
 
 /// What the animation controls are set to.
@@ -166,6 +193,12 @@ impl Viewport {
             started: ViewSettings::load().anti_aliasing,
             options_open: false,
             options_tab: 0,
+            intro: None,
+            intro_pending: false,
+            sun_drag: false,
+            label_line: "12".into(),
+            label_dest: "Central Station".into(),
+            label_name: "Vehicle 1".into(),
         }
     }
 
@@ -265,6 +298,8 @@ impl Viewport {
                 }
                 if !keep || self.camera.is_none() {
                     self.camera = Some(Camera::framing(&sc));
+                    self.intro_pending = self.view.load_animation;
+                    self.intro = None;
                 }
                 self.loaded = Some(Loaded {
                     lod: sc.lod,
@@ -370,6 +405,7 @@ impl Viewport {
         self.view_bar(ui);
         self.animation_bar(ui);
         self.lights_bar(ui);
+        self.labels_bar(ui);
         let wire_ok = self
             .renderer
             .as_ref()
@@ -398,11 +434,33 @@ impl Viewport {
             return;
         }
 
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.sun_drag = ctrl;
+        }
+        // Pressing Ctrl part-way through a drag switches it to the sun too.
+        if ctrl && response.dragged_by(egui::PointerButton::Primary) {
+            self.sun_drag = true;
+        }
         if let Some(cam) = self.camera.as_mut() {
             if response.dragged_by(egui::PointerButton::Primary) {
                 let d = response.drag_delta();
-                cam.yaw -= d.x * 0.01;
-                cam.pitch = (cam.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+                if self.sun_drag {
+                    // Sideways turns the sun round the model, up and down raises it.
+                    self.view.sun_yaw -= d.x * 0.01;
+                    self.view.sun_pitch = (self.view.sun_pitch - d.y * 0.01).clamp(0.05, 1.55);
+                } else {
+                    cam.yaw -= d.x * 0.01;
+                    cam.pitch = (cam.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+                }
+            }
+            if response.drag_stopped() && self.sun_drag {
+                self.sun_drag = false;
+                self.view.save();
+                crashlog::action(format!(
+                    "3D preview: sun moved to {:.0}° up",
+                    self.view.sun_pitch.to_degrees()
+                ));
             }
             if response.dragged_by(egui::PointerButton::Secondary)
                 || response.dragged_by(egui::PointerButton::Middle)
@@ -438,12 +496,62 @@ impl Viewport {
             let near = (cam.distance * 0.01).max(0.01);
             let proj = perspective(0.75, aspect, near, cam.distance * 20.0 + 100.0);
             let view = look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]);
-            let pose = self.current_pose();
+            let node_pose = self.current_node_pose();
+            let pose = node_pose.as_ref().and_then(|np| {
+                let sc = self.anim_scene.as_ref()?;
+                Some(Arc::new(
+                    sc.parts.iter().map(|p| np[p.node]).collect::<Vec<_>>(),
+                ))
+            });
+            let now = ui.input(|i| i.time);
+            if self.intro_pending {
+                self.intro_pending = false;
+                self.intro = Some(now);
+            }
+            let intro_t = self.intro.map(|t0| now - t0);
+            if intro_t.is_some_and(|t| t > INTRO_SOLID_START + INTRO_SOLID + 0.1) {
+                self.intro = None;
+            }
+            // Sweep plane for the load animation, from the back of the model to
+            // the front on a slant.
+            let reveal = match (intro_t, &self.anim_scene) {
+                (Some(t), Some(sc)) => {
+                    ctx.request_repaint();
+                    let n = {
+                        let v = [1.0f32, 0.0, 0.45];
+                        let l = (v[0] * v[0] + v[2] * v[2]).sqrt();
+                        [v[0] / l, 0.0, v[2] / l]
+                    };
+                    let mut lo = f32::MAX;
+                    let mut hi = f32::MIN;
+                    for i in 0..8 {
+                        let c = [0, 1, 2].map(|k| {
+                            if i >> k & 1 == 0 {
+                                sc.bb_min[k]
+                            } else {
+                                sc.bb_max[k]
+                            }
+                        });
+                        let d = n[0] * c[0] + n[1] * c[1] + n[2] * c[2];
+                        lo = lo.min(d);
+                        hi = hi.max(d);
+                    }
+                    let band = (hi - lo).max(0.1) * 0.06;
+                    let (lo, hi) = (lo - band, hi + band);
+                    let at = |p: f32| lo + (hi - lo) * p;
+                    Some(Reveal {
+                        normal: n,
+                        wire: at(ease(t / INTRO_WIRE)),
+                        solid: at(ease((t - INTRO_SOLID_START) / INTRO_SOLID)),
+                        band,
+                    })
+                }
+                _ => None,
+            };
             if self.anim.playing {
                 ctx.request_repaint();
             }
             let mut lights = self.lights;
-            let now = ui.input(|i| i.time);
             lights.blink_lit = (now * 1.5).fract() < 0.5;
             if lights.on[3] && self.has_lights().0.contains(&LightKind::Blink) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -454,25 +562,28 @@ impl Viewport {
                 .as_ref()
                 .map(|sc| view::overlay_lines(&self.view, sc))
                 .unwrap_or_default();
-            if self.view.node_names {
-                if let Some(sc) = &self.anim_scene {
-                    for n in &sc.nodes {
-                        let w = &n.rest_world;
-                        let p = [w[12] as f32, w[13] as f32, w[14] as f32];
-                        if let Some(pos) = project(&view_proj, p, rect) {
-                            let name = n.path.rsplit('/').next().unwrap_or(&n.path);
-                            ui.painter().text(
-                                pos,
-                                egui::Align2::LEFT_BOTTOM,
-                                name,
-                                egui::FontId::proportional(11.0),
-                                Color32::from_rgb(255, 230, 150),
-                            );
-                        }
-                    }
-                }
-            }
+            // Lights come on once the load animation has built the model.
+            let lamps = if self.view.light_projection && reveal.is_none() {
+                self.lamps(&lights, node_pose.as_deref())
+            } else {
+                Vec::new()
+            };
+            let ground = self.view.light_projection
+                && self
+                    .anim_scene
+                    .as_ref()
+                    .is_some_and(|sc| !sc.lights.is_empty());
+            let ground_size = self
+                .loaded
+                .as_ref()
+                .map_or(20.0, |l| l.size.iter().fold(0.0f32, |a, b| a.max(*b)) * 3.0)
+                .max(30.0);
+            let intro_done = reveal.is_none();
             let frame = Frame {
+                sun: self.view.sun_dir(),
+                lamps: Arc::new(lamps),
+                ground: ground.then_some(ground_size),
+                reveal,
                 lights,
                 pose,
                 view: self.view.clone(),
@@ -509,6 +620,31 @@ impl Viewport {
                     r.lock().unwrap().paint(painter.gl(), &frame);
                 })),
             });
+            // Drawn after the 3D view so they sit on top of it.
+            if self.view.node_names {
+                if let Some(sc) = &self.anim_scene {
+                    for n in &sc.nodes {
+                        let w = &n.rest_world;
+                        let p = [w[12] as f32, w[13] as f32, w[14] as f32];
+                        if let Some(pos) = project(&view_proj, p, rect) {
+                            let name = n.path.rsplit('/').next().unwrap_or(&n.path);
+                            ui.painter().text(
+                                pos,
+                                egui::Align2::LEFT_BOTTOM,
+                                name,
+                                egui::FontId::proportional(11.0),
+                                Color32::from_rgb(255, 230, 150),
+                            );
+                        }
+                    }
+                }
+            }
+            if self.view.labels && intro_done {
+                self.draw_labels(ui, rect, &view_proj, cam.eye(), node_pose.as_deref());
+            }
+            if self.sun_drag || (ctrl && response.hovered()) {
+                self.draw_sun(ui, rect, &view_proj, cam);
+            }
         } else if self.job.is_some() {
             centered_text(ui, rect, "Putting the model together…");
         }
@@ -624,10 +760,57 @@ impl Viewport {
         let Some(sc) = &self.anim_scene else {
             return (Vec::new(), false);
         };
-        let mut kinds: Vec<LightKind> = sc.parts.iter().filter_map(|p| p.light).collect();
+        let mut kinds: Vec<LightKind> = sc
+            .parts
+            .iter()
+            .filter_map(|p| p.light)
+            .chain(sc.lights.iter().map(|l| l.kind))
+            .collect();
         kinds.sort();
         kinds.dedup();
         (kinds, sc.materials.iter().any(|m| m.interior))
+    }
+
+    /// Sample text for the model's labels. Hidden when it has none.
+    fn labels_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(sc) = &self.anim_scene else { return };
+        if sc.labels.is_empty() {
+            return;
+        }
+        let has = |k: &[&str]| sc.labels.iter().any(|l| k.contains(&l.kind.as_str()));
+        let (line, dest, name) = (
+            has(&["LINE_NAME"]),
+            has(&["NEXT_STOP", "STATION_NAME"]),
+            has(&["NAME"]),
+        );
+        let count = sc.labels.len();
+        ui.horizontal(|ui| {
+            ui.label("Labels");
+            if ui
+                .checkbox(&mut self.view.labels, format!("Show ({count})"))
+                .changed()
+            {
+                self.view.save();
+            }
+            ui.add_enabled_ui(self.view.labels, |ui| {
+                if line {
+                    ui.label("Line");
+                    ui.add(egui::TextEdit::singleline(&mut self.label_line).desired_width(50.0));
+                }
+                if dest {
+                    ui.label("Destination");
+                    ui.add(egui::TextEdit::singleline(&mut self.label_dest).desired_width(140.0));
+                }
+                if name {
+                    ui.label("Name");
+                    ui.add(egui::TextEdit::singleline(&mut self.label_name).desired_width(100.0));
+                }
+            });
+        })
+        .response
+        .on_hover_text(
+            "Sample text to see how the model's labels fit. Nothing here is saved to the model.",
+        );
     }
 
     /// Light switches and the night view. Hidden when the model has no lights.
@@ -647,13 +830,234 @@ impl Viewport {
             ui.separator();
             ui.checkbox(&mut self.lights.night, "Night")
                 .on_hover_text("Darken the scene so the lights stand out");
+            let any_sources = self
+                .anim_scene
+                .as_ref()
+                .is_some_and(|sc| !sc.lights.is_empty());
+            if any_sources
+                && ui
+                    .checkbox(&mut self.view.light_projection, "Light projection")
+                    .on_hover_text("Let the model's light sources shine on it and the ground, to judge their strength")
+                    .changed()
+            {
+                self.view.save();
+            }
         });
     }
 
-    fn current_pose(&self) -> Option<Arc<Vec<[f32; 16]>>> {
+    /// Per node: where the playing animation has moved it from rest.
+    fn current_node_pose(&self) -> Option<Vec<[f32; 16]>> {
         let sc = self.anim_scene.as_ref()?;
         let e = self.anim.event.as_ref()?;
-        sc.pose(e, self.anim.time).map(Arc::new)
+        sc.node_pose(e, self.anim.time)
+    }
+
+    /// The light sources that are switched on, placed where the animation has
+    /// them, brightest first.
+    fn lamps(&self, sw: &LightSwitches, node_pose: Option<&[[f32; 16]]>) -> Vec<Lamp> {
+        let Some(sc) = &self.anim_scene else {
+            return Vec::new();
+        };
+        let mut out: Vec<Lamp> = sc
+            .lights
+            .iter()
+            .filter(|l| sw.is_on(l.kind))
+            .filter_map(|l| {
+                let m = match (node_pose, l.node) {
+                    (Some(np), Some(n)) => mul(&np[n], &l.transf),
+                    _ => l.transf,
+                };
+                let x = [m[0], m[1], m[2]];
+                let scale = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+                // A node hidden by scaling it to nothing turns its light off.
+                if scale < 1e-3 {
+                    return None;
+                }
+                let cos = |deg: f32| deg.to_radians().cos();
+                let outer = cos(l.angle_max);
+                Some(Lamp {
+                    pos: [m[12], m[13], m[14]],
+                    dir: x.map(|v| v / scale),
+                    spot: l.shape == LightShape::Spot,
+                    color: l.color.map(|c| c * l.strength * scale.min(1.0)),
+                    radius: l.radius * scale,
+                    cos_outer: outer,
+                    cos_inner: cos(l.angle_min).max(outer + 0.001),
+                    interior_only: l.interior_only,
+                    back_face_lit: l.back_face_lit,
+                })
+            })
+            .collect();
+        let power = |l: &Lamp| l.color.iter().sum::<f32>() * l.radius;
+        out.sort_by(|a, b| power(b).total_cmp(&power(a)));
+        out.truncate(MAX_LAMPS);
+        out
+    }
+
+    /// Sample text for a label of `kind`.
+    fn label_text(&self, kind: &str, number: bool) -> String {
+        let t = match kind {
+            "LINE_NAME" => self.label_line.clone(),
+            "NEXT_STOP" | "STATION_NAME" => self.label_dest.clone(),
+            "NAME" => self.label_name.clone(),
+            "COMPANY_NAME" => "Company".into(),
+            "CUSTOM" => "Custom text".into(),
+            other => other.to_lowercase(),
+        };
+        if number {
+            let d: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+            if !d.is_empty() {
+                return d;
+            }
+        }
+        t
+    }
+
+    /// Labels drawn flat over the view, turned and sized to sit on their
+    /// board. Labels facing away are left out.
+    fn draw_labels(
+        &self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        view_proj: &[f32; 16],
+        eye: [f32; 3],
+        node_pose: Option<&[[f32; 16]]>,
+    ) {
+        let Some(sc) = &self.anim_scene else { return };
+        let painter = ui.painter().with_clip_rect(rect);
+        for l in &sc.labels {
+            let m = match (node_pose, l.node) {
+                (Some(np), Some(n)) => mul(&np[n], &l.transf),
+                _ => l.transf,
+            };
+            let at = |x: f32, y: f32| [0, 1, 2].map(|r| m[r] * x + m[4 + r] * y + m[12 + r]);
+            let (ll, lr, ul) = (at(0.0, 0.0), at(l.size[0], 0.0), at(0.0, l.size[1]));
+            let a = [0, 1, 2].map(|k| lr[k] - ll[k]);
+            let b = [0, 1, 2].map(|k| ul[k] - ll[k]);
+            let n = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            let to_eye = [0, 1, 2].map(|k| eye[k] - ll[k]);
+            if n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2] <= 0.0 {
+                continue;
+            }
+            let (Some(p0), Some(p1), Some(p2)) = (
+                project(view_proj, ll, rect),
+                project(view_proj, lr, rect),
+                project(view_proj, ul, rect),
+            ) else {
+                continue;
+            };
+            let along = p1 - p0;
+            let width = along.length();
+            if width < 2.0 {
+                continue;
+            }
+            let ax = along / width;
+            // Screen "up" of the board, square to the text direction.
+            let ay = egui::vec2(ax.y, -ax.x);
+            let up = p2 - p0;
+            let height = up.dot(ay).abs();
+            let p3 = p0 + along + up;
+            let night = self.lights.night && !l.emissive;
+            let dim = if night { 0.3 } else { 1.0 };
+            let col = Color32::from_rgba_unmultiplied(
+                (l.color[0] * dim * 255.0) as u8,
+                (l.color[1] * dim * 255.0) as u8,
+                (l.color[2] * dim * 255.0) as u8,
+                (l.alpha * 255.0) as u8,
+            );
+            let outline = theme::p().accent.gamma_multiply(0.35);
+            painter.add(egui::Shape::closed_line(
+                vec![p0, p1, p3, p2],
+                egui::Stroke::new(1.0, outline),
+            ));
+            let lines = l.lines.max(1) as f32;
+            let mut font = height / lines * 0.82;
+            if font < 3.0 {
+                continue;
+            }
+            let mut text = self.label_text(&l.kind, l.fitting != "NONE" && l.kind == "LINE_NAME");
+            let mut galley =
+                painter.layout_no_wrap(text.clone(), egui::FontId::proportional(font), col);
+            if galley.size().x > width {
+                match l.fitting.as_str() {
+                    "SCALE" => {
+                        font *= width / galley.size().x;
+                        galley = painter.layout_no_wrap(
+                            text.clone(),
+                            egui::FontId::proportional(font),
+                            col,
+                        );
+                    }
+                    "CUT" => {
+                        while galley.size().x > width && !text.is_empty() {
+                            text.pop();
+                            galley = painter.layout_no_wrap(
+                                text.clone(),
+                                egui::FontId::proportional(font),
+                                col,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let gs = galley.size();
+            let x = match l.align {
+                -1 => 0.0,
+                1 => width - gs.x,
+                _ => (width - gs.x) * 0.5,
+            };
+            let top = match l.valign {
+                -1 => gs.y,
+                1 => height,
+                _ => (height + gs.y) * 0.5,
+            };
+            // Galley's top-left: along the text by x, up the board to its top.
+            let pos = p0 + ax * x + ay * top;
+            let angle = ax.y.atan2(ax.x);
+            painter.add(egui::epaint::TextShape::new(pos, galley, col).with_angle(angle));
+        }
+    }
+
+    /// The sun as a disc in the sky with a line to the model, while it's being moved.
+    fn draw_sun(&self, ui: &egui::Ui, rect: egui::Rect, view_proj: &[f32; 16], cam: &Camera) {
+        let d = self.view.sun_dir();
+        let r = cam.distance * 0.45;
+        let sky = [0, 1, 2].map(|k| cam.target[k] + d[k] * r);
+        let ground = [cam.target[0], cam.target[1], 0.0];
+        let painter = ui.painter().with_clip_rect(rect);
+        let sun_col = Color32::from_rgb(255, 214, 110);
+        if let (Some(s), Some(g)) = (
+            project(view_proj, sky, rect),
+            project(view_proj, ground, rect),
+        ) {
+            painter.add(egui::Shape::dashed_line(
+                &[s, g],
+                egui::Stroke::new(1.0, sun_col.gamma_multiply(0.6)),
+                6.0,
+                4.0,
+            ));
+            painter.circle_filled(s, 9.0, sun_col);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let v = egui::vec2(a.cos(), a.sin());
+                painter.line_segment(
+                    [s + v * 12.0, s + v * 17.0],
+                    egui::Stroke::new(2.0, sun_col),
+                );
+            }
+            painter.text(
+                s + egui::vec2(20.0, -4.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("Sun {:.0}° up", self.view.sun_pitch.to_degrees()),
+                egui::FontId::proportional(12.0),
+                sun_col,
+            );
+        }
     }
 
     /// Size, triangle count and problems, drawn over the top-left of the view.
@@ -731,8 +1135,40 @@ fn centered_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
 
 // ----- Rendering -----
 
+/// A light source ready for the shader, in model space.
+#[derive(Clone, Copy)]
+struct Lamp {
+    pos: [f32; 3],
+    dir: [f32; 3],
+    spot: bool,
+    /// Colour times strength.
+    color: [f32; 3],
+    radius: f32,
+    cos_outer: f32,
+    cos_inner: f32,
+    interior_only: bool,
+    back_face_lit: bool,
+}
+
+/// Where the load animation's sweep has got to: surfaces past `solid` (and
+/// wireframe past `wire`) along `normal` aren't drawn yet.
+#[derive(Clone, Copy)]
+struct Reveal {
+    normal: [f32; 3],
+    wire: f32,
+    solid: f32,
+    /// Width of the glowing leading edge.
+    band: f32,
+}
+
 #[derive(Clone)]
 struct Frame {
+    /// Unit vector towards the sun.
+    sun: [f32; 3],
+    lamps: Arc<Vec<Lamp>>,
+    /// Half-size of the ground plane, when light pools should show on it.
+    ground: Option<f32>,
+    reveal: Option<Reveal>,
     view_proj: [f32; 16],
     eye: [f32; 3],
     flip_v: bool,
@@ -791,6 +1227,8 @@ pub struct Renderer {
     parts: Vec<GpuPart>,
     textures: HashMap<PathBuf, glow::Texture>,
     grid: Option<(glow::VertexArray, glow::Buffer, i32)>,
+    /// A unit square on the ground, scaled to size when drawn.
+    ground: Option<(glow::VertexArray, glow::Buffer)>,
     /// For overlay lines rebuilt every frame.
     lines: Option<(glow::VertexArray, glow::Buffer)>,
     /// OpenGL ES has no wireframe mode.
@@ -835,11 +1273,53 @@ uniform float u_alpha_max;
 uniform float u_sun;
 uniform vec3 u_extra;
 uniform vec3 u_eye;
+uniform vec3 u_sun_dir;
+// Light sources: position + shape (0 spot, 1 point), direction + cos(outer),
+// colour * strength + reach, cos(inner) + interior-only + back-face-lit.
+uniform int u_nlamps;
+uniform vec4 u_lpos[16];
+uniform vec4 u_ldir[16];
+uniform vec4 u_lcol[16];
+uniform vec4 u_lopt[16];
+uniform float u_interior;
+// Ground plane: flat colour plus the light that lands on it.
+uniform float u_ground;
+// Load animation: nothing past dot(xyz, pos) > w; a glowing edge u_edge wide.
+uniform vec4 u_clip;
+uniform float u_edge;
+uniform vec3 u_edge_col;
 out vec4 out_color;
+
+vec3 lamps(vec3 p, vec3 n) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < u_nlamps; i++) {
+        if (u_lopt[i].y > 0.5 && u_interior < 0.5) continue;
+        vec3 to_l = u_lpos[i].xyz - p;
+        float d = length(to_l);
+        vec3 l = to_l / max(d, 0.0001);
+        float f = clamp(1.0 - d / u_lcol[i].w, 0.0, 1.0);
+        f *= f;
+        if (u_lpos[i].w < 0.5) {
+            f *= smoothstep(u_ldir[i].w, u_lopt[i].x, dot(-l, u_ldir[i].xyz));
+        }
+        float nd = dot(n, l);
+        nd = u_lopt[i].z > 0.5 ? abs(nd) : max(nd, 0.0);
+        sum += u_lcol[i].rgb * f * nd;
+    }
+    return sum;
+}
+
 void main() {
     // Overlay lines carry their colour where a normal would be.
     if (u_vcol > 0.5) {
         out_color = vec4(v_nrm, 1.0);
+        return;
+    }
+    float ahead = u_clip.w - dot(u_clip.xyz, v_pos);
+    if (ahead < 0.0) discard;
+    if (u_ground > 0.5) {
+        vec3 g = u_tint.rgb + vec3(0.42) * lamps(v_pos, vec3(0.0, 0.0, 1.0));
+        out_color = vec4(g, 1.0);
         return;
     }
     vec4 c = texture(u_tex, v_uv) * u_tint;
@@ -857,13 +1337,14 @@ void main() {
     if (u_mode == 7) { out_color = vec4(vec3(mga.b), 1.0); return; }
     if (u_mode == 1 && u_lit > 0.5) rgb = vec3(0.72);
     if (u_lit > 0.5 && u_mode != 3) {
-        vec3 sun = normalize(vec3(0.45, 0.35, 0.82));
-        float d = max(dot(n, sun), 0.0);
+        float d = max(dot(n, u_sun_dir), 0.0);
         float sky = 0.5 + 0.5 * n.z;
         float ao = (u_ao > 0.5 && u_mode == 0) ? mga.b : 1.0;
-        rgb *= (0.30 * ao + 0.15 * sky * ao + 0.70 * d * mix(1.0, ao, 0.5)) * u_sun + u_extra;
+        rgb *= (0.30 * ao + 0.15 * sky * ao + 0.70 * d * mix(1.0, ao, 0.5)) * u_sun + u_extra
+            + 0.6 * lamps(v_pos, n);
     }
     rgb = mix(rgb, vec3(1.0, 0.55, 0.1), u_glow);
+    if (ahead < u_edge) rgb = mix(rgb, u_edge_col, 1.0 - ahead / u_edge);
     out_color = vec4(rgb, u_opaque > 0.5 ? 1.0 : c.a);
 }
 "#;
@@ -933,10 +1414,23 @@ impl Renderer {
                 parts: Vec::new(),
                 textures: HashMap::new(),
                 grid: None,
+                ground: None,
                 lines: None,
                 is_es: sv.version_declaration().contains(" es"),
             };
             r.grid = Some(r.make_grid(gl)?);
+            let mut q: Vec<f32> = Vec::new();
+            for (x, y) in [
+                (-1.0, -1.0),
+                (1.0, -1.0),
+                (1.0, 1.0),
+                (-1.0, -1.0),
+                (1.0, 1.0),
+                (-1.0, 1.0),
+            ] {
+                q.extend_from_slice(&[x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            }
+            r.ground = Some(make_vao(gl, &q)?);
             r.lines = Some(make_vao(gl, &[0.0; 16])?);
             Ok(r)
         }
@@ -981,6 +1475,10 @@ impl Renderer {
         self.clear(gl);
         unsafe {
             if let Some((vao, vbo, _)) = self.grid.take() {
+                gl.delete_vertex_array(vao);
+                gl.delete_buffer(vbo);
+            }
+            if let Some((vao, vbo)) = self.ground.take() {
                 gl.delete_vertex_array(vao);
                 gl.delete_buffer(vbo);
             }
@@ -1092,10 +1590,84 @@ impl Renderer {
                 u("u_ao").as_ref(),
                 if f.view.ambient_occlusion { 1.0 } else { 0.0 },
             );
+            gl.uniform_3_f32(u("u_sun_dir").as_ref(), f.sun[0], f.sun[1], f.sun[2]);
+            gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
+            gl.uniform_1_f32(u("u_ground").as_ref(), 0.0);
+            let n = f.lamps.len().min(MAX_LAMPS);
+            gl.uniform_1_i32(u("u_nlamps").as_ref(), n as i32);
+            if n > 0 {
+                let mut pos = Vec::with_capacity(n * 4);
+                let mut dir = Vec::with_capacity(n * 4);
+                let mut col = Vec::with_capacity(n * 4);
+                let mut opt = Vec::with_capacity(n * 4);
+                let b = |x: bool| if x { 1.0 } else { 0.0 };
+                for l in f.lamps.iter().take(n) {
+                    pos.extend_from_slice(&[l.pos[0], l.pos[1], l.pos[2], b(!l.spot)]);
+                    dir.extend_from_slice(&[l.dir[0], l.dir[1], l.dir[2], l.cos_outer]);
+                    col.extend_from_slice(&[l.color[0], l.color[1], l.color[2], l.radius]);
+                    opt.extend_from_slice(&[
+                        l.cos_inner,
+                        b(l.interior_only),
+                        b(l.back_face_lit),
+                        0.0,
+                    ]);
+                }
+                gl.uniform_4_f32_slice(u("u_lpos[0]").as_ref(), &pos);
+                gl.uniform_4_f32_slice(u("u_ldir[0]").as_ref(), &dir);
+                gl.uniform_4_f32_slice(u("u_lcol[0]").as_ref(), &col);
+                gl.uniform_4_f32_slice(u("u_lopt[0]").as_ref(), &opt);
+            }
+            // No load animation: nothing is ever past the clip plane.
+            let clip_off = |which: Option<f32>| {
+                let (nrm, w) = match (f.reveal, which) {
+                    (Some(r), Some(w)) => (r.normal, w),
+                    _ => ([0.0, 0.0, 0.0], 1.0),
+                };
+                gl.uniform_4_f32(u("u_clip").as_ref(), nrm[0], nrm[1], nrm[2], w);
+                gl.uniform_1_f32(
+                    u("u_edge").as_ref(),
+                    f.reveal.filter(|_| which.is_some()).map_or(0.0, |r| r.band),
+                );
+            };
+            let accent = theme::p().accent;
+            gl.uniform_3_f32(
+                u("u_edge_col").as_ref(),
+                accent.r() as f32 / 255.0,
+                accent.g() as f32 / 255.0,
+                accent.b() as f32 / 255.0,
+            );
+            clip_off(None);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
             gl.active_texture(glow::TEXTURE0);
             let pulse = 0.25 + 0.15 * (f.time * 4.0).sin();
+
+            // Ground plane for light pools, just under the grid.
+            if let (Some(size), Some((vao, _))) = (f.ground, &self.ground) {
+                let shaded = matches!(
+                    f.view.mode,
+                    ViewMode::Lit | ViewMode::Geometry | ViewMode::Flat
+                );
+                if shaded {
+                    gl.disable(glow::BLEND);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+                    let g = if f.lights.night { 0.55 } else { 1.0 };
+                    gl.uniform_4_f32(u("u_tint").as_ref(), 0.075 * g, 0.11 * g, 0.18 * g, 1.0);
+                    gl.uniform_1_f32(u("u_ground").as_ref(), 1.0);
+                    gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
+                    gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+                    gl.uniform_1_f32(u("u_alpha_min").as_ref(), -1.0);
+                    gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+                    let m: [f32; 16] = [
+                        size, 0.0, 0.0, 0.0, 0.0, size, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                        -0.004, 1.0,
+                    ];
+                    gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
+                    gl.bind_vertex_array(Some(*vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                    gl.uniform_1_f32(u("u_ground").as_ref(), 0.0);
+                }
+            }
 
             if f.grid {
                 if let Some((vao, _, n)) = &self.grid {
@@ -1128,8 +1700,11 @@ impl Renderer {
                 f.view.mode,
                 ViewMode::Lit | ViewMode::Geometry | ViewMode::Flat
             );
+            clip_off(f.reveal.map(|r| r.solid));
             if f.view.shadow && shaded {
-                let (lx, ly, lz) = (0.45f32, 0.35f32, 0.82f32);
+                let (lx, ly) = (f.sun[0], f.sun[1]);
+                // A very low sun would throw the shadow off to the horizon.
+                let lz = f.sun[2].max(0.12);
                 let flatten: [f32; 16] = [
                     1.0,
                     0.0,
@@ -1216,6 +1791,7 @@ impl Renderer {
                     };
                 }
                 gl.uniform_1_f32(u("u_lit").as_ref(), lit);
+                gl.uniform_1_f32(u("u_interior").as_ref(), if p.interior { 1.0 } else { 0.0 });
                 gl.uniform_3_f32(u("u_extra").as_ref(), extra[0], extra[1], extra[2]);
                 gl.uniform_4_f32(u("u_tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
                 let mga = p.mga.as_ref().and_then(|t| self.textures.get(t)).copied();
@@ -1239,6 +1815,41 @@ impl Renderer {
             // areas of see-through parts, e.g. a body whose texture has windows.
             // A see-through part without a texture is drawn solid: its alpha is
             // unknown, and drawing it as glass hides what it is.
+            // Load animation: the wireframe sweeps in first, in the accent colour,
+            // and the surfaces sweep over it.
+            if let Some(r) = f
+                .reveal
+                .filter(|r| r.wire > r.solid && !self.is_es && !wire)
+            {
+                clip_off(Some(r.wire));
+                gl.uniform_1_i32(u("u_mode").as_ref(), 0);
+                gl.polygon_mode(glow::FRONT_AND_BACK, glow::LINE);
+                gl.disable(glow::BLEND);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+                gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
+                gl.uniform_1_f32(u("u_alpha_min").as_ref(), -1.0);
+                gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+                gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
+                let a = theme::p().accent;
+                gl.uniform_4_f32(
+                    u("u_tint").as_ref(),
+                    a.r() as f32 / 255.0 * 0.8,
+                    a.g() as f32 / 255.0 * 0.8,
+                    a.b() as f32 / 255.0 * 0.8,
+                    1.0,
+                );
+                gl.uniform_1_f32(u("u_edge").as_ref(), 0.0);
+                for p in &self.parts {
+                    gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose_of(p));
+                    gl.bind_vertex_array(Some(p.vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
+                }
+                gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
+                gl.uniform_1_i32(u("u_mode").as_ref(), f.view.mode.code());
+                clip_off(Some(r.solid));
+            }
             gl.disable(glow::BLEND);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
             for p in &self.parts {
@@ -1275,6 +1886,7 @@ impl Renderer {
             gl.depth_mask(true);
 
             // Overlays: vertex normals (with depth), then guides on top of everything.
+            clip_off(None);
             gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
             if f.view.normals {
                 for p in &self.parts {

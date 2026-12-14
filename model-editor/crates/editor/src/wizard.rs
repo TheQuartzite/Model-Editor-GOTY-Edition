@@ -195,6 +195,10 @@ pub fn list_sources(ws: &Workspace) -> Vec<SourceList> {
 
 /// Where a `.mdl` picked from disk lives: base game, a mod, or unknown.
 pub fn locate_picked_model(ws: &Workspace, file: &Path) -> Option<Resolved> {
+    // Also covers models unpacked from the game's archives.
+    if let Some(r) = ws.resolve_file(file).filter(|r| r.scope != Scope::Current) {
+        return Some(r);
+    }
     let rel = |root: &Path| {
         file.strip_prefix(root)
             .ok()
@@ -678,7 +682,7 @@ impl Wizard {
             let opts = CommitOptions {
                 allow_overwrite: self.allow_overwrite,
                 backup_dir: Some(crate::config::backup_dir()),
-                protected: cfg.game_dir.iter().cloned().collect(),
+                protected: cfg.protected_dirs(),
             };
             match plan.plan.commit(&opts) {
                 Ok(r) => {

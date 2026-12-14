@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::mdl::Mdl;
+use crate::anim::{self, AnimSource, Track};
+use crate::mdl::{mat_mul, Mdl, IDENTITY};
 use crate::msh::{self, MeshGeom};
 use crate::mtl::Mtl;
 use crate::path::{ResPath, Resolved, Scope};
@@ -22,6 +23,7 @@ pub const ALBEDO_MAPS: &[&str] = &[
     "map_albedo",
     "map_albedo_gloss",
     "map_color_alpha",
+    "map_color",
 ];
 
 /// Where the model being previewed lives.
@@ -57,20 +59,104 @@ pub struct SceneMaterial {
     pub path: String,
     pub file: Option<PathBuf>,
     pub kind: Option<String>,
-    /// Drawn blended (glass, windows) rather than solid.
+    /// Drawn blended (glass, windows) rather than solid: a `PHYS_TRANSPARENT…` type.
     pub transparent: bool,
+    /// An opaque type that still cuts holes where the texture's alpha is low
+    /// (`alpha_test.cutout`, or a `map_color_alpha`), e.g. railings.
+    pub cutout: bool,
     /// The base-colour texture as found on disk (may be the `.tga` beside a missing `.dds`).
+    /// For a light material, its `map_emissive`.
     pub albedo: Option<PathBuf>,
+    /// A light (`EMISSIVE…` type): drawn glowing when its lights are on.
+    pub emissive: bool,
+    /// `emissive_scale.emissiveScale`, or white.
+    pub emissive_color: [f32; 3],
+    /// `light_receiver.lightMask` has the interior bit (32): lit by interior lights.
+    pub interior: bool,
+    /// `map_metal_gloss_ao`: R metal, G gloss, B ambient occlusion.
+    pub mga: Option<PathBuf>,
+}
+
+/// Which switch a light part belongs to in the preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LightKind {
+    Head,
+    Tail,
+    Brake,
+    Blink,
+    Interior,
+    Other,
+}
+
+impl LightKind {
+    pub const ALL: [LightKind; 6] = [
+        LightKind::Head,
+        LightKind::Tail,
+        LightKind::Brake,
+        LightKind::Blink,
+        LightKind::Interior,
+        LightKind::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LightKind::Head => "Headlights",
+            LightKind::Tail => "Tail lights",
+            LightKind::Brake => "Brake lights",
+            LightKind::Blink => "Blinkers",
+            LightKind::Interior => "Interior",
+            LightKind::Other => "Other lights",
+        }
+    }
+
+    /// Guess from the node, mesh and material names and the events that switch it.
+    /// TF3 has no field for this; base-game and mod files name them consistently
+    /// enough (`headlights`, `train_red_lights.mtl`, `brake_lights_on`, …).
+    pub fn guess(words: &[&str]) -> LightKind {
+        let text = words.join(" ").to_lowercase();
+        let has = |ks: &[&str]| ks.iter().any(|k| text.contains(k));
+        if has(&["blink", "indicator", "turn_signal"]) {
+            LightKind::Blink
+        } else if has(&["brake", "stop_light"]) {
+            LightKind::Brake
+        } else if has(&[
+            "interior",
+            "inner_light",
+            "cabin",
+            "salon",
+            "ceiling",
+            "int_light",
+        ]) {
+            LightKind::Interior
+        } else if has(&[
+            "tail",
+            "red_light",
+            "rear",
+            "back_forward_parts",
+            "back_backward_parts",
+            "marker",
+        ]) {
+            LightKind::Tail
+        } else if has(&["head", "front", "fwd", "all_lights", "main_light", "beam"]) {
+            LightKind::Head
+        } else {
+            LightKind::Other
+        }
+    }
 }
 
 /// One drawable piece: one sub-mesh of one node, already moved into place.
 #[derive(Debug, Clone)]
 pub struct Part {
     pub node_path: String,
+    /// Index into [`Scene::nodes`] of the node that draws it.
+    pub node: usize,
     pub mesh_path: String,
     pub submesh: usize,
     /// Index into [`Scene::materials`], or `None` if the node lists too few materials.
     pub material: Option<usize>,
+    /// For a part with a light material: which light switch it belongs to.
+    pub light: Option<LightKind>,
     /// Model-space triangle list.
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -91,6 +177,252 @@ pub struct Scene {
     pub bb_max: [f32; 3],
     pub triangles: usize,
     pub problems: Vec<String>,
+    /// Every node of the LOD, parents first (for animation).
+    pub nodes: Vec<SceneNode>,
+    /// Animations by event name (`open_doors_left`, `forever`…), each the nodes it moves.
+    pub animations: BTreeMap<String, Vec<(usize, Track)>>,
+    /// Helpers the Options panel can draw over the model.
+    pub overlays: Overlays,
+}
+
+/// Things from the `.mdl` that aren't meshes but can be drawn as guides, all in
+/// model space (column-major 4×4 where a matrix is given).
+#[derive(Debug, Clone, Default)]
+pub struct Overlays {
+    /// `boundingInfo` (bbMin, bbMax).
+    pub bounding_box: Option<([f32; 3], [f32; 3])>,
+    /// A `BOX` collider: its placement and half extents.
+    pub collider: Option<([f32; 16], [f32; 3])>,
+    /// A collider of another type, named so the user knows it's there.
+    pub collider_other: Option<String>,
+    /// `seatProvider.seats`: placement, and whether it's a crew seat.
+    pub seats: Vec<([f32; 16], bool)>,
+    /// `transportVehicle.entrances[].path`: the points passengers walk along.
+    pub entrances: Vec<Vec<[f32; 3]>>,
+    /// `lightSourceList.lights`: placement.
+    pub light_sources: Vec<[f32; 16]>,
+    /// `particleSystem.emitters`: where each emits from.
+    pub particles: Vec<[f32; 3]>,
+    /// `waterVehicle.waterLine`: hull outline at water level (x, y).
+    pub waterline: Vec<[f32; 2]>,
+}
+
+fn nums(t: Option<&crate::lua::Table>) -> Option<Vec<f64>> {
+    t?.array().map(|n| n.as_number()).collect()
+}
+
+fn mat_of(t: Option<&crate::lua::Table>) -> Option<[f64; 16]> {
+    nums(t)?.try_into().ok()
+}
+
+fn f32m(m: &[f64; 16]) -> [f32; 16] {
+    m.map(|v| v as f32)
+}
+
+/// Read the overlay helpers from the `.mdl`, placing node-relative ones with the
+/// nodes' rest positions.
+fn read_overlays(mdl: &Mdl, nodes: &[SceneNode]) -> Overlays {
+    let t = mdl.table();
+    let mut o = Overlays {
+        bounding_box: mdl
+            .bounding_box()
+            .map(|(a, b)| (a.map(|v| v as f32), b.map(|v| v as f32))),
+        ..Default::default()
+    };
+    let node_world = |name: Option<&str>| -> [f64; 16] {
+        name.and_then(|n| {
+            nodes
+                .iter()
+                .find(|x| x.path.rsplit('/').next() == Some(n))
+                .map(|x| x.rest_world)
+        })
+        .unwrap_or(IDENTITY)
+    };
+    if let Some(c) = t.get_table("collider") {
+        let kind = c.get_str("type").unwrap_or("");
+        let half = nums(
+            c.get_table("params")
+                .and_then(|p| p.get_table("halfExtents")),
+        )
+        .filter(|v| v.len() == 3);
+        match (kind, half) {
+            ("BOX", Some(h)) => {
+                let m = mat_of(c.get_table("transf")).unwrap_or(IDENTITY);
+                o.collider = Some((f32m(&m), [h[0] as f32, h[1] as f32, h[2] as f32]));
+            }
+            ("", _) => {}
+            (k, _) => o.collider_other = Some(k.to_string()),
+        }
+    }
+    let Some(meta) = t.get_table("metadata") else {
+        return o;
+    };
+    if let Some(seats) = meta
+        .get_table("seatProvider")
+        .and_then(|s| s.get_table("seats"))
+    {
+        for seat in seats.array().filter_map(|n| n.as_table()) {
+            let local = mat_of(seat.get_table("transf")).unwrap_or(IDENTITY);
+            let w = mat_mul(&node_world(seat.get_str("group")), &local);
+            let crew = matches!(
+                seat.get("crew").map(|n| &n.value),
+                Some(crate::lua::Value::Bool(true))
+            );
+            o.seats.push((f32m(&w), crew));
+        }
+    }
+    if let Some(ents) = meta
+        .get_table("transportVehicle")
+        .and_then(|s| s.get_table("entrances"))
+    {
+        for e in ents.array().filter_map(|n| n.as_table()) {
+            let pts: Vec<[f32; 3]> = e
+                .get_table("path")
+                .map(|p| {
+                    p.array()
+                        .filter_map(|q| nums(q.as_table()))
+                        .filter(|v| v.len() == 3)
+                        .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !pts.is_empty() {
+                o.entrances.push(pts);
+            }
+        }
+    }
+    if let Some(ls) = meta.get_table("lightSourceList") {
+        let list_mesh = ls.get_str("meshId");
+        if let Some(lights) = ls.get_table("lights") {
+            for l in lights.array().filter_map(|n| n.as_table()) {
+                let local = mat_of(l.get_table("transf")).unwrap_or(IDENTITY);
+                let w = mat_mul(&node_world(l.get_str("meshId").or(list_mesh)), &local);
+                o.light_sources.push(f32m(&w));
+            }
+        }
+    }
+    if let Some(em) = meta
+        .get_table("particleSystem")
+        .and_then(|p| p.get_table("emitters"))
+    {
+        for e in em.array().filter_map(|n| n.as_table()) {
+            let w = node_world(e.get_str("child"));
+            let pos = e
+                .get_table("position")
+                .and_then(|p| nums(p.get_table("value")).or_else(|| nums(Some(p))))
+                .filter(|v| v.len() == 3)
+                .unwrap_or(vec![0.0; 3]);
+            let p = [0, 1, 2].map(|r| {
+                (w[r] * pos[0] + w[4 + r] * pos[1] + w[8 + r] * pos[2] + w[12 + r]) as f32
+            });
+            o.particles.push(p);
+        }
+    }
+    if let Some(wl) = meta
+        .get_table("waterVehicle")
+        .and_then(|w| w.get_table("waterLine"))
+    {
+        let flat: Vec<f64> = wl.array().filter_map(|n| n.as_number()).collect();
+        if !flat.is_empty() {
+            o.waterline = flat
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| [c[0] as f32, c[1] as f32])
+                .collect();
+        } else {
+            o.waterline = wl
+                .array()
+                .filter_map(|n| nums(n.as_table()))
+                .filter(|v| v.len() >= 2)
+                .map(|v| [v[0] as f32, v[1] as f32])
+                .collect();
+        }
+    }
+    o
+}
+
+#[derive(Debug, Clone)]
+pub struct SceneNode {
+    pub path: String,
+    pub parent: Option<usize>,
+    pub local: [f64; 16],
+    /// Where the node sits when nothing plays.
+    pub rest_world: [f64; 16],
+}
+
+impl Scene {
+    /// Length of an animation in milliseconds (its longest track).
+    pub fn animation_length(&self, event: &str) -> f64 {
+        self.animations.get(event).map_or(0.0, |t| {
+            t.iter().map(|(_, t)| t.duration()).fold(0.0, f64::max)
+        })
+    }
+
+    /// For each part, the matrix that moves it from its rest place to where
+    /// `event` has it at `t` milliseconds. `None` when nothing moves.
+    pub fn pose(&self, event: &str, t: f64) -> Option<Vec<[f32; 16]>> {
+        let tracks = self.animations.get(event)?;
+        let mut world: Vec<[f64; 16]> = Vec::with_capacity(self.nodes.len());
+        for (i, n) in self.nodes.iter().enumerate() {
+            let mut local = n.local;
+            for (_, tr) in tracks.iter().filter(|(ni, _)| *ni == i) {
+                local = mat_mul(&local, &tr.sample(t));
+            }
+            let w = match n.parent {
+                Some(p) => mat_mul(&world[p], &local),
+                None => local,
+            };
+            world.push(w);
+        }
+        Some(
+            self.parts
+                .iter()
+                .map(|p| {
+                    let n = &self.nodes[p.node];
+                    let m = match invert(&n.rest_world) {
+                        Some(inv) => mat_mul(&world[p.node], &inv),
+                        None => IDENTITY,
+                    };
+                    m.map(|v| v as f32)
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Inverse of a 4×4 matrix, `None` if it has none (e.g. scaled to zero).
+pub fn invert(m: &[f64; 16]) -> Option<[f64; 16]> {
+    let mut a = [[0.0f64; 8]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            a[r][c] = m[c * 4 + r];
+        }
+        a[r][4 + r] = 1.0;
+    }
+    for col in 0..4 {
+        let piv = (col..4).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))?;
+        if a[piv][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, piv);
+        let d = a[col][col];
+        a[col].iter_mut().for_each(|v| *v /= d);
+        for r in 0..4 {
+            if r != col {
+                let f = a[r][col];
+                let row = a[col];
+                a[r].iter_mut().zip(row).for_each(|(v, p)| *v -= f * p);
+            }
+        }
+    }
+    let mut o = [0.0; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            o[c * 4 + r] = a[r][4 + c];
+        }
+    }
+    Some(o)
 }
 
 pub fn mtime(p: &Path) -> Option<SystemTime> {
@@ -142,25 +474,7 @@ fn find(
 
 /// Where a found file sits, so paths inside it can be resolved in turn.
 fn located(ws: &Workspace, file: &Path) -> Option<Resolved> {
-    let roots = std::iter::once((Scope::Current, ws.current.content_dir()))
-        .chain(ws.base_content.clone().map(|c| (Scope::BaseGame, c)))
-        .chain(
-            ws.other_mods
-                .iter()
-                .map(|(id, c)| (Scope::Mod(id.clone()), c.clone())),
-        );
-    for (scope, root) in roots {
-        if let Ok(rel) = file.strip_prefix(&root) {
-            if root.as_os_str().is_empty() {
-                continue;
-            }
-            return Some(Resolved {
-                scope,
-                content_path: rel.to_string_lossy().replace('\\', "/"),
-            });
-        }
-    }
-    None
+    ws.resolve_file(file)
 }
 
 fn transform(m: &[f64; 16], p: [f32; 3], w: f64) -> [f32; 3] {
@@ -185,6 +499,8 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
         return sc;
     }
     let at = model.at.as_ref();
+    load_nodes(ws, model, mdl, lod, &mut sc);
+    sc.overlays = read_overlays(mdl, &sc.nodes);
     let mut meshes: BTreeMap<PathBuf, Result<MeshGeom, String>> = BTreeMap::new();
     let mut mat_index: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -239,7 +555,9 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
             });
             let w = &node.world;
             sc.parts.push(Part {
+                light: None,
                 node_path: node.node_path.clone(),
+                node: node.node,
                 mesh_path: node.mesh.clone(),
                 submesh: si,
                 material,
@@ -272,6 +590,20 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
         if let Some(f) = &m.file {
             sc.watched.push((f.clone(), mtime(f)));
         }
+        if let Some(want) = m.mga.clone() {
+            match texture::load(&want) {
+                Ok((img, actual)) => {
+                    sc.watched.push((actual.clone(), mtime(&actual)));
+                    sc.textures.insert(actual.clone(), img);
+                    m.mga = Some(actual);
+                }
+                Err(e) => {
+                    sc.problems
+                        .push(format!("material \"{}\" metal/gloss/AO: {e}", m.path));
+                    m.mga = None;
+                }
+            }
+        }
         let Some(want) = m.albedo.clone() else {
             continue;
         };
@@ -288,6 +620,31 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
                 m.albedo = None;
             }
         }
+    }
+
+    // Lights: name each light part's switch from its names and events.
+    let node_events: Vec<Vec<String>> = {
+        let infos = mdl.nodes(lod);
+        let mut v: Vec<Vec<String>> = Vec::with_capacity(infos.len());
+        for n in &infos {
+            let mut e: Vec<String> = n.parent.map(|p| v[p].clone()).unwrap_or_default();
+            e.extend(n.animations.iter().map(|(k, _)| k.clone()));
+            v.push(e);
+        }
+        v
+    };
+    for p in &mut sc.parts {
+        let Some(m) = p.material.map(|i| &sc.materials[i]) else {
+            continue;
+        };
+        if !m.emissive {
+            continue;
+        }
+        let mut words: Vec<&str> = vec![&p.node_path, &p.mesh_path, &m.path];
+        if let Some(ev) = node_events.get(p.node) {
+            words.extend(ev.iter().map(String::as_str));
+        }
+        p.light = Some(LightKind::guess(&words));
     }
 
     // Bounds from the geometry itself; the .mdl's boundingInfo is often loose.
@@ -310,6 +667,71 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
     sc
 }
 
+/// The node tree and every animation on it, with `.ani` files read.
+fn load_nodes(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize, sc: &mut Scene) {
+    let at = model.at.as_ref();
+    let mut files: BTreeMap<PathBuf, Result<anim::MatrixKeys, String>> = BTreeMap::new();
+    for (i, n) in mdl.nodes(lod).into_iter().enumerate() {
+        let rest_world = match n.parent {
+            Some(p) => mat_mul(&sc.nodes[p].rest_world, &n.local),
+            None => n.local,
+        };
+        for (event, src) in &n.animations {
+            let keys = match src {
+                AnimSource::File { id, .. } => match find(ws, &model.file, at, id) {
+                    Ok(f) => {
+                        let r = files
+                            .entry(f.clone())
+                            .or_insert_with(|| {
+                                std::fs::read_to_string(&f)
+                                    .map_err(|e| format!("can't read {}: {e}", f.display()))
+                                    .and_then(|t| anim::parse_ani(&t))
+                            })
+                            .clone();
+                        match r {
+                            Ok(k) => Some(k),
+                            Err(e) => {
+                                sc.problems.push(format!(
+                                    "node \"{}\" animation \"{event}\": {e}",
+                                    n.node_path
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        sc.problems.push(format!(
+                            "node \"{}\" animation \"{event}\" {e}",
+                            n.node_path
+                        ));
+                        continue;
+                    }
+                },
+                AnimSource::Unknown(kind) => {
+                    sc.problems.push(format!(
+                        "node \"{}\" animation \"{event}\": type \"{kind}\" can't be previewed",
+                        n.node_path
+                    ));
+                    continue;
+                }
+                _ => None,
+            };
+            if let Some(t) = Track::new(src, keys) {
+                sc.animations.entry(event.clone()).or_default().push((i, t));
+            }
+        }
+        sc.nodes.push(SceneNode {
+            path: n.node_path,
+            parent: n.parent,
+            local: n.local,
+            rest_world,
+        });
+    }
+    for f in files.keys() {
+        sc.watched.push((f.clone(), mtime(f)));
+    }
+}
+
 fn load_material(
     ws: &Workspace,
     model: &ModelLocation,
@@ -322,7 +744,12 @@ fn load_material(
         file: None,
         kind: None,
         transparent: false,
+        cutout: false,
         albedo: None,
+        emissive: false,
+        emissive_color: [1.0; 3],
+        interior: false,
+        mga: None,
     };
     let file = match find(ws, &model.file, at, written) {
         Ok(f) => f,
@@ -344,11 +771,76 @@ fn load_material(
     };
     m.kind = mtl.material_type().map(str::to_string);
     m.transparent = m.kind.as_deref().is_some_and(|k| k.contains("TRANSPARENT"));
-    let textures = mtl.textures();
-    let Some(t) = ALBEDO_MAPS
+    // `alpha_test.cutout = true`, or a colour map with on/off alpha.
+    let cutout_flag = mtl
+        .table()
+        .get_table("params")
+        .and_then(|p| p.get_table("alpha_test"))
+        .and_then(|a| a.get_table("fragmentProperties"))
+        .and_then(|f| f.array().next())
+        .and_then(|f| f.as_table())
+        .and_then(|f| f.get("cutout"))
+        .is_some_and(|c| matches!(c.value, crate::lua::Value::Bool(true)));
+    let textures_ = mtl.textures();
+    m.cutout =
+        !m.transparent && (cutout_flag || textures_.iter().any(|t| t.map == "map_color_alpha"));
+    let textures = textures_;
+    let params = mtl.table().get_table("params");
+    let first_props = |param: &str| {
+        params
+            .and_then(|p| p.get_table(param))
+            .and_then(|a| {
+                a.get_table("fragmentProperties")
+                    .or_else(|| a.get_table("vertexProperties"))
+            })
+            .and_then(|f| f.array().next())
+            .and_then(|f| f.as_table())
+    };
+    m.emissive = m.kind.as_deref().is_some_and(|k| k.contains("EMISSIVE"));
+    if let Some(c) = first_props("emissive_scale")
+        .and_then(|t| t.get_table("emissiveScale"))
+        .map(|t| {
+            t.array()
+                .filter_map(|n| n.as_number())
+                .collect::<Vec<f64>>()
+        })
+        .filter(|v| v.len() >= 3)
+    {
+        let max = c.iter().take(3).cloned().fold(0.0, f64::max).max(1e-6);
+        // Only the colour matters here; brightness is the preview's own.
+        m.emissive_color = [c[0], c[1], c[2]].map(|v| (v / max) as f32);
+    }
+    m.interior = first_props("light_receiver")
+        .and_then(|t| t.get_number("lightMask"))
+        .is_some_and(|v| (v as i64) & 32 != 0);
+    let wanted: &[&str] = if m.emissive {
+        &["map_emissive"]
+    } else {
+        ALBEDO_MAPS
+    };
+    let t = wanted
         .iter()
         .find_map(|name| textures.iter().find(|t| t.map == *name))
-    else {
+        .or_else(|| {
+            // Any other colour-looking slot, e.g. `map_color` or a renamed albedo.
+            textures.iter().find(|t| {
+                ["map_albedo", "map_color", "map_diffuse"]
+                    .iter()
+                    .any(|p| t.map.starts_with(p))
+            })
+        });
+    let Some(t) = t else {
+        if !m.emissive {
+            let maps: Vec<&str> = textures.iter().map(|t| t.map.as_str()).collect();
+            problems.push(if maps.is_empty() {
+                format!("material \"{written}\" has no textures at all, so it's drawn plain grey")
+            } else {
+                format!(
+                    "material \"{written}\" has no base colour texture the preview knows (it has: {}), so it's drawn plain grey",
+                    maps.join(", ")
+                )
+            });
+        }
         return m;
     };
     let mtl_at = located(ws, &file);
@@ -356,5 +848,47 @@ fn load_material(
         Ok(p) => m.albedo = Some(p),
         Err(e) => problems.push(format!("material \"{written}\" base colour {e}")),
     }
+    if let Some(t) = textures.iter().find(|t| t.map == "map_metal_gloss_ao") {
+        match find(ws, &file, mtl_at.as_ref(), &t.path) {
+            Ok(p) => m.mga = Some(p),
+            Err(e) => problems.push(format!("material \"{written}\" metal/gloss/AO {e}")),
+        }
+    }
     m
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::LightKind;
+
+    #[test]
+    fn guesses_light_switches_from_names() {
+        let g = LightKind::guess;
+        assert_eq!(
+            g(&[
+                "root/headlights",
+                "msh/hl.msh",
+                "::/vehicle/train/emissive/train_all_lights.mtl"
+            ]),
+            LightKind::Head
+        );
+        assert_eq!(
+            g(&[
+                "root/l2",
+                "msh/x.msh",
+                "::/vehicle/train/emissive/train_red_lights.mtl"
+            ]),
+            LightKind::Tail
+        );
+        assert_eq!(
+            g(&["root/bl", "msh/x.msh", "m.mtl", "brake_lights_on"]),
+            LightKind::Brake
+        );
+        assert_eq!(g(&["root/blinklights_lft", "", ""]), LightKind::Blink);
+        assert_eq!(g(&["root/interior_lamps", "", ""]), LightKind::Interior);
+        assert_eq!(
+            g(&["root/x", "", "", "back_forward_parts_on"]),
+            LightKind::Tail
+        );
+    }
 }

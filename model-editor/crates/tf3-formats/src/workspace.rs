@@ -103,6 +103,10 @@ impl Workspace {
             dir.to_path_buf(),
         ] {
             if candidate.is_dir() && candidate.file_name().is_some_and(|n| n == "content") {
+                // The DLCs are built like mods and their vehicles can be repainted too.
+                if let Some(install) = candidate.parent().and_then(Path::parent) {
+                    self.add_mods_dir(&install.join("dlcs"));
+                }
                 self.base_content = Some(candidate);
                 return true;
             }
@@ -119,6 +123,37 @@ impl Workspace {
         };
         for e in entries.flatten() {
             let m = ModFolder::new(e.path());
+            if let Some(id) = m.mod_id() {
+                self.other_mods.entry(id).or_insert_with(|| m.content_dir());
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Register one mod folder (the one holding `mod.json`). Unlike the folders
+    /// above, it replaces a mod with the same id found earlier. Returns its id.
+    pub fn add_mod_root(&mut self, root: &Path) -> Option<String> {
+        let m = ModFolder::new(root);
+        let id = m.mod_id()?;
+        self.other_mods.insert(id.clone(), m.content_dir());
+        Some(id)
+    }
+
+    /// Register every mod in a Mod Hub (mod.io) folder, where each mod sits in a
+    /// folder named by its mod.io id, sometimes a level or two further down. Mods
+    /// already registered keep their folder, so add your own mods folders first:
+    /// then an edited copy wins over the Mod Hub original. Returns how many were found.
+    pub fn add_hub_dir(&mut self, dir: &Path) -> usize {
+        let mut n = 0;
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        for e in entries.flatten() {
+            let Some(root) = crate::modio::find_mod_root(&e.path()) else {
+                continue;
+            };
+            let m = ModFolder::new(root);
             if let Some(id) = m.mod_id() {
                 self.other_mods.entry(id).or_insert_with(|| m.content_dir());
                 n += 1;
@@ -144,18 +179,51 @@ impl Workspace {
         }
     }
 
+    /// Find a file on disk. A file that is only inside one of the game's `.zip`
+    /// archives is unpacked into the cache first (see [`crate::archive`]).
     pub fn locate(&self, r: &Resolved) -> Location {
         match self.content_root(&r.scope) {
             Ok(root) => {
                 let p = root.join(&r.content_path);
                 if p.is_file() {
                     Location::Found(p)
+                } else if let Some(x) = crate::archive::extract(&root, &r.content_path) {
+                    Location::Found(x)
                 } else {
                     Location::Missing(p)
                 }
             }
             Err(why) => Location::Unknown(why),
         }
+    }
+
+    /// Every content folder this workspace knows, with its scope.
+    pub fn roots(&self) -> Vec<(Scope, PathBuf)> {
+        std::iter::once((Scope::Current, self.current.content_dir()))
+            .chain(self.base_content.clone().map(|c| (Scope::BaseGame, c)))
+            .chain(
+                self.other_mods
+                    .iter()
+                    .map(|(id, c)| (Scope::Mod(id.clone()), c.clone())),
+            )
+            .filter(|(_, c)| !c.as_os_str().is_empty() && c != Path::new("content"))
+            .collect()
+    }
+
+    /// Which mod (or the base game) a file on disk belongs to, and its content
+    /// path. Files unpacked from an archive count as their original location.
+    pub fn resolve_file(&self, file: &Path) -> Option<Resolved> {
+        for (scope, root) in self.roots() {
+            for r in [root.clone(), crate::archive::shadow_root(&root)] {
+                if let Ok(rel) = file.strip_prefix(&r) {
+                    return Some(Resolved {
+                        scope,
+                        content_path: rel.to_string_lossy().replace('\\', "/"),
+                    });
+                }
+            }
+        }
+        None
     }
 
     /// True if the scope is this mod, however it's spelled.

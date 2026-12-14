@@ -3,6 +3,8 @@
 //! ```text
 //! tf3me validate ~/mods/quarter_br218_red_1 --game ~/.steam/steam/steamapps/common/"Transport Fever 3"
 //! tf3me inspect  ~/mods/quarter_br218_red_1/content/vehicle/br218/br218.mdl
+//! tf3me hub                       # list mods installed from the in-game Mod Hub
+//! tf3me hub port 4242 --to ~/.local/share/Steam/userdata/123/3493540/local/mods
 //! ```
 
 use std::io::IsTerminal;
@@ -58,9 +60,35 @@ enum Command {
         #[arg(long = "mods", env = "TF3_MODS_DIR", value_delimiter = ':')]
         mods: Vec<PathBuf>,
     },
+    /// List the mods installed from the in-game Mod Hub (mod.io), or copy one into
+    /// your own mods folder so it can be edited.
+    Hub {
+        /// The Mod Hub folder. Found automatically when left out.
+        #[arg(long, env = "TF3_HUB_DIR")]
+        dir: Option<PathBuf>,
+        #[command(subcommand)]
+        action: Option<HubAction>,
+    },
     /// Write a test crash log, to check crash reporting works on this machine.
     #[command(hide = true)]
     CrashTest,
+}
+
+#[derive(Subcommand)]
+enum HubAction {
+    /// Copy a Mod Hub mod into your mods folder. The Mod Hub folder isn't changed.
+    Port {
+        /// The mod's mod.io id (its folder name) or its modId.
+        which: String,
+        /// The folder to put the copy in (it goes in a new folder named after
+        /// the mod id), e.g. your mods folder.
+        #[arg(long)]
+        to: PathBuf,
+        /// The copy's modId. Default: the original's with `_local` added.
+        /// Give the original id to keep it (then turn the Mod Hub one off in game).
+        #[arg(long)]
+        id: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -84,6 +112,7 @@ fn main() -> ExitCode {
             game,
             mods,
         } => cmd_scene(&file, lod, game.as_deref(), &mods),
+        Command::Hub { dir, action } => cmd_hub(dir, action),
         Command::CrashTest => {
             crashlog::set_open_files(vec![PathBuf::from(
                 "/example/content/vehicle/test/test.mdl",
@@ -126,7 +155,7 @@ fn cmd_validate(mod_dir: &Path, game: Option<&Path>, mods: &[PathBuf], quiet: bo
         }
     }
     for m in mods {
-        if ws.add_mods_dir(m) == 0 {
+        if ws.add_hub_dir(m) == 0 {
             eprintln!(
                 "warning: no mods (folders with mod.json) found in {}",
                 m.display()
@@ -293,7 +322,7 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
         ws.set_game_dir(g);
     }
     for m in mods {
-        ws.add_mods_dir(m);
+        ws.add_hub_dir(m);
     }
     let mdl = match std::fs::read_to_string(file)
         .map_err(|e| e.to_string())
@@ -323,11 +352,14 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
             .map(|i| sc.materials[i].path.as_str())
             .unwrap_or("(no material)");
         println!(
-            "  {} part {}: {} triangles, {}",
+            "  {} part {}: {} triangles, {}{}",
             p.node_path,
             p.submesh + 1,
             p.positions.len() / 3,
-            mat
+            mat,
+            p.light
+                .map(|k| format!(" [light: {}]", k.label()))
+                .unwrap_or_default()
         );
     }
     println!("Materials:");
@@ -340,9 +372,33 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
             "  {} [{}{}] base colour: {}",
             m.path,
             m.kind.as_deref().unwrap_or("?"),
-            if m.transparent { ", see-through" } else { "" },
+            if m.transparent {
+                ", see-through"
+            } else if m.emissive {
+                ", light"
+            } else if m.interior {
+                ", interior"
+            } else if m.cutout {
+                ", cut-out"
+            } else {
+                ""
+            },
             tex.as_deref().unwrap_or("none")
         );
+    }
+    if !sc.animations.is_empty() {
+        println!("Animations:");
+        for (event, tracks) in &sc.animations {
+            println!(
+                "  {event}: {:.0} ms, moves {}",
+                sc.animation_length(event),
+                tracks
+                    .iter()
+                    .map(|(n, _)| sc.nodes[*n].path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
     if sc.problems.is_empty() {
         println!("No problems.");
@@ -353,5 +409,84 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
             println!("  - {p}");
         }
         ExitCode::from(1)
+    }
+}
+
+fn cmd_hub(dir: Option<PathBuf>, action: Option<HubAction>) -> ExitCode {
+    use tf3_formats::modio;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let dirs = match dir {
+        Some(d) => vec![d],
+        None => modio::detect_dirs(&home),
+    };
+    if dirs.is_empty() {
+        eprintln!("No Mod Hub folder found. Looked in:");
+        for c in modio::candidate_dirs(&home) {
+            eprintln!("  {}", c.display());
+        }
+        eprintln!("Pass --dir if yours is somewhere else.");
+        return ExitCode::from(2);
+    }
+    let mods: Vec<modio::HubMod> = dirs.iter().flat_map(|d| modio::scan(d)).collect();
+    match action {
+        None => {
+            for d in &dirs {
+                println!("Mod Hub folder: {}", d.display());
+            }
+            println!("{} mod(s)\n", mods.len());
+            for m in &mods {
+                println!(
+                    "{:>8}  {:<32} {:<28} {} vehicle(s)",
+                    m.modio_id,
+                    m.title(),
+                    m.mod_id,
+                    m.vehicles.len()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Some(HubAction::Port { which, to, id }) => {
+            let Some(m) = mods
+                .iter()
+                .find(|m| m.modio_id == which || m.mod_id == which)
+            else {
+                eprintln!("No Mod Hub mod with mod.io id or modId '{which}'. Run `tf3me hub` to list them.");
+                return ExitCode::from(2);
+            };
+            let opts = modio::PortOptions {
+                dest_mods_dir: to,
+                new_mod_id: id.unwrap_or_else(|| modio::suggest_local_id(&m.mod_id)),
+            };
+            let plan = match modio::plan_port(m, &opts) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            println!(
+                "Copying '{}' ({} files, {})\n  from {}\n  to   {}",
+                m.title(),
+                plan.files,
+                modio::human_size(plan.bytes),
+                plan.source.display(),
+                plan.dest.display()
+            );
+            for n in &plan.notes {
+                println!("  - {n}");
+            }
+            match modio::port(&plan) {
+                Ok(d) => {
+                    println!("Done: {}", d.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
     }
 }

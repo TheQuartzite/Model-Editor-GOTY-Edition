@@ -11,10 +11,19 @@ use serde_json::{Map, Value};
 pub struct ModJson {
     pub mod_id: String,
     pub revision: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// The shipped mods write `"dependencies": null`; that reads as no dependencies.
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub dependencies: Vec<Dependency>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Dependency>, D::Error> {
+    Ok(Option::<Vec<Dependency>>::deserialize(d)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,7 +168,7 @@ pub fn check_mod_json(v: &Value) -> Vec<String> {
         Some(r) if r.as_u64().is_none() => out.push("revision must be a whole number".into()),
         _ => {}
     }
-    if let Some(deps) = obj.get("dependencies") {
+    if let Some(deps) = obj.get("dependencies").filter(|d| !d.is_null()) {
         match deps.as_array() {
             None => out.push("dependencies must be a list `[ ... ]`".into()),
             Some(list) => {
@@ -247,6 +256,17 @@ mod tests {
         let again: ModJson = serde_json::from_str(&m.to_json()).unwrap();
         assert_eq!(again, m);
         assert!(m.to_json().contains("\"severityAdd\": \"NONE\""));
+    }
+
+    #[test]
+    fn null_dependencies_are_fine() {
+        let t = r#"{ "modId": "a_b", "revision": 1, "dependencies": null }"#;
+        let m: ModJson = serde_json::from_str(t).unwrap();
+        assert!(m.dependencies.is_empty());
+        let v: Value = serde_json::from_str(t).unwrap();
+        assert!(!check_mod_json(&v)
+            .iter()
+            .any(|p| p.contains("dependencies")));
     }
 
     #[test]

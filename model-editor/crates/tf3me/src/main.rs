@@ -80,9 +80,10 @@ enum HubAction {
     Port {
         /// The mod's mod.io id (its folder name) or its modId.
         which: String,
-        /// Your mods folder. Found automatically when left out.
+        /// The folder to put the copy in (it goes in a new folder named after
+        /// the mod id), e.g. your mods folder.
         #[arg(long)]
-        to: Option<PathBuf>,
+        to: PathBuf,
         /// The copy's modId. Default: the original's with `_local` added.
         /// Give the original id to keep it (then turn the Mod Hub one off in game).
         #[arg(long)]
@@ -425,11 +426,6 @@ fn cmd_hub(dir: Option<PathBuf>, action: Option<HubAction>) -> ExitCode {
                 .find(|m| m.modio_id == which || m.mod_id == which)
             else {
                 eprintln!("No Mod Hub mod with mod.io id or modId '{which}'. Run `tf3me hub` to list them.");
-                return ExitCode::from(2);
-            };
-            let Some(to) = to.or_else(|| modio::detect_local_mods_dirs(&home).into_iter().next())
-            else {
-                eprintln!("Couldn't find your mods folder; pass --to.");
                 return ExitCode::from(2);
             };
             let opts = modio::PortOptions {

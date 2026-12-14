@@ -1017,12 +1017,14 @@ impl App {
                 }
             }
             HubEvent::Ported(dest) => {
-                // Make sure the copy's mods folder is one the editor looks in.
+                // Remember the folder for next time, and make sure the editor
+                // looks for mods there.
                 if let Some(parent) = dest.parent() {
+                    self.cfg.port_dir = Some(parent.to_path_buf());
                     if !self.cfg.mods_dirs.iter().any(|d| d == parent) {
                         self.cfg.mods_dirs.push(parent.to_path_buf());
-                        self.save_config();
                     }
+                    self.save_config();
                 }
                 self.open_path(&dest);
                 self.status = format!("Copied the Mod Hub mod to {}", dest.display());

@@ -22,6 +22,8 @@ use tf3_formats::scene::{self, LightKind, ModelLocation, Scene};
 use tf3_formats::texture::Rgba;
 use tf3_formats::workspace::Workspace;
 
+use crate::view::{self, ViewMode, ViewSettings};
+
 /// What the tree has selected, so matching parts can be lit up.
 #[derive(Clone, PartialEq)]
 pub enum Highlight {
@@ -101,6 +103,11 @@ pub struct Viewport {
     anim_scene: Option<Scene>,
     anim: AnimState,
     lights: LightSwitches,
+    view: ViewSettings,
+    /// Anti-aliasing as the window was opened with.
+    started: u16,
+    options_open: bool,
+    options_tab: usize,
 }
 
 /// What the animation controls are set to.
@@ -153,6 +160,10 @@ impl Viewport {
                 on: [true; 6],
                 blink_lit: true,
             },
+            view: ViewSettings::load(),
+            started: ViewSettings::load().anti_aliasing,
+            options_open: false,
+            options_tab: 0,
         }
     }
 
@@ -354,8 +365,23 @@ impl Viewport {
             }
         });
 
+        self.view_bar(ui);
         self.animation_bar(ui);
         self.lights_bar(ui);
+        let wire_ok = self
+            .renderer
+            .as_ref()
+            .is_none_or(|r| !r.lock().unwrap().is_es);
+        if view::options_window(
+            &ctx,
+            &mut self.options_open,
+            &mut self.options_tab,
+            &mut self.view,
+            self.started,
+            wire_ok,
+        ) {
+            self.view.save();
+        }
 
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -420,10 +446,36 @@ impl Viewport {
             if lights.on[3] && self.has_lights().0.contains(&LightKind::Blink) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+            let view_proj = mul(&proj, &view);
+            let lines = self
+                .anim_scene
+                .as_ref()
+                .map(|sc| view::overlay_lines(&self.view, sc))
+                .unwrap_or_default();
+            if self.view.node_names {
+                if let Some(sc) = &self.anim_scene {
+                    for n in &sc.nodes {
+                        let w = &n.rest_world;
+                        let p = [w[12] as f32, w[13] as f32, w[14] as f32];
+                        if let Some(pos) = project(&view_proj, p, rect) {
+                            let name = n.path.rsplit('/').next().unwrap_or(&n.path);
+                            ui.painter().text(
+                                pos,
+                                egui::Align2::LEFT_BOTTOM,
+                                name,
+                                egui::FontId::proportional(11.0),
+                                Color32::from_rgb(255, 230, 150),
+                            );
+                        }
+                    }
+                }
+            }
             let frame = Frame {
                 lights,
                 pose,
-                view_proj: mul(&proj, &view),
+                view: self.view.clone(),
+                lines: Arc::new(lines),
+                view_proj,
                 eye: cam.eye(),
                 flip_v: self.flip_v,
                 grid: self.show_grid,
@@ -460,6 +512,35 @@ impl Viewport {
         }
 
         self.overlay(ui, rect);
+    }
+
+    /// View mode buttons and the Options window button.
+    fn view_bar(&mut self, ui: &mut egui::Ui) {
+        let wire_ok = self
+            .renderer
+            .as_ref()
+            .is_none_or(|r| !r.lock().unwrap().is_es);
+        ui.horizontal(|ui| {
+            ui.label("View");
+            let before = self.view.clone();
+            for m in ViewMode::ALL {
+                if m == ViewMode::Wire && !wire_ok {
+                    continue;
+                }
+                ui.selectable_value(&mut self.view.mode, m, m.label())
+                    .on_hover_text(m.hint());
+            }
+            ui.separator();
+            ui.checkbox(&mut self.view.ambient_occlusion, "AO")
+                .on_hover_text("Ambient occlusion from each material's metal/gloss/AO map");
+            ui.checkbox(&mut self.view.shadow, "Shadow");
+            if ui.button("Options…").clicked() {
+                self.options_open = !self.options_open;
+            }
+            if self.view != before {
+                self.view.save();
+            }
+        });
     }
 
     /// Animation picker and playback controls. Hidden when the model has none.
@@ -659,6 +740,9 @@ struct Frame {
     /// Per scene part: where the playing animation has moved it.
     pose: Option<Arc<Vec<[f32; 16]>>>,
     lights: LightSwitches,
+    view: ViewSettings,
+    /// Overlay line vertices (see [`view::overlay_lines`]).
+    lines: Arc<Vec<f32>>,
 }
 
 /// The preview's light switches.
@@ -690,6 +774,9 @@ struct GpuPart {
     light: Option<LightKind>,
     emissive_color: [f32; 3],
     interior: bool,
+    mga: Option<PathBuf>,
+    /// Short lines along the vertex normals, for the Normals overlay.
+    normal_lines: Option<(glow::VertexArray, glow::Buffer, i32)>,
     mesh_path: String,
     material_path: Option<String>,
     /// Centre, for sorting see-through parts back to front.
@@ -702,6 +789,10 @@ pub struct Renderer {
     parts: Vec<GpuPart>,
     textures: HashMap<PathBuf, glow::Texture>,
     grid: Option<(glow::VertexArray, glow::Buffer, i32)>,
+    /// For overlay lines rebuilt every frame.
+    lines: Option<(glow::VertexArray, glow::Buffer)>,
+    /// OpenGL ES has no wireframe mode.
+    pub is_es: bool,
 }
 
 const VERT: &str = r#"
@@ -728,6 +819,11 @@ in vec3 v_nrm;
 in vec2 v_uv;
 in vec3 v_pos;
 uniform sampler2D u_tex;
+uniform sampler2D u_mga;
+uniform float u_has_mga;
+uniform float u_ao;
+uniform int u_mode;
+uniform float u_vcol;
 uniform vec4 u_tint;
 uniform float u_lit;
 uniform float u_glow;
@@ -739,18 +835,31 @@ uniform vec3 u_extra;
 uniform vec3 u_eye;
 out vec4 out_color;
 void main() {
+    // Overlay lines carry their colour where a normal would be.
+    if (u_vcol > 0.5) {
+        out_color = vec4(v_nrm, 1.0);
+        return;
+    }
     vec4 c = texture(u_tex, v_uv) * u_tint;
     // Cut-outs and the two passes of see-through materials.
     if (c.a < u_alpha_min || c.a > u_alpha_max) discard;
     vec3 rgb = c.rgb;
-    if (u_lit > 0.5) {
-        vec3 n = normalize(v_nrm);
-        vec3 to_eye = normalize(u_eye - v_pos);
-        if (dot(n, to_eye) < 0.0) n = -n;
+    vec3 n = normalize(v_nrm);
+    vec3 to_eye = normalize(u_eye - v_pos);
+    if (dot(n, to_eye) < 0.0) n = -n;
+    vec3 mga = u_has_mga > 0.5 ? texture(u_mga, v_uv).rgb : vec3(0.0, 0.5, 1.0);
+    // View modes: 1 geometry, 3 flat, 4 normals, 5 metal, 6 gloss, 7 AO.
+    if (u_mode == 4) { out_color = vec4(n * 0.5 + 0.5, 1.0); return; }
+    if (u_mode == 5) { out_color = vec4(vec3(mga.r), 1.0); return; }
+    if (u_mode == 6) { out_color = vec4(vec3(mga.g), 1.0); return; }
+    if (u_mode == 7) { out_color = vec4(vec3(mga.b), 1.0); return; }
+    if (u_mode == 1 && u_lit > 0.5) rgb = vec3(0.72);
+    if (u_lit > 0.5 && u_mode != 3) {
         vec3 sun = normalize(vec3(0.45, 0.35, 0.82));
         float d = max(dot(n, sun), 0.0);
         float sky = 0.5 + 0.5 * n.z;
-        rgb *= (0.30 + 0.15 * sky + 0.70 * d) * u_sun + u_extra;
+        float ao = (u_ao > 0.5 && u_mode == 0) ? mga.b : 1.0;
+        rgb *= (0.30 * ao + 0.15 * sky * ao + 0.70 * d * mix(1.0, ao, 0.5)) * u_sun + u_extra;
     }
     rgb = mix(rgb, vec3(1.0, 0.55, 0.1), u_glow);
     out_color = vec4(rgb, u_opaque > 0.5 ? 1.0 : c.a);
@@ -822,8 +931,11 @@ impl Renderer {
                 parts: Vec::new(),
                 textures: HashMap::new(),
                 grid: None,
+                lines: None,
+                is_es: sv.version_declaration().contains(" es"),
             };
             r.grid = Some(r.make_grid(gl)?);
+            r.lines = Some(make_vao(gl, &[0.0; 16])?);
             Ok(r)
         }
     }
@@ -852,6 +964,10 @@ impl Renderer {
             for p in self.parts.drain(..) {
                 gl.delete_vertex_array(p.vao);
                 gl.delete_buffer(p.vbo);
+                if let Some((vao, vbo, _)) = p.normal_lines {
+                    gl.delete_vertex_array(vao);
+                    gl.delete_buffer(vbo);
+                }
             }
             for (_, t) in self.textures.drain() {
                 gl.delete_texture(t);
@@ -866,6 +982,10 @@ impl Renderer {
                 gl.delete_vertex_array(vao);
                 gl.delete_buffer(vbo);
             }
+            if let Some((vao, vbo)) = self.lines.take() {
+                gl.delete_vertex_array(vao);
+                gl.delete_buffer(vbo);
+            }
             gl.delete_texture(self.white);
             gl.delete_program(self.program);
         }
@@ -877,6 +997,13 @@ impl Renderer {
             let t = unsafe { upload_texture(gl, img)? };
             self.textures.insert(path.clone(), t);
         }
+        let size = (0..3)
+            .map(|k| sc.bb_max[k] - sc.bb_min[k])
+            .fold(0.0f32, f32::max)
+            .max(0.5);
+        let total: usize = sc.parts.iter().map(|p| p.positions.len()).sum();
+        // At most about 300,000 normal lines in all.
+        let step = total.div_ceil(300_000).max(1);
         for (pi, p) in sc.parts.iter().enumerate() {
             let n = p.positions.len();
             if n < 3 {
@@ -900,6 +1027,23 @@ impl Renderer {
                 }
             }
             let (vao, vbo) = unsafe { make_vao(gl, &v)? };
+            let mut nl: Vec<f32> = Vec::new();
+            if !p.normals.is_empty() {
+                let len = size * 0.012;
+                for i in (0..n).step_by(step) {
+                    let a = p.positions[i];
+                    let d = p.normals[i];
+                    let b = [a[0] + d[0] * len, a[1] + d[1] * len, a[2] + d[2] * len];
+                    nl.extend_from_slice(&[a[0], a[1], a[2], 0.3, 0.6, 1.0, 0.0, 0.0]);
+                    nl.extend_from_slice(&[b[0], b[1], b[2], 0.3, 0.6, 1.0, 0.0, 0.0]);
+                }
+            }
+            let normal_lines = if nl.is_empty() {
+                None
+            } else {
+                let (a, b) = unsafe { make_vao(gl, &nl)? };
+                Some((a, b, (nl.len() / 8) as i32))
+            };
             let mat = p.material.map(|i| &sc.materials[i]);
             self.parts.push(GpuPart {
                 vao,
@@ -912,6 +1056,8 @@ impl Renderer {
                 light: p.light,
                 emissive_color: mat.map_or([1.0; 3], |m| m.emissive_color),
                 interior: mat.is_some_and(|m| m.interior),
+                mga: mat.and_then(|m| m.mga.clone()),
+                normal_lines,
                 mesh_path: p.mesh_path.clone(),
                 material_path: mat.map(|m| m.path.clone()),
                 centre,
@@ -935,6 +1081,16 @@ impl Renderer {
             gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
             gl.uniform_3_f32(u("u_eye").as_ref(), f.eye[0], f.eye[1], f.eye[2]);
             gl.uniform_1_i32(u("u_tex").as_ref(), 0);
+            gl.uniform_1_i32(u("u_mga").as_ref(), 1);
+            gl.uniform_1_i32(u("u_mode").as_ref(), 0);
+            gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
+            gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
+            gl.uniform_1_f32(
+                u("u_ao").as_ref(),
+                if f.view.ambient_occlusion { 1.0 } else { 0.0 },
+            );
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
             gl.active_texture(glow::TEXTURE0);
             let pulse = 0.25 + 0.15 * (f.time * 4.0).sin();
 
@@ -955,6 +1111,66 @@ impl Renderer {
                 }
             }
 
+            let pose_of = |p: &GpuPart| {
+                f.pose
+                    .as_ref()
+                    .and_then(|ps| ps.get(p.part))
+                    .copied()
+                    .unwrap_or(IDENTITY_F32)
+            };
+
+            // Ground shadow: every part squashed onto the ground along the sun.
+            // Writing depth with LESS keeps overlapping parts from darkening twice.
+            let shaded = matches!(
+                f.view.mode,
+                ViewMode::Lit | ViewMode::Geometry | ViewMode::Flat
+            );
+            if f.view.shadow && shaded {
+                let (lx, ly, lz) = (0.45f32, 0.35f32, 0.82f32);
+                let flatten: [f32; 16] = [
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    -lx / lz,
+                    -ly / lz,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.002,
+                    1.0,
+                ];
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.depth_func(glow::LESS);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+                gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_alpha_min").as_ref(), -1.0);
+                gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+                let a = if f.lights.night { 0.2 } else { 0.5 };
+                gl.uniform_4_f32(u("u_tint").as_ref(), 0.0, 0.0, 0.0, a);
+                for p in self.parts.iter().filter(|p| p.light.is_none()) {
+                    let m = mul(&flatten, &pose_of(p));
+                    gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
+                    gl.bind_vertex_array(Some(p.vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
+                }
+                gl.depth_func(glow::LEQUAL);
+                gl.disable(glow::BLEND);
+            }
+
+            gl.uniform_1_i32(u("u_mode").as_ref(), f.view.mode.code());
+            let wire = f.view.mode == ViewMode::Wire && !self.is_es;
+            if wire {
+                gl.polygon_mode(glow::FRONT_AND_BACK, glow::LINE);
+            }
             gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
             gl.uniform_1_f32(u("u_sun").as_ref(), if f.lights.night { 0.22 } else { 1.0 });
             let tex_of = |p: &GpuPart| {
@@ -999,17 +1215,19 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_lit").as_ref(), lit);
                 gl.uniform_3_f32(u("u_extra").as_ref(), extra[0], extra[1], extra[2]);
                 gl.uniform_4_f32(u("u_tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
+                let mga = p.mga.as_ref().and_then(|t| self.textures.get(t)).copied();
+                gl.uniform_1_f32(
+                    u("u_has_mga").as_ref(),
+                    if mga.is_some() { 1.0 } else { 0.0 },
+                );
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(mga.unwrap_or(self.white)));
+                gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
                 gl.uniform_1_f32(u("u_glow").as_ref(), if lit_up { pulse } else { 0.0 });
                 gl.uniform_1_f32(u("u_alpha_min").as_ref(), alpha.0);
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), alpha.1);
-                let m = f
-                    .pose
-                    .as_ref()
-                    .and_then(|ps| ps.get(p.part))
-                    .copied()
-                    .unwrap_or(IDENTITY_F32);
-                gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
+                gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose_of(p));
                 gl.bind_vertex_array(Some(p.vao));
                 gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
             };
@@ -1047,6 +1265,34 @@ impl Renderer {
             gl.depth_mask(false);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
             glass.into_iter().for_each(|p| draw(p, (0.004, 0.98)));
+            if wire {
+                gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
+            }
+            gl.disable(glow::BLEND);
+            gl.depth_mask(true);
+
+            // Overlays: vertex normals (with depth), then guides on top of everything.
+            gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
+            if f.view.normals {
+                for p in &self.parts {
+                    if let Some((vao, _, n)) = &p.normal_lines {
+                        gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose_of(p));
+                        gl.bind_vertex_array(Some(*vao));
+                        gl.draw_arrays(glow::LINES, 0, *n);
+                    }
+                }
+            }
+            if let (Some((vao, vbo)), false) = (&self.lines, f.lines.is_empty()) {
+                gl.disable(glow::DEPTH_TEST);
+                gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &IDENTITY_F32);
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(*vbo));
+                let bytes: Vec<u8> = f.lines.iter().flat_map(|x| x.to_le_bytes()).collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                gl.bind_vertex_array(Some(*vao));
+                gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 8) as i32);
+            }
+            gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
 
             gl.depth_mask(true);
             gl.disable(glow::DEPTH_TEST);
@@ -1127,6 +1373,24 @@ unsafe fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture
 }
 
 // ----- Small column-major matrix helpers -----
+
+/// Where a model-space point lands on screen, if it's in front of the camera.
+fn project(view_proj: &[f32; 16], p: [f32; 3], rect: egui::Rect) -> Option<egui::Pos2> {
+    let m = view_proj;
+    let c: [f32; 4] =
+        std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+    if c[3] <= 1e-4 {
+        return None;
+    }
+    let (x, y) = (c[0] / c[3], c[1] / c[3]);
+    if !(-1.0..=1.0).contains(&x) || !(-1.0..=1.0).contains(&y) {
+        return None;
+    }
+    Some(egui::pos2(
+        rect.left() + (x * 0.5 + 0.5) * rect.width(),
+        rect.top() + (0.5 - y * 0.5) * rect.height(),
+    ))
+}
 
 fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut o = [0.0; 16];

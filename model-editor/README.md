@@ -91,8 +91,12 @@ Opening a model shows the whole thing in the middle of the window, put together 
 way the game does it: every node of the chosen LOD moved into place by its `transf`
 (and its parents'), each mesh part with its own material, and each material's base
 colour texture (`.dds` or `.tga`) applied. Wheels and bogies that share one mesh show
-up at each of their positions. Glass and other see-through materials are drawn
-see-through.
+up at each of their positions. See-through materials (`PHYS_TRANSPARENT…`) are
+drawn solid where their texture is opaque and see-through only where its alpha is
+low, so a body that keeps its windows in the same texture looks solid with clear
+windows. If such a texture can't be loaded, the part is drawn solid blue-grey and
+the problem is listed. Cut-out materials (`alpha_test.cutout`, `map_color_alpha`)
+drop the pixels their alpha switches off.
 
 ![3D preview](docs/screenshots/3d-preview.png)
 
@@ -108,6 +112,13 @@ see-through.
   without its `.msh.blob`, a `transf` that's a formula) is listed over the view,
   with the exact path it looked for. The rest of the model is still shown. The
   same lines go into the crash log's action list.
+- **Animation:** when the model's nodes have `animations`, pick an event (doors,
+  lights, `forever`, …) from the list under the toolbar and it plays on the model,
+  with pause, a time slider and loop. `KEYFRAME`, `KEYFRAME_MATRIX` and `FILE_REF`
+  (`.ani` files, also from the base game's archives) all work. How the game
+  combines an animation with the node's own `transf` isn't documented; the preview
+  applies it on top of the node (which the base game's shared light animations
+  need), and reads `rot` as degrees about X, then Y, then Z.
 - **Flip textures:** turns every texture upside down. TF3's texture orientation
   isn't documented and the preview hasn't been checked against real game files
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
@@ -232,8 +243,8 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   them down from the official editor's output.
 - The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
   fails, the error output is what's needed to fix it.
-- The 3D preview hasn't been tried on real TF3 vehicles yet, only on a made-up
-  test bus written in the same format. Texture orientation in particular is a
-  guess (see **Flip textures**).
+- The 3D preview has been checked against a real shipped TF3 model (an asset, not a
+  vehicle), whose decals read correctly without **Flip textures**. Animations were
+  only checked on made-up keyframes.
 - DDS formats the preview can't decode yet (BC6H, a few rare uncompressed ones)
   are listed as problems; that part is drawn plain grey.

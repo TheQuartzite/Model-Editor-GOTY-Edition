@@ -3,7 +3,7 @@
 //! or copy a whole mod into your own mods folder to edit it. The Mod Hub folder is
 //! only ever read.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, Color32, RichText};
@@ -37,6 +37,32 @@ pub struct HubWindow {
     message: Option<(bool, String)>,
     /// Where the last copy went, for "Show in file manager".
     last_copy: Option<PathBuf>,
+    /// Folders offered in the quick-pick menu: (what it is, folder).
+    picks: Vec<(&'static str, PathBuf)>,
+    /// Scroll the copy section into view on the next frame.
+    focus_copy: bool,
+}
+
+/// The staging area(s), your mods folders and the folders you used last, without
+/// repeats, for the quick-pick menu.
+fn quick_picks(cfg: &Config) -> Vec<(&'static str, PathBuf)> {
+    let staging = std::env::var_os("HOME")
+        .map(|h| modio::detect_staging_dirs(Path::new(&h)))
+        .unwrap_or_default();
+    let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
+    let all = staging
+        .into_iter()
+        .map(|d| ("staging area", d))
+        .chain(cfg.mods_dirs.iter().cloned().map(|d| ("mods folder", d)))
+        .chain(cfg.port_dir.iter().cloned().map(|d| ("used last", d)))
+        .chain(cfg.export_dir.iter().cloned().map(|d| ("export folder", d)));
+    for (what, d) in all {
+        let protected = cfg.protected_dirs().iter().any(|p| d.starts_with(p));
+        if !protected && !out.iter().any(|(_, o)| *o == d) {
+            out.push((what, d));
+        }
+    }
+    out
 }
 
 impl HubWindow {
@@ -56,10 +82,22 @@ impl HubWindow {
             job: None,
             message: None,
             last_copy: None,
+            picks: quick_picks(cfg),
+            focus_copy: false,
         };
         w.rescan(cfg);
         if !w.mods.is_empty() {
             w.select(0);
+        }
+        w
+    }
+
+    /// Open on the Mod Hub mod in this folder, if it is one.
+    pub fn for_mod(cfg: &Config, root: &Path) -> Self {
+        let mut w = Self::new(cfg);
+        if let Some(i) = w.mods.iter().position(|m| m.root == root) {
+            w.select(i);
+            w.focus_copy = true;
         }
         w
     }
@@ -154,7 +192,7 @@ impl HubWindow {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            if let Some(e) = self.details(ui, cfg) {
+                            if let Some(e) = self.details(ui) {
                                 event = e;
                             }
                         });
@@ -223,7 +261,7 @@ impl HubWindow {
         }
     }
 
-    fn details(&mut self, ui: &mut egui::Ui, cfg: &Config) -> Option<HubEvent> {
+    fn details(&mut self, ui: &mut egui::Ui) -> Option<HubEvent> {
         let Some(m) = self.current().cloned() else {
             ui.weak("Pick a mod on the left.");
             return None;
@@ -270,7 +308,10 @@ impl HubWindow {
 
         ui.add_space(10.0);
         ui.separator();
-        ui.label(RichText::new("Copy to a folder of your choice").strong());
+        let heading = ui.label(RichText::new("Copy to a folder of your choice").strong());
+        if std::mem::take(&mut self.focus_copy) {
+            heading.scroll_to_me(Some(egui::Align::TOP));
+        }
         ui.weak("Makes an editable copy of the whole mod. The Mod Hub original stays as it is.");
         let mut changed = false;
         egui::Grid::new("hub_port").num_columns(2).show(ui, |ui| {
@@ -291,11 +332,14 @@ impl HubWindow {
                         changed = true;
                     }
                 }
-                if !cfg.mods_dirs.is_empty() {
-                    ui.menu_button("Your mods folders…", |ui| {
-                        for d in &cfg.mods_dirs {
+                if !self.picks.is_empty() {
+                    ui.menu_button("Quick picks…", |ui| {
+                        for (what, d) in &self.picks {
                             let s = d.display().to_string();
-                            if ui.selectable_label(self.dest == s, &s).clicked() {
+                            if ui
+                                .selectable_label(self.dest == s, format!("{s}  ({what})"))
+                                .clicked()
+                            {
                                 self.dest = s;
                                 changed = true;
                                 ui.close();

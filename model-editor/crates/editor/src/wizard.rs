@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 use tf3_formats::livery::{self, LiveryPlan, LiverySpec, Source, TextureChoice};
 use tf3_formats::modjson::suggest_mod_id;
@@ -13,6 +13,7 @@ use tf3_formats::workspace::{ModFolder, Workspace};
 use tf3_formats::write::{ChangeKind, CommitOptions};
 
 use crate::config::Config;
+use crate::theme;
 
 pub const STEPS: [&str; 4] = ["Vehicle", "Name", "Textures", "Review"];
 
@@ -333,21 +334,19 @@ impl Wizard {
                 ui.separator();
                 ui.horizontal(|ui| {
                     let step = self.draft.step;
-                    if ui
-                        .add_enabled(step > 0, egui::Button::new("Back"))
-                        .clicked()
-                    {
+                    if theme::button_ex(ui, "Back", theme::Kind::Normal, step > 0).clicked() {
                         self.go_to(step - 1, ws);
                     }
                     let problems = self.draft.problems(step);
                     if step + 1 < STEPS.len() {
-                        let r = ui.add_enabled(problems.is_empty(), egui::Button::new("Next"));
+                        let r =
+                            theme::button_ex(ui, "Next", theme::Kind::Primary, problems.is_empty());
                         if r.clicked() {
                             self.go_to(step + 1, ws);
                         }
                     }
                     if let Some(p) = problems.first() {
-                        ui.label(RichText::new(p).color(Color32::from_rgb(230, 170, 60)));
+                        ui.label(RichText::new(p).color(theme::p().warn));
                     }
                 });
             });
@@ -373,7 +372,7 @@ impl Wizard {
         ui.label("Pick the vehicle to repaint. The original files are never changed.");
         if self.sources.is_empty() {
             ui.colored_label(
-                Color32::from_rgb(230, 170, 60),
+                theme::p().warn,
                 "No vehicles found. Set the game folder and your mods folders in Settings, or browse for a .mdl file.",
             );
         } else {
@@ -425,7 +424,7 @@ impl Wizard {
             }
         }
         ui.add_space(6.0);
-        if ui.button("Browse for a .mdl file…").clicked() {
+        if theme::button(ui, "Browse for a .mdl file…").clicked() {
             if let Some(f) = rfd::FileDialog::new()
                 .add_filter("TF3 model", &["mdl"])
                 .pick_file()
@@ -487,7 +486,7 @@ impl Wizard {
         ui.horizontal(|ui| {
             ui.label("Folder");
             ui.add(egui::TextEdit::singleline(&mut self.draft.mod_root).desired_width(360.0));
-            if ui.button("Browse…").clicked() {
+            if theme::button(ui, "Browse…").clicked() {
                 let mut d = rfd::FileDialog::new();
                 if let Some(m) = cfg.mods_dirs.first() {
                     d = d.set_directory(m);
@@ -514,7 +513,7 @@ impl Wizard {
                     ui.text_edit_singleline(&mut self.draft.mod_name);
                     ui.end_row();
                 });
-            if ui.button("Fill in from the livery name").clicked() {
+            if theme::button(ui, "Fill in from the livery name").clicked() {
                 let author = suggest_mod_id(&self.draft.author);
                 let stem = if self.draft.file_stem.is_empty() {
                     suggest_mod_id(&self.draft.livery_name)
@@ -547,7 +546,7 @@ impl Wizard {
                 .map(|(r, m)| (r.clone(), m.as_ref().map(Mtl::textures)))
                 .collect::<Vec<_>>(),
             Some(Err(e)) => {
-                ui.colored_label(Color32::LIGHT_RED, e.clone());
+                ui.colored_label(theme::p().err, e.clone());
                 return;
             }
             None => return,
@@ -566,7 +565,7 @@ impl Wizard {
                 .show(ui, |ui| {
                     ui.weak(&key);
                     let Some(textures) = textures else {
-                        ui.colored_label(Color32::LIGHT_RED, "couldn't read this material");
+                        ui.colored_label(theme::p().err, "couldn't read this material");
                         return;
                     };
                     if textures.is_empty() {
@@ -588,7 +587,7 @@ impl Wizard {
                                                     .map(|n| n.to_string_lossy().into_owned())
                                                     .unwrap_or_default(),
                                             )
-                                            .color(Color32::from_rgb(120, 200, 120)),
+                                            .color(theme::p().ok),
                                         );
                                     }
                                     None => {
@@ -596,7 +595,7 @@ impl Wizard {
                                     }
                                 }
                                 ui.horizontal(|ui| {
-                                    if ui.button("Browse…").clicked() {
+                                    if theme::button(ui, "Browse…").clicked() {
                                         if let Some(f) = rfd::FileDialog::new()
                                             .add_filter("Texture", &["dds", "tga"])
                                             .pick_file()
@@ -629,7 +628,7 @@ impl Wizard {
         let plan = match &self.plan {
             Some(Ok(p)) => p,
             Some(Err(e)) => {
-                ui.colored_label(Color32::LIGHT_RED, format!("Can't build the livery: {e}"));
+                ui.colored_label(theme::p().err, format!("Can't build the livery: {e}"));
                 return None;
             }
             None => return None,
@@ -642,9 +641,9 @@ impl Wizard {
             .show(ui, |ui| {
                 for c in &changes {
                     let (txt, col) = match c.kind {
-                        ChangeKind::New => ("new", Color32::from_rgb(120, 200, 120)),
-                        ChangeKind::Modified => ("replace", Color32::from_rgb(230, 170, 60)),
-                        ChangeKind::Unchanged => ("same", Color32::GRAY),
+                        ChangeKind::New => ("new", theme::p().ok),
+                        ChangeKind::Modified => ("replace", theme::p().warn),
+                        ChangeKind::Unchanged => ("same", theme::p().muted),
                     };
                     ui.label(RichText::new(txt).color(col).monospace());
                     let shown = c
@@ -674,13 +673,7 @@ impl Wizard {
         ui.add_space(6.0);
         let can_write = replacing == 0 || self.allow_overwrite;
         let mut event = None;
-        if ui
-            .add_enabled(
-                can_write,
-                egui::Button::new(RichText::new("Write files").strong()),
-            )
-            .clicked()
-        {
+        if theme::button_ex(ui, "Write files", theme::Kind::Primary, can_write).clicked() {
             crashlog::action(format!("livery wizard: write {}", plan.new_model));
             let opts = CommitOptions {
                 allow_overwrite: self.allow_overwrite,
@@ -707,14 +700,7 @@ impl Wizard {
 
     fn show_message(&self, ui: &mut egui::Ui) {
         if let Some((ok, m)) = &self.message {
-            ui.colored_label(
-                if *ok {
-                    Color32::from_rgb(120, 200, 120)
-                } else {
-                    Color32::LIGHT_RED
-                },
-                m,
-            );
+            ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
         }
     }
 }

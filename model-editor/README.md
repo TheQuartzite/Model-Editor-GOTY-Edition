@@ -38,6 +38,16 @@ Steam library and your art files. It never writes inside the game folder.
 
 To run without Flatpak: `cargo run --release -p tf3-model-editor`.
 
+## Packed game files
+
+The game ships the base game, the DLCs and mods it has cooked with `content/` packed
+into `.zip` archives. The editor reads inside them: packed vehicles show up in the
+Livery Wizard, and the 3D preview finds packed meshes, materials and textures. The
+first time a packed file is needed, its whole archive is unpacked once into
+`~/.cache/tf3-model-editor/unpacked/` (unpacked again if the game updates it). That
+folder is only a cache and can be deleted at any time. The game folder is never
+written to.
+
 ## The Livery Wizard
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.

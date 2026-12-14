@@ -483,10 +483,15 @@ fn scope_id(s: &Scope) -> Option<&String> {
 
 /// Every `.mdl` under `vehicle/` in a content folder, as content paths. Used to
 /// list what can be repainted.
+/// Models packed in the game's `.zip` archives are listed too.
 pub fn list_vehicle_models(content_root: &Path) -> Vec<String> {
-    ModFolder::new(content_root.parent().unwrap_or(content_root))
+    let mut v: Vec<String> = ModFolder::new(content_root.parent().unwrap_or(content_root))
         .content_files()
         .into_iter()
+        .chain(crate::archive::packed_files(content_root, "vehicle/"))
         .filter(|f| f.starts_with("vehicle/") && f.ends_with(".mdl"))
-        .collect()
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }

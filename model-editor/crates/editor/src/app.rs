@@ -48,6 +48,8 @@ enum Nav {
     Open(PathBuf),
     Cmd(Cmd),
     AddModsFolder,
+    /// Open the Mod Hub window on this Mod Hub mod, to copy it somewhere editable.
+    CopyHubMod(PathBuf),
 }
 
 struct Palette {
@@ -68,6 +70,8 @@ pub struct App {
     mod_models: Option<(PathBuf, Vec<PathBuf>)>,
     model_filter: String,
     mod_filter: String,
+    /// Mod folder → the name shown for it (modinfo.json name, else modId), read once.
+    mod_names: std::cell::RefCell<std::collections::HashMap<PathBuf, String>>,
     view: PanelView,
     /// Bumped on every validation, so the problems panel can animate a re-run.
     validated_at: u64,
@@ -120,6 +124,7 @@ impl App {
             mod_models: None,
             model_filter: String::new(),
             mod_filter: String::new(),
+            mod_names: Default::default(),
             view: PanelView::Mods,
             validated_at: 0,
             show_problems: true,
@@ -181,6 +186,21 @@ impl App {
 
     fn refresh_workspace(&mut self) {
         self.ws = Self::workspace_for(&self.cfg, self.mod_root.as_deref());
+        self.mod_names.borrow_mut().clear();
+    }
+
+    /// The name to show for a mod folder, rather than a bare mod.io number.
+    fn mod_title(&self, root: &Path) -> String {
+        self.mod_names
+            .borrow_mut()
+            .entry(root.to_path_buf())
+            .or_insert_with(|| tf3_formats::modio::display_name(root))
+            .clone()
+    }
+
+    /// Whether this mod folder is inside the Mod Hub folder (read only).
+    fn is_hub_mod(&self, root: &Path) -> bool {
+        self.cfg.hub_dirs.iter().any(|d| root.starts_with(d))
     }
 
     fn save_config(&mut self) {
@@ -664,6 +684,11 @@ impl App {
                 None
             }
             Nav::Cmd(c) => Some(c),
+            Nav::CopyHubMod(root) => {
+                crashlog::action(format!("copy hub mod from panel: {}", root.display()));
+                self.hub = Some(HubWindow::for_mod(&self.cfg, &root));
+                None
+            }
             Nav::AddModsFolder => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     if !self.cfg.mods_dirs.contains(&d) {
@@ -682,11 +707,7 @@ impl App {
     /// level.
     fn breadcrumb(&self, ui: &mut egui::Ui, nav: &mut Nav) {
         let c = theme::p();
-        let mod_name = self
-            .mod_root
-            .as_ref()
-            .and_then(|r| r.file_name())
-            .map(|n| n.to_string_lossy().into_owned());
+        let mod_name = self.mod_root.as_deref().map(|r| self.mod_title(r));
         let model_name = self
             .model
             .as_ref()
@@ -749,7 +770,14 @@ impl App {
                 mods.push(r.clone());
             }
         }
-        mods.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        let mut mods: Vec<(PathBuf, String)> = mods
+            .into_iter()
+            .map(|p| {
+                let t = self.mod_title(&p);
+                (p, t)
+            })
+            .collect();
+        mods.sort_by_key(|(_, t)| t.to_lowercase());
         theme::section_label(ui, &format!("Mods ({})", mods.len()));
         ui.horizontal(|ui| {
             if theme::button(ui, "Add mods folder…")
@@ -775,24 +803,39 @@ impl App {
             );
         }
         let q = self.mod_filter.to_lowercase();
-        for m in &mods {
-            let name = m
+        for (m, name) in &mods {
+            let folder_name = m
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
+                .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if !q.is_empty() && !name.to_lowercase().contains(&q) {
+            if !q.is_empty() && !name.to_lowercase().contains(&q) && !folder_name.contains(&q) {
                 continue;
             }
-            let folder = m
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let hub = self.is_hub_mod(m);
+            let folder = if hub {
+                "Mod Hub".to_string()
+            } else {
+                m.parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
             ui.horizontal(|ui| {
                 let here = self.mod_root.as_ref() == Some(m);
                 let r = ui
-                    .selectable_label(here, &name)
+                    .selectable_label(here, name)
                     .on_hover_text(m.display().to_string());
+                if hub {
+                    r.context_menu(|ui| {
+                        if ui
+                            .button("Copy to edit it (staging area or mods folder)…")
+                            .clicked()
+                        {
+                            *nav = Nav::CopyHubMod(m.clone());
+                            ui.close();
+                        }
+                    });
+                }
                 if r.clicked() {
                     *nav = if here {
                         Nav::To(PanelView::Models)
@@ -812,6 +855,22 @@ impl App {
         };
         let open_file = self.model.as_ref().map(|m| m.file.clone());
         let mut rescan = false;
+        if self.is_hub_mod(root) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("From the Mod Hub, read only.")
+                        .small()
+                        .color(theme::p().muted),
+                );
+                if theme::button(ui, "Copy to edit…")
+                    .on_hover_text("Copy this mod into your staging area or mods folder, where you can change it")
+                    .clicked()
+                {
+                    *nav = Nav::CopyHubMod(root.clone());
+                }
+            });
+            ui.add_space(4.0);
+        }
         theme::section_label(ui, &format!("Models ({})", models.len()));
         if models.len() > 8 {
             ui.add(

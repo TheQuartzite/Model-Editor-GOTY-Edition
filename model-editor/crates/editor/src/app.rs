@@ -45,6 +45,9 @@ pub struct App {
     /// Texture chosen in the details panel, for "open in art app".
     selected_texture: Option<PathBuf>,
     report: Option<Report>,
+    /// The open mod's .mdl files, scanned once per mod.
+    mod_models: Option<(PathBuf, Vec<PathBuf>)>,
+    model_filter: String,
     /// Bumped on every validation, so the problems panel can animate a re-run.
     validated_at: u64,
     show_problems: bool,
@@ -85,6 +88,8 @@ impl App {
             selection: Selection::None,
             selected_texture: None,
             report: None,
+            mod_models: None,
+            model_filter: String::new(),
             validated_at: 0,
             show_problems: true,
             palette: None,
@@ -527,111 +532,242 @@ impl App {
     }
 
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
+        // The mod's model list is scanned once per mod (and on Rescan).
+        if let Some(root) = &self.mod_root {
+            if self.mod_models.as_ref().map(|(r, _)| r) != Some(root) {
+                self.mod_models = Some((root.clone(), scan_models(root)));
+            }
+        } else {
+            self.mod_models = None;
+        }
+        let mut open = None;
         egui::Panel::left("tree")
             .resizable(true)
             .default_size(300.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| {
+                // One line per row: long paths are cut short, the full one shows on hover.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 theme::section_label(ui, "Sheet 01 · Model");
                 ui.add_space(2.0);
-                let Some(m) = &self.model else {
-                    ui.weak("No model open.");
-                    if let Some(root) = &self.mod_root {
-                        ui.weak(format!("Mod: {}", root.display()));
-                    }
-                    return;
-                };
-                ui.label(
-                    RichText::new(
-                        m.file
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                    )
-                    .family(theme::semibold())
-                    .size(14.5)
-                    .color(theme::p().text),
-                );
-                if let Some(at) = &m.at {
-                    ui.weak(at.to_string());
-                }
-                let mdl = match &m.mdl {
-                    Ok(mdl) => mdl,
-                    Err(e) => {
-                        ui.colored_label(theme::p().err, format!("Can't read this model: {e}"));
-                        return;
-                    }
-                };
-                if let Some(n) = mdl.name() {
-                    ui.label(format!("Name: {n}"));
-                }
-                let (from, to) = mdl.availability();
-                if from.is_some() || to.is_some() {
-                    let y = |v: Option<f64>| {
-                        v.filter(|v| *v > 0.0)
-                            .map_or("–".to_string(), |v| v.to_string())
-                    };
-                    ui.label(format!("Available: {} to {}", y(from), y(to)));
-                }
-                if !mdl.is_tf3() {
-                    ui.colored_label(theme::p().warn, "TF2 format (no version = 2)");
-                }
-                ui.separator();
-                let meshes = mdl.mesh_refs();
-                let mats = mdl.material_refs();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for lod in mdl.lods() {
-                            let range = |v: Option<f64>| v.map_or("?".into(), |v| v.to_string());
-                            egui::CollapsingHeader::new(format!(
-                                "LOD {}  ({}–{} m)",
-                                lod.index,
-                                range(lod.visible_from),
-                                range(lod.visible_to)
-                            ))
-                            .default_open(lod.index == 0)
-                            .show(ui, |ui| {
-                                for mesh in meshes.iter().filter(|r| r.lod == lod.index) {
-                                    egui::CollapsingHeader::new(&mesh.node_path)
-                                        .id_salt((lod.index, &mesh.node_path))
-                                        .default_open(true)
-                                        .show(ui, |ui| {
-                                            let sel = Selection::Mesh(mesh.path.clone());
-                                            if ui
-                                                .selectable_label(
-                                                    self.selection == sel,
-                                                    format!("Mesh  {}", mesh.path),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.selection = sel;
-                                            }
-                                            for mat in mats.iter().filter(|r| {
-                                                r.lod == lod.index && r.node_path == mesh.node_path
-                                            }) {
-                                                let sel = Selection::Material(mat.path.clone());
-                                                if ui
-                                                    .selectable_label(
-                                                        self.selection == sel,
-                                                        format!(
-                                                            "Material {}  {}",
-                                                            mat.slot + 1,
-                                                            mat.path
-                                                        ),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.selection = sel;
-                                                    self.selected_texture = None;
-                                                }
-                                            }
-                                        });
-                                }
-                            });
+                        if let Some(p) = self.models_list(ui) {
+                            open = Some(p);
                         }
+                        if self.model.is_none() {
+                            if self.mod_root.is_none() {
+                                ui.weak("No model open.");
+                                ui.weak("Open a mod folder to list its models, or open a model.");
+                            }
+                            return;
+                        }
+                        self.model_summary(ui);
                     });
             });
+        if let Some(p) = open {
+            self.open_path(&p);
+        }
+    }
+
+    /// The models in the open mod. Open while nothing is loaded, folded away once a
+    /// model is open. Returns a model to open.
+    fn models_list(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
+        let (root, models) = self.mod_models.as_ref()?;
+        let mod_name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let open_file = self.model.as_ref().map(|m| m.file.clone());
+        let mut chosen = None;
+        let mut rescan = false;
+        // A new id each time the open model changes, so the list folds itself away
+        // when a model opens and comes back when none is.
+        egui::CollapsingHeader::new(
+            RichText::new(format!("Models in {mod_name}  ({})", models.len())).strong(),
+        )
+        .id_salt(("mod-models", &open_file))
+        .default_open(open_file.is_none())
+        .show(ui, |ui| {
+            if models.len() > 8 {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.model_filter)
+                        .hint_text("Filter models")
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            if models.is_empty() {
+                ui.weak("No .mdl files under content/.");
+            }
+            let q = self.model_filter.to_lowercase();
+            let content = root.join("content");
+            for m in models {
+                let rel = m.strip_prefix(&content).unwrap_or(m);
+                let rel_s = rel.to_string_lossy();
+                if !q.is_empty() && !rel_s.to_lowercase().contains(&q) {
+                    continue;
+                }
+                let stem = m
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let folder = rel
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.horizontal(|ui| {
+                    let r = ui
+                        .selectable_label(open_file.as_ref() == Some(m), stem)
+                        .on_hover_text(rel_s.as_ref());
+                    if r.clicked() {
+                        chosen = Some(m.clone());
+                    }
+                    ui.label(RichText::new(folder).small().color(theme::p().muted));
+                });
+            }
+            if theme::button(ui, "Rescan").clicked() {
+                rescan = true;
+            }
+        });
+        if rescan {
+            self.mod_models = None;
+        }
+        ui.add_space(4.0);
+        chosen
+    }
+
+    /// The open model, compact: its name, the materials a repaint touches, and the
+    /// individual meshes folded away until asked for.
+    fn model_summary(&mut self, ui: &mut egui::Ui) {
+        let Some(m) = &self.model else { return };
+        ui.separator();
+        ui.label(
+            RichText::new(
+                m.file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+            .family(theme::semibold())
+            .size(14.5)
+            .color(theme::p().text),
+        );
+        if let Some(at) = &m.at {
+            let at = at.to_string();
+            ui.label(RichText::new(&at).small().color(theme::p().muted))
+                .on_hover_text(at);
+        }
+        let mdl = match &m.mdl {
+            Ok(mdl) => mdl,
+            Err(e) => {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.colored_label(theme::p().err, format!("Can't read this model: {e}"));
+                return;
+            }
+        };
+        let mut facts = Vec::new();
+        if let Some(n) = mdl.name() {
+            facts.push(n.to_string());
+        }
+        let (from, to) = mdl.availability();
+        let year = |v: Option<f64>| v.filter(|v| *v > 0.0).map(|v| v.to_string());
+        match (year(from), year(to)) {
+            (Some(a), Some(b)) => facts.push(format!("{a}–{b}")),
+            (Some(a), None) => facts.push(format!("from {a}")),
+            (None, Some(b)) => facts.push(format!("until {b}")),
+            (None, None) => {}
+        }
+        if !facts.is_empty() {
+            ui.label(facts.join(" · "));
+        }
+        if !mdl.is_tf3() {
+            ui.colored_label(theme::p().warn, "TF2 format (no version = 2)");
+        }
+        let meshes = mdl.mesh_refs();
+        let mats = mdl.material_refs();
+
+        // Materials: what a repaint changes, each listed once.
+        ui.add_space(6.0);
+        let mut uniq: Vec<(String, usize)> = Vec::new();
+        for r in &mats {
+            match uniq.iter_mut().find(|(p, _)| *p == r.path) {
+                Some((_, n)) => *n += 1,
+                None => uniq.push((r.path.clone(), 1)),
+            }
+        }
+        theme::section_label(ui, &format!("Materials ({})", uniq.len()));
+        for (path, uses) in &uniq {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            ui.horizontal(|ui| {
+                let sel = Selection::Material(path.clone());
+                let r = ui
+                    .selectable_label(self.selection == sel, name)
+                    .on_hover_text(path);
+                if r.clicked() {
+                    self.selection = sel;
+                    self.selected_texture = None;
+                }
+                ui.label(
+                    RichText::new(format!("{uses} part{}", if *uses == 1 { "" } else { "s" }))
+                        .small()
+                        .color(theme::p().muted),
+                );
+            });
+        }
+
+        // Meshes: folded away, one line each, for finding a specific part.
+        ui.add_space(6.0);
+        let lods = mdl.lods();
+        let total = meshes.len();
+        egui::CollapsingHeader::new(
+            RichText::new(format!("Meshes ({total} across {} LOD)", lods.len())).strong(),
+        )
+        .id_salt("meshes")
+        .default_open(false)
+        .show(ui, |ui| {
+            for lod in &lods {
+                let range = |v: Option<f64>| v.map_or("?".into(), |v| v.to_string());
+                let parts: Vec<_> = meshes.iter().filter(|r| r.lod == lod.index).collect();
+                egui::CollapsingHeader::new(format!(
+                    "LOD {}  {}–{} m  ·  {} parts",
+                    lod.index,
+                    range(lod.visible_from),
+                    range(lod.visible_to),
+                    parts.len()
+                ))
+                .id_salt(("lod", lod.index))
+                .default_open(lods.len() == 1)
+                .show(ui, |ui| {
+                    for mesh in parts {
+                        // The last node name is enough to tell parts apart; the
+                        // full path is in the tooltip.
+                        let node = mesh.node_path.rsplit('/').next().unwrap_or(&mesh.node_path);
+                        let file = mesh.path.rsplit('/').next().unwrap_or(&mesh.path);
+                        let used: Vec<&str> = mats
+                            .iter()
+                            .filter(|r| r.lod == lod.index && r.node_path == mesh.node_path)
+                            .map(|r| r.path.as_str())
+                            .collect();
+                        ui.horizontal(|ui| {
+                            let sel = Selection::Mesh(mesh.path.clone());
+                            let r = ui
+                                .selectable_label(self.selection == sel, node)
+                                .on_hover_text(format!(
+                                    "{}\n{}\nMaterials: {}",
+                                    mesh.node_path,
+                                    mesh.path,
+                                    used.join(", ")
+                                ));
+                            if r.clicked() {
+                                self.selection = sel;
+                            }
+                            ui.label(RichText::new(file).small().color(theme::p().muted));
+                        });
+                    }
+                });
+            }
+        });
     }
 
     /// The 3D preview fills the middle of the window.
@@ -998,6 +1134,29 @@ impl eframe::App for App {
             w.autosave(&config::autosave_path());
         }
     }
+}
+
+/// Every .mdl file under the mod's content folder, sorted by path.
+fn scan_models(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if depth < 12 {
+                    walk(&p, out, depth + 1);
+                }
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mdl")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root.join("content"), &mut out, 0);
+    out.sort();
+    out
 }
 
 fn hash(v: &impl std::hash::Hash) -> u64 {

@@ -13,6 +13,8 @@ pub struct Config {
     pub game_dir: Option<PathBuf>,
     /// Folders that hold mods (each a folder with mod.json).
     pub mods_dirs: Vec<PathBuf>,
+    /// The in-game Mod Hub's mod.io folders. Read only: the game manages them.
+    pub hub_dirs: Vec<PathBuf>,
     /// Your name, credited as creator in new mods.
     pub author: String,
     /// Command that opens a texture in the art app; the file path is added at the end.
@@ -63,12 +65,21 @@ impl Config {
         if cfg.game_dir.is_none() {
             cfg.game_dir = detect_game_dir();
         }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         if cfg.mods_dirs.is_empty() {
+            if let Some(h) = &home {
+                cfg.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(h);
+            }
             if let Some(g) = &cfg.game_dir {
                 let mods = g.join("mods");
                 if mods.is_dir() {
                     cfg.mods_dirs.push(mods);
                 }
+            }
+        }
+        if cfg.hub_dirs.is_empty() {
+            if let Some(h) = &home {
+                cfg.hub_dirs = tf3_formats::modio::detect_dirs(h);
             }
         }
         cfg
@@ -83,6 +94,15 @@ impl Config {
         tf3_formats::write::write_atomic(path, text.as_bytes())
     }
 
+    /// Folders nothing may ever be written into: the game install and the Mod Hub.
+    pub fn protected_dirs(&self) -> Vec<PathBuf> {
+        self.game_dir
+            .iter()
+            .chain(self.hub_dirs.iter())
+            .cloned()
+            .collect()
+    }
+
     pub fn add_recent(&mut self, p: &Path) {
         self.recent.retain(|r| r != p);
         self.recent.insert(0, p.to_path_buf());
@@ -93,12 +113,7 @@ impl Config {
 /// Look in the usual Steam locations on Linux (native and Flatpak Steam).
 pub fn detect_game_dir() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
-    let steam_roots = [
-        home.join(".local/share/Steam"),
-        home.join(".steam/steam"),
-        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
-    ];
-    for root in steam_roots {
+    for root in tf3_formats::modio::steam_roots(&home) {
         for name in ["Transport Fever 3", "TransportFever3"] {
             let dir = root.join("steamapps/common").join(name);
             if dir.join("base/content").is_dir() {

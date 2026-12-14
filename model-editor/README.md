@@ -38,6 +38,16 @@ Steam library and your art files. It never writes inside the game folder.
 
 To run without Flatpak: `cargo run --release -p tf3-model-editor`.
 
+## Packed game files
+
+The game ships the base game, the DLCs and mods it has cooked with `content/` packed
+into `.zip` archives. The editor reads inside them: packed vehicles show up in the
+Livery Wizard, and the 3D preview finds packed meshes, materials and textures. The
+first time a packed file is needed, its whole archive is unpacked once into
+`~/.cache/tf3-model-editor/unpacked/` (unpacked again if the game updates it). That
+folder is only a cache and can be deleted at any time. The game folder is never
+written to.
+
 ## The Livery Wizard
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
@@ -81,8 +91,12 @@ Opening a model shows the whole thing in the middle of the window, put together 
 way the game does it: every node of the chosen LOD moved into place by its `transf`
 (and its parents'), each mesh part with its own material, and each material's base
 colour texture (`.dds` or `.tga`) applied. Wheels and bogies that share one mesh show
-up at each of their positions. Glass and other see-through materials are drawn
-see-through.
+up at each of their positions. See-through materials (`PHYS_TRANSPARENT…`) are
+drawn solid where their texture is opaque and see-through only where its alpha is
+low, so a body that keeps its windows in the same texture looks solid with clear
+windows. If such a texture can't be loaded, the part is drawn solid blue-grey and
+the problem is listed. Cut-out materials (`alpha_test.cutout`, `map_color_alpha`)
+drop the pixels their alpha switches off.
 
 ![3D preview](docs/screenshots/3d-preview.png)
 
@@ -98,6 +112,39 @@ see-through.
   without its `.msh.blob`, a `transf` that's a formula) is listed over the view,
   with the exact path it looked for. The rest of the model is still shown. The
   same lines go into the crash log's action list.
+- **Animation:** when the model's nodes have `animations`, pick an event (doors,
+  lights, `forever`, …) from the list under the toolbar and it plays on the model,
+  with pause, a time slider and loop. `KEYFRAME`, `KEYFRAME_MATRIX` and `FILE_REF`
+  (`.ani` files, also from the base game's archives) all work. How the game
+  combines an animation with the node's own `transf` isn't documented; the preview
+  applies it on top of the node (which the base game's shared light animations
+  need), and reads `rot` as degrees about X, then Y, then Z.
+- **View:** buttons under the toolbar switch between **Lit** (textured and
+  shaded), **Geometry** (plain grey), **Wire** (edges; not on OpenGL ES drivers),
+  **Flat** (textures without shading), **Normals** (surface direction as colour)
+  and the three channels of the metal/gloss/AO map (**Metal**, **Gloss**, **AO**).
+  **AO** darkens by the ambient occlusion baked into each material's
+  `map_metal_gloss_ao`; **Shadow** draws a ground shadow under the model.
+- **Options…** opens a window like the official editor's. *Rendering*: axes,
+  nodes, node names, bounding box (`boundingInfo`), extent box (the geometry),
+  collider, seat, entrance, light source and particle locators, waterline and
+  vertex normals. *Graphics*: ambient occlusion, ground shadow and anti-aliasing
+  (2×/4×/8×, after a restart; if the driver refuses it the editor opens without).
+  These are saved in `~/.config/tf3-model-editor/view.json`. Not there yet: cargo
+  bays and slots, axles/wheels, bogies, label outlines and tangents.
+- **Lights:** light parts (materials of an `EMISSIVE` type, such as the base
+  game's `vehicle/<type>/emissive/*.mtl`) glow in their colour. A Lights row has a
+  switch for each kind the model has: headlights, tail lights, brake lights,
+  blinkers (they blink), interior and other. **Night** darkens everything else
+  so the lights stand out. Interior lighting brightens surfaces whose material
+  has the interior bit (32) in `light_receiver.lightMask`. TF3 doesn't say which
+  light is which, so the preview guesses from node, mesh and material names and
+  the events that switch them (`headlights`, `train_red_lights.mtl`,
+  `brake_lights_on`, `back_forward_parts_on`…). `tf3me scene` shows the guess.
+- **Base colour:** the preview uses `map_albedo_opacity`, `map_albedo`,
+  `map_albedo_gloss`, `map_color_alpha` or `map_color`, or failing those any
+  `map_albedo…`/`map_color…` slot. A material without one is listed as a problem
+  with the slots it does have.
 - **Flip textures:** turns every texture upside down. TF3's texture orientation
   isn't documented and the preview hasn't been checked against real game files
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
@@ -222,8 +269,8 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   them down from the official editor's output.
 - The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
   fails, the error output is what's needed to fix it.
-- The 3D preview hasn't been tried on real TF3 vehicles yet, only on a made-up
-  test bus written in the same format. Texture orientation in particular is a
-  guess (see **Flip textures**).
+- The 3D preview has been checked against a real shipped TF3 model (an asset, not a
+  vehicle), whose decals read correctly without **Flip textures**. Animations were
+  only checked on made-up keyframes.
 - DDS formats the preview can't decode yet (BC6H, a few rare uncompressed ones)
   are listed as problems; that part is drawn plain grey.

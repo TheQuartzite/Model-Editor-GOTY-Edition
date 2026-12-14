@@ -6,6 +6,8 @@
 //! - [`path`]: TF3's path forms (`tex/a.dds`, `/x`, `::/x`, `mod_id::/x`) and how to
 //!   rewrite them when a file is copied into another mod (the heart of a repaint).
 //! - [`modjson`]: `mod.json` and `_metadata/modinfo.json`.
+//! - [`modio`]: mods installed from the in-game Mod Hub (mod.io), and copying them
+//!   into your own mods folder to edit.
 //! - [`workspace`]: finding files in this mod, the base game and other mods.
 //! - [`anim`]: node animations and `.ani` files, sampled for the preview.
 //! - [`archive`]: files packed in the `.zip` archives the game ships `content/` in.
@@ -19,6 +21,7 @@ pub mod archive;
 pub mod livery;
 pub mod lua;
 pub mod mdl;
+pub mod modio;
 pub mod modjson;
 pub mod msh;
 pub mod mtl;

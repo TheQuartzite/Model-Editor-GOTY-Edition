@@ -14,6 +14,7 @@ use tf3_formats::workspace::{Location, Workspace};
 use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
 use crate::theme;
+use crate::hub::{HubEvent, HubWindow};
 use crate::viewport::{Highlight, Viewport};
 use crate::wizard::{Draft, Wizard, WizardEvent};
 
@@ -55,6 +56,7 @@ pub struct App {
     settings_open: bool,
     settings_text: Option<SettingsForm>,
     wizard: Option<Wizard>,
+    hub: Option<HubWindow>,
     status: String,
     crash_banner: Option<PathBuf>,
     resume_banner: Option<Draft>,
@@ -66,6 +68,7 @@ pub struct App {
 struct SettingsForm {
     game_dir: String,
     mods_dirs: String,
+    hub_dirs: String,
     author: String,
     art_app: String,
     keys: Vec<(Cmd, String)>,
@@ -96,6 +99,7 @@ impl App {
             settings_open: false,
             settings_text: None,
             wizard: None,
+            hub: None,
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
             resume_banner: resume,
@@ -110,6 +114,8 @@ impl App {
                     ..Default::default()
                 });
                 app.wizard = Some(Wizard::new(d, &app.ws));
+            } else if arg == "--hub" {
+                app.hub = Some(HubWindow::new(&app.cfg));
             } else {
                 app.open_path(Path::new(&arg));
             }
@@ -124,6 +130,10 @@ impl App {
         }
         for m in &cfg.mods_dirs {
             ws.add_mods_dir(m);
+        }
+        // After your own mods, so an edited copy wins over the Mod Hub original.
+        for h in &cfg.hub_dirs {
+            ws.add_hub_dir(h);
         }
         ws
     }
@@ -160,6 +170,11 @@ impl App {
             Cmd::OpenMod => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     self.open_path(&d);
+                }
+            }
+            Cmd::ModHub => {
+                if self.hub.is_none() {
+                    self.hub = Some(HubWindow::new(&self.cfg));
                 }
             }
             Cmd::LiveryWizard => {
@@ -348,6 +363,7 @@ impl App {
                 ui.menu_button("File", |ui| {
                     item(ui, Cmd::OpenModel, &mut cmd);
                     item(ui, Cmd::OpenMod, &mut cmd);
+                    item(ui, Cmd::ModHub, &mut cmd);
                     ui.menu_button("Recent", |ui| {
                         if recent.is_empty() {
                             ui.weak("nothing yet");
@@ -960,6 +976,13 @@ impl App {
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
+            hub_dirs: self
+                .cfg
+                .hub_dirs
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
             author: self.cfg.author.clone(),
             art_app: self.cfg.art_app.clone(),
             keys: Cmd::ALL
@@ -1004,6 +1027,24 @@ impl App {
                                         form.mods_dirs.push('\n');
                                     }
                                     form.mods_dirs.push_str(&d.display().to_string());
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Mod Hub (mod.io)\nfolders, read only");
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut form.hub_dirs)
+                                    .desired_rows(2)
+                                    .desired_width(300.0)
+                                    .hint_text("~/mod.io/common/10640/mods"),
+                            );
+                            if ui.button("Add folder…").clicked() {
+                                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                    if !form.hub_dirs.is_empty() {
+                                        form.hub_dirs.push('\n');
+                                    }
+                                    form.hub_dirs.push_str(&d.display().to_string());
                                 }
                             }
                         });
@@ -1054,6 +1095,13 @@ impl App {
                 .filter(|l| !l.is_empty())
                 .map(PathBuf::from)
                 .collect();
+            self.cfg.hub_dirs = f
+                .hub_dirs
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect();
             self.cfg.author = f.author.trim().to_string();
             self.cfg.art_app = f.art_app.trim().to_string();
             self.cfg.keybindings = f
@@ -1095,6 +1143,7 @@ impl eframe::App for App {
             self.run(c, &ctx);
         }
         self.settings_window(&ctx);
+        self.hub_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {
@@ -1164,6 +1213,53 @@ fn hash(v: &impl std::hash::Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
+}
+
+impl App {
+    fn hub_window(&mut self, ctx: &egui::Context) {
+        let Some(h) = self.hub.as_mut() else {
+            return;
+        };
+        let event = h.show(ctx, &self.cfg);
+        match event {
+            HubEvent::None => {}
+            HubEvent::Close => self.hub = None,
+            HubEvent::OpenModel(p) => self.open_path(&p),
+            HubEvent::Repaint(model) => {
+                if self.wizard.is_some() {
+                    self.status = "Finish or close the Livery Wizard that's open first.".into();
+                    return;
+                }
+                let d = Draft {
+                    author: self.cfg.author.clone(),
+                    model,
+                    ..Default::default()
+                };
+                self.wizard = Some(Wizard::new(d, &self.ws));
+            }
+            HubEvent::SetHubDir(d) => {
+                self.cfg.hub_dirs = vec![d];
+                self.save_config();
+                self.refresh_workspace();
+                if let Some(h) = self.hub.as_mut() {
+                    h.rescan(&self.cfg);
+                }
+            }
+            HubEvent::Ported(dest) => {
+                // Remember the folder for next time, and make sure the editor
+                // looks for mods there.
+                if let Some(parent) = dest.parent() {
+                    self.cfg.port_dir = Some(parent.to_path_buf());
+                    if !self.cfg.mods_dirs.iter().any(|d| d == parent) {
+                        self.cfg.mods_dirs.push(parent.to_path_buf());
+                    }
+                    self.save_config();
+                }
+                self.open_path(&dest);
+                self.status = format!("Copied the Mod Hub mod to {}", dest.display());
+            }
+        }
+    }
 }
 
 fn describe_path(p: &str) -> String {

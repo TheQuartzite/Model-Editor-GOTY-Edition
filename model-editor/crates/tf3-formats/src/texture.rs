@@ -1,7 +1,9 @@
 //! Loading `.dds` and `.tga` textures into plain RGBA8 pixels for the 3D preview.
 //!
 //! Formats seen in the base game: DDS BC1, BC2, BC3, BC4, BC5, BC7, uncompressed
-//! BGRA8/RGBA8/R8, and TGA types 2, 3, 10 and 11. Only the top mip level is read.
+//! BGRA8/RGBA8/R8, and TGA types 2, 3, 10 and 11. Older (TF2-era) files also use
+//! 24-bit RGB, 16-bit (565, 1555, 4444), luminance and alpha-only DDS, which are
+//! read from their bit masks. Only the top mip level is read.
 //! Rows come out top row first, exactly as stored.
 
 use std::fmt;
@@ -30,10 +32,51 @@ enum DdsFormat {
     Bc4,
     Bc5,
     Bc7,
-    Bgra8,
-    Rgba8,
-    Bgrx8,
-    R8,
+    /// Uncompressed: bits per pixel and the red, green, blue and alpha masks.
+    /// A luminance format has green and blue masks equal to its red one.
+    Masked {
+        bits: u32,
+        masks: [u32; 4],
+    },
+}
+
+const BGRA8: DdsFormat = DdsFormat::Masked {
+    bits: 32,
+    masks: [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000],
+};
+const BGRX8: DdsFormat = DdsFormat::Masked {
+    bits: 32,
+    masks: [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0],
+};
+const RGBA8: DdsFormat = DdsFormat::Masked {
+    bits: 32,
+    masks: [0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000],
+};
+const R8: DdsFormat = DdsFormat::Masked {
+    bits: 8,
+    masks: [0xff, 0xff, 0xff, 0],
+};
+
+/// Pull the bits under `mask` out of `v`, scaled to 0..=255.
+fn channel(v: u32, mask: u32) -> Option<u8> {
+    if mask == 0 {
+        return None;
+    }
+    let shift = mask.trailing_zeros();
+    let max = mask >> shift;
+    let x = (v & mask) >> shift;
+    Some(((x as u64 * 255 + max as u64 / 2) / max as u64) as u8)
+}
+
+fn fourcc_format(fourcc: &[u8]) -> Option<DdsFormat> {
+    Some(match fourcc {
+        b"DXT1" => DdsFormat::Bc1,
+        b"DXT2" | b"DXT3" => DdsFormat::Bc2,
+        b"DXT4" | b"DXT5" => DdsFormat::Bc3,
+        b"ATI1" | b"BC4U" | b"BC4S" => DdsFormat::Bc4,
+        b"ATI2" | b"BC5U" | b"BC5S" | b"A2XY" => DdsFormat::Bc5,
+        _ => return None,
+    })
 }
 
 /// Load a texture. If `path` is missing but the same name with the other
@@ -97,13 +140,10 @@ pub fn decode_dds(b: &[u8]) -> Result<Rgba, String> {
     let bits = u32_at(b, 88);
     let (rmask, amask) = (u32_at(b, 92), u32_at(b, 104));
     let mut data_at = 128;
-    let fmt = if pf_flags & 0x4 != 0 {
+    // Some old exporters set a FourCC but forget the flag that says so.
+    let has_fourcc = pf_flags & 0x4 != 0 || fourcc_format(fourcc).is_some() || fourcc == b"DX10";
+    let fmt = if has_fourcc {
         match fourcc {
-            b"DXT1" => DdsFormat::Bc1,
-            b"DXT2" | b"DXT3" => DdsFormat::Bc2,
-            b"DXT4" | b"DXT5" => DdsFormat::Bc3,
-            b"ATI1" | b"BC4U" => DdsFormat::Bc4,
-            b"ATI2" | b"BC5U" => DdsFormat::Bc5,
             b"DX10" => {
                 if b.len() < 148 {
                     return Err("DDS DX10 header is cut short".into());
@@ -114,13 +154,25 @@ pub fn decode_dds(b: &[u8]) -> Result<Rgba, String> {
                     70..=72 => DdsFormat::Bc1,
                     73..=75 => DdsFormat::Bc2,
                     76..=78 => DdsFormat::Bc3,
-                    79 | 80 => DdsFormat::Bc4,
-                    82 | 83 => DdsFormat::Bc5,
+                    79..=81 => DdsFormat::Bc4,
+                    82..=84 => DdsFormat::Bc5,
                     97..=99 => DdsFormat::Bc7,
-                    27..=29 => DdsFormat::Rgba8,
-                    87 | 90 | 91 => DdsFormat::Bgra8,
-                    88 | 92 | 93 => DdsFormat::Bgrx8,
-                    60 | 61 | 65 => DdsFormat::R8,
+                    27..=32 => RGBA8,
+                    87 | 90 | 91 => BGRA8,
+                    88 | 92 | 93 => BGRX8,
+                    60..=65 => R8,
+                    85 => DdsFormat::Masked {
+                        bits: 16,
+                        masks: [0xf800, 0x07e0, 0x001f, 0],
+                    },
+                    86 => DdsFormat::Masked {
+                        bits: 16,
+                        masks: [0x7c00, 0x03e0, 0x001f, 0x8000],
+                    },
+                    115 => DdsFormat::Masked {
+                        bits: 16,
+                        masks: [0x0f00, 0x00f0, 0x000f, 0xf000],
+                    },
                     other => {
                         return Err(format!(
                             "DDS uses DXGI format {other}, which the preview can't decode yet"
@@ -128,27 +180,52 @@ pub fn decode_dds(b: &[u8]) -> Result<Rgba, String> {
                     }
                 }
             }
-            other => {
-                return Err(format!(
-                    "DDS uses FourCC '{}', which the preview can't decode yet",
-                    String::from_utf8_lossy(other)
-                ))
+            other => match fourcc_format(other) {
+                Some(f) => f,
+                None => {
+                    let name = if other.iter().all(|c| c.is_ascii_graphic()) {
+                        format!("FourCC '{}'", String::from_utf8_lossy(other))
+                    } else {
+                        format!("format code {}", u32_at(b, 84))
+                    };
+                    return Err(format!(
+                        "DDS uses {name}, which the preview can't decode yet"
+                    ));
+                }
+            },
+        }
+    } else {
+        let (mut gmask, mut bmask) = (u32_at(b, 96), u32_at(b, 100));
+        // A few writers only fill in the red and alpha masks.
+        if bits == 32 && gmask == 0 && bmask == 0 {
+            match rmask {
+                0x00ff_0000 => (gmask, bmask) = (0x0000_ff00, 0x0000_00ff),
+                0x0000_00ff => (gmask, bmask) = (0x0000_ff00, 0x00ff_0000),
+                _ => {}
             }
         }
-    } else if bits == 32 && rmask == 0x00ff_0000 {
-        if amask != 0 {
-            DdsFormat::Bgra8
+        let masks = if pf_flags & 0x2_0000 != 0 {
+            // Luminance (L8, L16, A8L8): grey from the red mask.
+            [
+                rmask,
+                rmask,
+                rmask,
+                if pf_flags & 0x1 != 0 { amask } else { 0 },
+            ]
+        } else if pf_flags & 0x40 == 0 && pf_flags & 0x2 != 0 {
+            // Alpha only (A8): white with that alpha.
+            [0, 0, 0, amask]
+        } else if rmask == 0 && gmask == 0 && bmask == 0 && amask == 0 && bits == 8 {
+            [0xff, 0xff, 0xff, 0]
         } else {
-            DdsFormat::Bgrx8
+            [rmask, gmask, bmask, amask]
+        };
+        if !matches!(bits, 8 | 16 | 24 | 32) || masks.iter().all(|m| *m == 0) {
+            return Err(format!(
+                "uncompressed DDS with {bits} bits per pixel (red mask {rmask:#x}) isn't supported yet"
+            ));
         }
-    } else if bits == 32 && rmask == 0x0000_00ff {
-        DdsFormat::Rgba8
-    } else if bits == 8 {
-        DdsFormat::R8
-    } else {
-        return Err(format!(
-            "uncompressed DDS with {bits} bits per pixel (red mask {rmask:#x}) isn't supported yet"
-        ));
+        DdsFormat::Masked { bits, masks }
     };
     let data = &b[data_at..];
     let (w, h) = (width as usize, height as usize);
@@ -215,22 +292,29 @@ pub fn decode_dds(b: &[u8]) -> Result<Rgba, String> {
             }
         }
     } else {
-        let bpp = if fmt == DdsFormat::R8 { 1 } else { 4 };
+        let DdsFormat::Masked { bits, masks } = fmt else {
+            unreachable!()
+        };
+        let bpp = bits as usize / 8;
         if data.len() < w * h * bpp {
             return Err(format!(
-                "DDS {fmt:?} {width}x{height} needs {} bytes of pixel data but has {}",
+                "uncompressed DDS {width}x{height} at {bits} bits needs {} bytes of pixel data but has {}",
                 w * h * bpp,
                 data.len()
             ));
         }
         for i in 0..w * h {
-            let p = &data[i * bpp..];
-            let px = match fmt {
-                DdsFormat::Bgra8 => [p[2], p[1], p[0], p[3]],
-                DdsFormat::Bgrx8 => [p[2], p[1], p[0], 255],
-                DdsFormat::Rgba8 => [p[0], p[1], p[2], p[3]],
-                _ => [p[0], p[0], p[0], 255],
-            };
+            let p = &data[i * bpp..i * bpp + bpp];
+            let mut v = 0u32;
+            for (k, byte) in p.iter().enumerate() {
+                v |= (*byte as u32) << (8 * k);
+            }
+            let px = [
+                channel(v, masks[0]).unwrap_or(255),
+                channel(v, masks[1]).unwrap_or(255),
+                channel(v, masks[2]).unwrap_or(255),
+                channel(v, masks[3]).unwrap_or(255),
+            ];
             out[i * 4..i * 4 + 4].copy_from_slice(&px);
         }
     }
@@ -292,6 +376,41 @@ mod tests {
         let img = decode_dds(&b).unwrap();
         assert_eq!(img.pixels.len(), 6 * 2 * 4);
         assert_eq!(&img.pixels[20..24], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn decodes_old_uncompressed_layouts() {
+        // 24-bit BGR, as old Paint.NET / GIMP exports wrote it.
+        let mut b = header(2, 1, 0x40, b"\0\0\0\0", 24, 0x00ff_0000, 0);
+        b[96..100].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+        b[100..104].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+        b.extend_from_slice(&[10, 20, 30, 1, 2, 3]);
+        assert_eq!(
+            decode_dds(&b).unwrap().pixels,
+            vec![30, 20, 10, 255, 3, 2, 1, 255]
+        );
+
+        // 16-bit R5G6B5: pure red and pure blue.
+        let mut b = header(2, 1, 0x40, b"\0\0\0\0", 16, 0xf800, 0);
+        b[96..100].copy_from_slice(&0x07e0u32.to_le_bytes());
+        b[100..104].copy_from_slice(&0x001fu32.to_le_bytes());
+        b.extend_from_slice(&[0x00, 0xf8, 0x1f, 0x00]);
+        assert_eq!(
+            decode_dds(&b).unwrap().pixels,
+            vec![255, 0, 0, 255, 0, 0, 255, 255]
+        );
+
+        // A8L8 luminance with alpha.
+        let mut b = header(1, 1, 0x2_0001, b"\0\0\0\0", 16, 0x00ff, 0xff00);
+        b.extend_from_slice(&[100, 50]);
+        assert_eq!(decode_dds(&b).unwrap().pixels, vec![100, 100, 100, 50]);
+
+        // DXT5 with the FourCC flag missing.
+        let mut b = header(4, 4, 0, b"DXT5", 0, 0, 0);
+        b.extend_from_slice(&[
+            255, 255, 0, 0, 0, 0, 0, 0, 0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0,
+        ]);
+        assert_eq!(&decode_dds(&b).unwrap().pixels[0..4], &[255, 0, 0, 255]);
     }
 
     #[test]

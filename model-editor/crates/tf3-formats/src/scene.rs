@@ -628,20 +628,27 @@ fn find(
 ) -> Result<PathBuf, String> {
     let rp = ResPath::parse(written).map_err(|e| format!("\"{written}\": {e}"))?;
     match from_at {
-        Some(at) => match ws.locate(&rp.resolve(&at.content_path, &at.scope)) {
-            Location::Found(p) => Ok(p),
-            Location::Missing(p) => {
-                if crate::validate::swap_texture_ext(&p).is_some_and(|a| a.is_file()) {
-                    Ok(p)
-                } else {
-                    Err(format!(
-                        "\"{written}\" not found (looked for {})",
-                        p.display()
-                    ))
+        Some(at) => {
+            let resolved = rp.resolve(&at.content_path, &at.scope);
+            match ws.locate(&resolved) {
+                Location::Found(p) => Ok(p),
+                Location::Missing(p) => {
+                    if crate::validate::swap_texture_ext(&p).is_some_and(|a| a.is_file()) {
+                        Ok(p)
+                    } else if let Some((p, _)) =
+                        ws.locate_loosely(&resolved, (!rp.absolute).then_some(rp.path.as_str()))
+                    {
+                        Ok(p)
+                    } else {
+                        Err(format!(
+                            "\"{written}\" not found (looked for {})",
+                            p.display()
+                        ))
+                    }
                 }
+                Location::Unknown(why) => Err(format!("\"{written}\" can't be looked up: {why}")),
             }
-            Location::Unknown(why) => Err(format!("\"{written}\" can't be looked up: {why}")),
-        },
+        }
         None => {
             // A loose model outside any mod: relative paths still work.
             if rp.scope == Scope::Current && !rp.absolute {
@@ -811,6 +818,24 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
                 m.albedo = None;
             }
         }
+    }
+
+    // A texture needs texture coordinates to be placed on the mesh.
+    let mut no_uvs: Vec<&str> = sc
+        .parts
+        .iter()
+        .filter(|p| {
+            p.uvs.is_empty() && p.material.is_some_and(|i| sc.materials[i].albedo.is_some())
+        })
+        .map(|p| p.mesh_path.as_str())
+        .collect();
+    no_uvs.sort();
+    no_uvs.dedup();
+    let no_uvs: Vec<String> = no_uvs.into_iter().map(str::to_string).collect();
+    for m in no_uvs {
+        sc.problems.push(format!(
+            "mesh \"{m}\" has no texture coordinates (vertexAttr.uv0), so its textures can't be placed and it's drawn in one flat colour"
+        ));
     }
 
     // Lights: name each light part's switch from its names and events.

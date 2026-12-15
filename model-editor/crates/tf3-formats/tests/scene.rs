@@ -124,3 +124,57 @@ fn assembles_nodes_materials_and_textures() {
         sc.problems
     );
 }
+
+/// A TF2 mod run through the Convert tool: TF2-style materials (`fileName`
+/// straight under the map, path from `textures/`), a mixed-case file name.
+#[test]
+fn shows_textures_of_converted_tf2_mods() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("class_701");
+    let c = root.join("content");
+    let model = c.join("models/model/vehicle/train/class701");
+    let mat = c.join("models/material/vehicle/train/class701");
+    let mesh = c.join("models/mesh/vehicle/train/class701");
+    let tex = c.join("textures/vehicle/train/class701");
+    for d in [&model, &mat, &mesh, &tex] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(
+        root.join("mod.json"),
+        r#"{"modId":"class_701","revision":1}"#,
+    )
+    .unwrap();
+    write_triangle(&mesh, "body");
+    fs::write(
+        mat.join("body.mtl"),
+        r#"function data() return { type = "PHYSICAL_NRML_MAP_CBLEND_DIRT",
+            params = {
+                map_albedo_opacity = { fileName = "vehicle/train/class701/body_albedo.dds", type = "TWOD" },
+                map_metal_gloss_ao = { fileName = "vehicle/train/class701/Body_MGA.dds" },
+            } } end"#,
+    )
+    .unwrap();
+    fs::write(
+        tex.join("body_albedo.dds"),
+        bgra_dds(1, 1, [0, 255, 0, 255]),
+    )
+    .unwrap();
+    fs::write(tex.join("body_mga.dds"), bgra_dds(1, 1, [0, 0, 0, 255])).unwrap();
+    let mdl_src = r#"function data() return { version = 2, lods = {
+        { node = { name = "body", mesh = "/models/mesh/vehicle/train/class701/body.msh",
+                   materials = { "/models/material/vehicle/train/class701/body.mtl" } },
+          visibleFrom = 0, visibleTo = 100 } } } end"#;
+    let mdl_file = model.join("c701.mdl");
+    fs::write(&mdl_file, mdl_src).unwrap();
+
+    let ws = Workspace::new(scene::mod_root_of(&mdl_file).unwrap());
+    let loc = ModelLocation::find(&ws, &mdl_file);
+    let sc = scene::build(&ws, &loc, &Mdl::parse(mdl_src).unwrap(), 0);
+    assert!(sc.problems.is_empty(), "{:?}", sc.problems);
+    let m = &sc.materials[0];
+    assert_eq!(
+        &sc.textures[m.albedo.as_ref().unwrap()].pixels,
+        &[0, 255, 0, 255]
+    );
+    assert!(m.mga.is_some(), "Body_MGA.dds found as body_mga.dds");
+}

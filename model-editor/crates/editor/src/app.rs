@@ -1141,10 +1141,16 @@ impl App {
                                 ui.add_space(4.0);
                                 egui::Grid::new("tex").num_columns(2).striped(true).show(ui, |ui| {
                                     for t in mtl.textures() {
-                                        let tex_target = ResPath::parse(&t.path).map(|r| r.resolve(&target.content_path, &target.scope));
-                                        let tex_file = tex_target.ok().and_then(|r| match self.ws.locate(&r) {
-                                            Location::Found(f) => Some(f),
-                                            _ => None,
+                                        let tex_file = ResPath::parse(&t.path).ok().and_then(|rp| {
+                                            let r = rp.resolve(&target.content_path, &target.scope);
+                                            match self.ws.locate(&r) {
+                                                Location::Found(f) => Some(f),
+                                                // Old TF2 paths and Windows-style mixed case.
+                                                _ => self
+                                                    .ws
+                                                    .locate_loosely(&r, (!rp.absolute).then_some(rp.path.as_str()))
+                                                    .map(|(f, _)| f),
+                                            }
                                         });
                                         let sel = tex_file.is_some() && self.selected_texture == tex_file;
                                         if ui.selectable_label(sel, friendly_map_name(&t.map)).clicked() {

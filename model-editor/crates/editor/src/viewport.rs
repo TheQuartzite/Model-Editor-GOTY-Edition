@@ -1955,7 +1955,42 @@ unsafe fn make_vao(
     Ok((vao, vbo))
 }
 
+/// Halve `img` (2x2 box filter) until both sides fit in `max`.
+fn shrink_to_fit(img: &Rgba, max: u32) -> Option<Rgba> {
+    if img.width <= max && img.height <= max {
+        return None;
+    }
+    let mut cur = img.clone();
+    while cur.width > max || cur.height > max {
+        let (w, h) = ((cur.width / 2).max(1), (cur.height / 2).max(1));
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let sx = (x * 2 + dx).min(cur.width - 1);
+                        let sy = (y * 2 + dy).min(cur.height - 1);
+                        sum += cur.pixels[((sy * cur.width + sx) * 4 + c) as usize] as u32;
+                    }
+                    out[((y * w + x) * 4 + c) as usize] = (sum / 4) as u8;
+                }
+            }
+        }
+        cur = Rgba {
+            width: w,
+            height: h,
+            pixels: out,
+        };
+    }
+    Some(cur)
+}
+
 unsafe fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture, String> {
+    // Big textures (8K is common in older mods) are more than some GPUs take.
+    let max = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1024) as u32;
+    let shrunk = shrink_to_fit(img, max);
+    let img = shrunk.as_ref().unwrap_or(img);
     let t = gl.create_texture()?;
     gl.bind_texture(glow::TEXTURE_2D, Some(t));
     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);

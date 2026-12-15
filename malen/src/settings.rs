@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::io::SaveOptions;
 use crate::paint::GradientShape;
 use crate::selection::SelectMode;
+use crate::shapes::{ShapeKind, ShapeStyle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
@@ -23,11 +24,12 @@ pub enum Tool {
     Bucket,
     Gradient,
     Picker,
+    Shapes,
 }
 
 impl Tool {
     /// Tool column order, two per row.
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 15] = [
         Tool::RectSelect,
         Tool::MoveSelected,
         Tool::Lasso,
@@ -42,6 +44,7 @@ impl Tool {
         Tool::Eraser,
         Tool::Pencil,
         Tool::Picker,
+        Tool::Shapes,
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +63,7 @@ impl Tool {
             Tool::Bucket => "Paint Bucket",
             Tool::Gradient => "Gradient",
             Tool::Picker => "Color Picker",
+            Tool::Shapes => "Shapes",
         }
     }
 
@@ -75,6 +79,7 @@ impl Tool {
             Tool::Bucket => 'F',
             Tool::Gradient => 'G',
             Tool::Picker => 'K',
+            Tool::Shapes => 'O',
         }
     }
 
@@ -96,6 +101,7 @@ impl Tool {
             'F' => &[Tool::Bucket],
             'G' => &[Tool::Gradient],
             'K' => &[Tool::Picker],
+            'O' => &[Tool::Shapes],
             _ => &[],
         }
     }
@@ -135,6 +141,12 @@ pub struct ToolSettings {
     pub select_mode: SelectMode,
     pub gradient_shape: GradientShape,
     pub gradient_mode: GradientMode,
+    pub shape: ShapeKind,
+    pub shape_style: ShapeStyle,
+    /// Outline (or line) width in pixels.
+    pub shape_width: f32,
+    /// Corner radius of the rounded rectangle, in pixels.
+    pub shape_radius: f32,
 }
 
 impl Default for ToolSettings {
@@ -150,6 +162,10 @@ impl Default for ToolSettings {
             select_mode: SelectMode::Replace,
             gradient_shape: GradientShape::Linear,
             gradient_mode: GradientMode::Color,
+            shape: ShapeKind::Rectangle,
+            shape_style: ShapeStyle::Outline,
+            shape_width: 2.0,
+            shape_radius: 8.0,
         }
     }
 }

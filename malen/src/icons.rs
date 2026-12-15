@@ -162,5 +162,15 @@ pub fn tool_icon(p: &Painter, r: Rect, tool: Tool, fg: Color32) {
             p.line_segment([pt(-6.5, 6.5), pt(2.0, -2.0)], Stroke::new(2.2, fg));
             p.circle_filled(pt(4.5, -4.5), 3.2 * u, fg);
         }
+        Tool::Shapes => {
+            // An outlined square behind a filled circle.
+            p.rect_stroke(
+                Rect::from_min_max(pt(-7.5, -7.5), pt(2.5, 2.5)),
+                0.0,
+                s,
+                eframe::egui::StrokeKind::Middle,
+            );
+            p.circle_filled(pt(2.5, 2.5), 5.0 * u, fg);
+        }
     }
 }

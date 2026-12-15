@@ -41,6 +41,8 @@ pub struct HubWindow {
     picks: Vec<(&'static str, PathBuf)>,
     /// Scroll the copy section into view on the next frame.
     focus_copy: bool,
+    /// The search the list was last filtered with, the mod count then, and the hits.
+    shown: Option<(String, usize, Vec<usize>)>,
 }
 
 /// The staging area(s), your mods folders and the folders you used last, without
@@ -80,6 +82,7 @@ impl HubWindow {
             new_id: String::new(),
             plan: None,
             job: None,
+            shown: None,
             message: None,
             last_copy: None,
             picks: quick_picks(cfg),
@@ -105,6 +108,7 @@ impl HubWindow {
     pub fn rescan(&mut self, cfg: &Config) {
         let picked = self.current().map(|m| m.root.clone());
         self.mods = cfg.hub_dirs.iter().flat_map(|d| modio::scan(d)).collect();
+        self.shown = None;
         self.selected = picked.and_then(|r| self.mods.iter().position(|m| m.root == r));
         crashlog::action(format!("mod hub: {} mod(s) found", self.mods.len()));
     }
@@ -234,14 +238,31 @@ impl HubWindow {
             return;
         }
         let mut clicked = None;
+        // Which mods match the search, worked out when the search changes.
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|(q, n, _)| *q != self.search || *n != self.mods.len())
+        {
+            let hits = self
+                .mods
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    let hay = format!("{} {} {}", m.title(), m.mod_id, m.vehicles.join(" "));
+                    fuzzy_score(&self.search, &hay).is_some()
+                })
+                .map(|(i, _)| i)
+                .collect();
+            self.shown = Some((self.search.clone(), self.mods.len(), hits));
+        }
+        let shown = &self.shown.as_ref().unwrap().2;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (i, m) in self.mods.iter().enumerate() {
-                    let hay = format!("{} {} {}", m.title(), m.mod_id, m.vehicles.join(" "));
-                    if fuzzy_score(&self.search, &hay).is_none() {
-                        continue;
-                    }
+                crate::theme::visible_rows(ui, "hub", shown.len(), |ui, k| {
+                    let i = shown[k];
+                    let m = &self.mods[i];
                     let text = format!(
                         "{}\n{} · {} vehicle(s)",
                         m.title(),
@@ -254,7 +275,7 @@ impl HubWindow {
                     {
                         clicked = Some(i);
                     }
-                }
+                });
             });
         if let Some(i) = clicked {
             self.select(i);

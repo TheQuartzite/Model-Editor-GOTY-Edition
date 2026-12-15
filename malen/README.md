@@ -45,6 +45,30 @@ under `/run/media`, so mod folders and the Steam library just work.
 
 Help > Keyboard Shortcuts lists every shortcut.
 
+## Wrapped view (0.3.0)
+
+Click **Wrapped View** in the toolbar (or View > Wrapped View, Ctrl+Shift+W)
+to see the open texture on its TF3 model, beside the canvas, updated live as
+you paint.
+
+- Malen finds the model itself: it looks through the texture's mod for the
+  `.mtl` files that name the texture and the `.mdl` files that use them. If
+  several models use it, pick one from the list; **Browse…** opens any `.mdl`.
+  Your choice is remembered per texture.
+- Parts that use the texture show your canvas; the rest of the model keeps its
+  own textures (tick **Fade other parts** to grey them out). The materials
+  list lets you show the image on other parts too, e.g. to see where a
+  metal/gloss/AO map lands.
+- **Hover the model** and a crosshair shows that spot on the canvas. **Hover
+  the canvas** and dots show where that pixel ends up on the model (hollow
+  dots are on the far side).
+- Drag to turn, right-drag to move, scroll to zoom, double-click to frame.
+- **Flip V** reads the texture upside down, in case the image is flipped
+  compared with the game.
+- Models are read with the model editor's own code, and the editor's folder
+  settings (game install, mods folders, Mod Hub) are used to find textures
+  the model borrows from the base game or other mods.
+
 ## Testing DDS in game
 
 Nobody has documented which DDS types TF3 accepts, so the plan is to test:
@@ -63,7 +87,7 @@ the exact folder.
 ## Not yet (phase 2 and 3)
 
 Text, shapes, clone stamp, recolour tool, curves, effects (blur, sharpen,
-noise...), tiling preview, UV wireframe overlay from the model editor, normal
+noise...), tiling preview, UV wireframe overlay, painting directly on the 3D model, normal
 map helpers, livery palettes, batch export. Panels are fixed for now; tearing
 them off into floating windows comes later. Copy and paste works inside
 Malen.org; pasting images from other apps is not wired up yet.

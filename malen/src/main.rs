@@ -15,6 +15,7 @@ mod paint;
 mod panels;
 mod selection;
 mod settings;
+mod wrap;
 
 use std::path::PathBuf;
 

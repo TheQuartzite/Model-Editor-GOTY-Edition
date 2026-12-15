@@ -100,6 +100,27 @@ pub struct ViewSettings {
     pub waterline: bool,
     // Vertex settings
     pub normals: bool,
+    /// Draw `labelList` text (destination boards and the like).
+    pub labels: bool,
+    /// Let `lightSourceList` lights shine on the model and the ground.
+    pub light_projection: bool,
+    /// Draw a new model's wireframe first, then build the surfaces over it.
+    pub load_animation: bool,
+    /// Where the sun is: compass angle and height above the horizon, in radians.
+    pub sun_yaw: f32,
+    pub sun_pitch: f32,
+}
+
+/// The sun's starting place: high, from the front left.
+pub const SUN_YAW: f32 = 0.661;
+pub const SUN_PITCH: f32 = 0.963;
+
+impl ViewSettings {
+    /// Unit vector pointing at the sun.
+    pub fn sun_dir(&self) -> [f32; 3] {
+        let (cp, sp) = (self.sun_pitch.cos(), self.sun_pitch.sin());
+        [cp * self.sun_yaw.cos(), cp * self.sun_yaw.sin(), sp]
+    }
 }
 
 impl Default for ViewSettings {
@@ -121,6 +142,11 @@ impl Default for ViewSettings {
             particles: false,
             waterline: false,
             normals: false,
+            labels: true,
+            light_projection: true,
+            load_animation: true,
+            sun_yaw: SUN_YAW,
+            sun_pitch: SUN_PITCH,
         }
     }
 }
@@ -202,12 +228,33 @@ pub fn options_window(
                 ui.strong("Vertex settings");
                 ui.checkbox(&mut v.normals, "Normals")
                     .on_hover_text("A short line along each vertex normal");
+                ui.add_space(6.0);
+                ui.strong("Model settings");
+                ui.checkbox(&mut v.labels, "Labels")
+                    .on_hover_text("labelList text such as destination boards and line numbers, with sample text");
+                ui.checkbox(&mut v.light_projection, "Light projection").on_hover_text(
+                    "lightSourceList lights shine on the model and the ground, so you can judge how strong headlights and tail lights are. Best with Night on.",
+                );
             } else {
                 ui.strong("Graphics settings");
                 ui.checkbox(&mut v.ambient_occlusion, "Ambient occlusion").on_hover_text(
                     "Darken creases and insides by the AO baked into each material's metal/gloss/AO map",
                 );
                 ui.checkbox(&mut v.shadow, "Ground shadow");
+                ui.checkbox(&mut v.load_animation, "Load animation")
+                    .on_hover_text("When a model opens, draw its wireframe first and build the surfaces over it");
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "Sun: {:.0}° up, {:.0}° round",
+                        v.sun_pitch.to_degrees(),
+                        v.sun_yaw.to_degrees().rem_euclid(360.0)
+                    ))
+                    .on_hover_text("Ctrl + left-drag in the view moves the sun");
+                    if ui.button("Reset sun").clicked() {
+                        v.sun_yaw = SUN_YAW;
+                        v.sun_pitch = SUN_PITCH;
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label("Anti-aliasing");
                     egui::ComboBox::from_id_salt("aa")

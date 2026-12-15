@@ -77,8 +77,7 @@ pub fn build<'a>(models: impl IntoIterator<Item = (&'a str, &'a str)>) -> Folder
 }
 
 fn finish(f: &mut Folder, stems: &[String]) {
-    f.models
-        .sort_by(|a, b| natural_cmp(&stems[*a], &stems[*b]));
+    f.models.sort_by(|a, b| natural_cmp(&stems[*a], &stems[*b]));
     f.folders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     for c in &mut f.folders {
         finish(c, stems);
@@ -244,7 +243,11 @@ mod tests {
         assert_eq!(t.folders[1].path, "vehicle/train/db_br474");
         assert_eq!(t.folders[0].total, 3);
         assert_eq!(t.total, 6);
-        let infra: Vec<_> = t.folders[0].folders.iter().map(|f| f.name.as_str()).collect();
+        let infra: Vec<_> = t.folders[0]
+            .folders
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
         assert_eq!(infra, ["edge_additions", "track/cb_ubahn_hh"]);
     }
 
@@ -280,7 +283,14 @@ mod tests {
         let hit: Vec<bool> = paths.iter().map(|p| matches(p, &q)).collect();
         let r = rows(&t, &HashSet::new(), Some(&hit));
         assert_eq!(r.len(), 2);
-        assert!(matches!(r[0], Row::Folder { count: 1, open: true, .. }));
+        assert!(matches!(
+            r[0],
+            Row::Folder {
+                count: 1,
+                open: true,
+                ..
+            }
+        ));
         assert!(matches!(r[1], Row::Model { depth: 1, index: 4 }));
     }
 

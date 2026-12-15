@@ -102,6 +102,11 @@ pub struct ViewSettings {
     pub normals: bool,
     /// Draw `labelList` text (destination boards and the like).
     pub labels: bool,
+    /// Markers and rectangles where the labels sit (the official editor's
+    /// "Render Label Outlines").
+    pub label_outlines: bool,
+    /// Demo text for each label type.
+    pub label_texts: crate::labels::LabelTexts,
     /// Let `lightSourceList` lights shine on the model and the ground.
     pub light_projection: bool,
     /// Draw a new model's wireframe first, then build the surfaces over it.
@@ -109,7 +114,16 @@ pub struct ViewSettings {
     /// Where the sun is: compass angle and height above the horizon, in radians.
     pub sun_yaw: f32,
     pub sun_pitch: f32,
+    /// How fast animations play (1 = as made).
+    pub anim_speed: f32,
+    /// Camera field of view, in degrees (top to bottom).
+    pub fov: f32,
+    /// Background colour behind the model (sRGB).
+    pub background: [u8; 3],
 }
+
+/// The preview's background before anyone changes it (theme viewport #0C1424).
+pub const BACKGROUND: [u8; 3] = [12, 20, 36];
 
 /// The sun's starting place: high, from the front left.
 pub const SUN_YAW: f32 = 0.661;
@@ -143,10 +157,15 @@ impl Default for ViewSettings {
             waterline: false,
             normals: false,
             labels: true,
+            label_outlines: false,
+            label_texts: Default::default(),
             light_projection: true,
             load_animation: true,
             sun_yaw: SUN_YAW,
             sun_pitch: SUN_PITCH,
+            anim_speed: 1.0,
+            fov: 43.0,
+            background: BACKGROUND,
         }
     }
 }
@@ -198,6 +217,8 @@ pub fn options_window(
             ui.horizontal(|ui| {
                 ui.selectable_value(tab, 0, "Rendering");
                 ui.selectable_value(tab, 1, "Graphics");
+                ui.selectable_value(tab, 2, "Config");
+                ui.selectable_value(tab, 3, "Environment");
             });
             ui.separator();
             if *tab == 0 {
@@ -231,10 +252,57 @@ pub fn options_window(
                 ui.add_space(6.0);
                 ui.strong("Model settings");
                 ui.checkbox(&mut v.labels, "Labels")
-                    .on_hover_text("labelList text such as destination boards and line numbers, with sample text");
+                    .on_hover_text("labelList text such as destination boards and line numbers, drawn on the model the way the game does, with the demo texts from the Config tab");
+                ui.checkbox(&mut v.label_outlines, "Label outlines")
+                    .on_hover_text("A marker at each label's lower-left corner and a rectangle round the space it has");
                 ui.checkbox(&mut v.light_projection, "Light projection").on_hover_text(
                     "lightSourceList lights shine on the model and the ground, so you can judge how strong headlights and tail lights are. Best with Night on.",
                 );
+            } else if *tab == 2 {
+                ui.strong("Label settings");
+                ui.label("Demo text for each label type. Nothing here is saved to the model.");
+                egui::Grid::new("label_texts").num_columns(2).show(ui, |ui| {
+                    for (kind, name, text) in v.label_texts.fields() {
+                        ui.label(name).on_hover_text(kind);
+                        ui.add(egui::TextEdit::singleline(text).desired_width(220.0));
+                        ui.end_row();
+                    }
+                });
+                if ui.button("Reset demo texts").clicked() {
+                    v.label_texts = Default::default();
+                }
+                ui.add_space(6.0);
+                ui.strong("General");
+                ui.horizontal(|ui| {
+                    ui.label("Animation speed");
+                    ui.add(
+                        egui::Slider::new(&mut v.anim_speed, 0.1..=4.0)
+                            .logarithmic(true)
+                            .suffix("×"),
+                    );
+                    if ui.small_button("1×").clicked() {
+                        v.anim_speed = 1.0;
+                    }
+                });
+            } else if *tab == 3 {
+                ui.strong("Camera");
+                ui.horizontal(|ui| {
+                    ui.label("Field of view");
+                    ui.add(egui::Slider::new(&mut v.fov, 15.0..=100.0).suffix("°"));
+                    if ui.small_button("Reset").clicked() {
+                        v.fov = 43.0;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Background");
+                    ui.color_edit_button_srgb(&mut v.background);
+                    if ui.small_button("Reset").clicked() {
+                        v.background = BACKGROUND;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.strong("Sun");
+                ui.label("Ctrl + left-drag in the view moves the sun. Night (in the Lights bar, when the model has lights) darkens the scene.");
             } else {
                 ui.strong("Graphics settings");
                 ui.checkbox(&mut v.ambient_occlusion, "Ambient occlusion").on_hover_text(
@@ -389,6 +457,28 @@ pub fn overlay_lines(v: &ViewSettings, sc: &Scene) -> Vec<f32> {
                 let m = translate(*p);
                 cross(&mut seg, &m, 0.15, false);
             }
+        }
+    }
+    if v.label_outlines {
+        let c = [0.35, 0.85, 1.0];
+        for l in &sc.labels {
+            let m = &l.transf;
+            let (w, h) = (l.size[0], l.size[1]);
+            let at = |x: f32, y: f32| apply(m, [x, y, 0.0]);
+            let corners = [at(0.0, 0.0), at(w, 0.0), at(w, h), at(0.0, h)];
+            for i in 0..4 {
+                seg(corners[i], corners[(i + 1) % 4], c);
+            }
+            // Lines of text, when there are several.
+            for i in 1..l.lines.max(1) {
+                let y = h * i as f32 / l.lines as f32;
+                seg(at(0.0, y), at(w, y), [c[0] * 0.6, c[1] * 0.6, c[2] * 0.6]);
+            }
+            // Marker at the lower-left corner: where `transf` points.
+            let t = h.min(w) * 0.3;
+            seg(at(0.0, 0.0), at(t, t), [1.0, 0.9, 0.3]);
+            seg(at(-t * 0.5, 0.0), at(t * 0.5, 0.0), [1.0, 0.9, 0.3]);
+            seg(at(0.0, -t * 0.5), at(0.0, t * 0.5), [1.0, 0.9, 0.3]);
         }
     }
     if v.light_sources {

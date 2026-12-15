@@ -130,10 +130,10 @@ pub struct Viewport {
     intro_pending: bool,
     /// Ctrl + left-drag is moving the sun.
     sun_drag: bool,
-    /// Sample text for labels.
-    label_line: String,
-    label_dest: String,
-    label_name: String,
+    /// Meshes (by path as the model writes it) left out of the preview.
+    pub hidden: std::collections::HashSet<String>,
+    /// The demo texts the labels on the GPU were drawn with (None: redraw).
+    labels_drawn: Option<crate::labels::LabelTexts>,
 }
 
 /// Seconds the load animation takes: wireframe sweep, then surface sweep.
@@ -206,15 +206,15 @@ impl Viewport {
             intro: None,
             intro_pending: false,
             sun_drag: false,
-            label_line: "12".into(),
-            label_dest: "Central Station".into(),
-            label_name: "Vehicle 1".into(),
+            hidden: Default::default(),
+            labels_drawn: None,
         }
     }
 
     /// Show a new model (resets LOD and camera).
     pub fn set_model(&mut self, ws: Workspace, file: PathBuf, mdl: Option<Mdl>) {
         self.clear();
+        self.hidden.clear();
         let Some(mdl) = mdl else { return };
         let loc = ModelLocation::find(&ws, &file);
         self.source = Some((ws, loc, mdl));
@@ -357,6 +357,7 @@ impl Viewport {
                 sc.textures.clear();
                 sc.gpu_textures.clear();
                 self.anim_scene = Some(sc);
+                self.labels_drawn = None;
             }
             Err(e) => {
                 crashlog::action(format!("3D preview: {e}"));
@@ -452,7 +453,9 @@ impl Viewport {
 
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0.0, theme::p().viewport);
+        let [br, bgc, bb] = self.view.background;
+        ui.painter()
+            .rect_filled(rect, 0.0, Color32::from_rgb(br, bgc, bb));
 
         if let Some(e) = &self.renderer_error {
             centered_text(ui, rect, &format!("3D preview isn't available: {e}"));
@@ -523,7 +526,12 @@ impl Viewport {
         if let (Some(cam), Some(r)) = (&self.camera, &self.renderer) {
             let aspect = rect.width() / rect.height().max(1.0);
             let near = (cam.distance * 0.01).max(0.01);
-            let proj = perspective(0.75, aspect, near, cam.distance * 20.0 + 100.0);
+            let proj = perspective(
+                self.view.fov.clamp(10.0, 120.0).to_radians(),
+                aspect,
+                near,
+                cam.distance * 20.0 + 100.0,
+            );
             let view = look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]);
             let node_pose = self.current_node_pose();
             let pose = node_pose.as_ref().and_then(|np| {
@@ -608,7 +616,38 @@ impl Viewport {
                 .map_or(20.0, |l| l.size.iter().fold(0.0f32, |a, b| a.max(*b)) * 3.0)
                 .max(30.0);
             let intro_done = reveal.is_none();
+            // Labels: redrawn into textures when the demo texts or the model change.
+            if self.labels_drawn.as_ref() != Some(&self.view.label_texts) {
+                if let (Some(sc), Some(gl)) = (&self.anim_scene, &self.gl) {
+                    let t = std::time::Instant::now();
+                    if let Err(e) = r.lock().unwrap().set_labels(gl, sc, &self.view.label_texts) {
+                        crashlog::action(format!("3D preview: labels: {e}"));
+                    }
+                    crashlog::action(format!(
+                        "3D preview: {} labels drawn in {} ms",
+                        sc.labels.len(),
+                        t.elapsed().as_millis()
+                    ));
+                    self.labels_drawn = Some(self.view.label_texts.clone());
+                }
+            }
+            let label_pose = match &self.anim_scene {
+                Some(sc) if self.view.labels && intro_done && !sc.labels.is_empty() => {
+                    Some(Arc::new(
+                        sc.labels
+                            .iter()
+                            .map(|l| match (node_pose.as_deref(), l.node) {
+                                (Some(np), Some(n)) => np[n],
+                                _ => IDENTITY_F32,
+                            })
+                            .collect::<Vec<_>>(),
+                    ))
+                }
+                _ => None,
+            };
             let frame = Frame {
+                hidden: Arc::new(self.hidden.clone()),
+                label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
                 ground: ground.then_some(ground_size),
@@ -670,9 +709,6 @@ impl Viewport {
                     }
                 }
             }
-            if self.view.labels && intro_done {
-                self.draw_labels(ui, rect, &view_proj, cam.eye(), node_pose.as_deref());
-            }
             if self.sun_drag || (ctrl && response.hovered()) {
                 self.draw_sun(ui, rect, &view_proj, cam);
             }
@@ -725,7 +761,9 @@ impl Viewport {
             .as_ref()
             .map_or(0.0, |e| sc.animation_length(e));
         if self.anim.playing {
-            self.anim.time += (now - self.anim.last_frame).clamp(0.0, 0.1) * 1000.0;
+            self.anim.time += (now - self.anim.last_frame).clamp(0.0, 0.1)
+                * 1000.0
+                * f64::from(self.view.anim_speed.clamp(0.05, 10.0));
             if self.anim.time > len {
                 if self.anim.looping && len > 0.0 {
                     self.anim.time %= len;
@@ -802,46 +840,43 @@ impl Viewport {
         (kinds, sc.materials.iter().any(|m| m.interior))
     }
 
-    /// Sample text for the model's labels. Hidden when it has none.
+    /// Demo text for the model's labels. Hidden when it has none.
     fn labels_bar(&mut self, ui: &mut egui::Ui) {
         let Some(sc) = &self.anim_scene else { return };
         if sc.labels.is_empty() {
             return;
         }
-        let has = |k: &[&str]| sc.labels.iter().any(|l| k.contains(&l.kind.as_str()));
-        let (line, dest, name) = (
-            has(&["LINE_NAME"]),
-            has(&["NEXT_STOP", "STATION_NAME"]),
-            has(&["NAME"]),
-        );
+        let kinds: Vec<String> = sc.labels.iter().map(|l| l.kind.clone()).collect();
         let count = sc.labels.len();
+        let mut changed = false;
         ui.horizontal(|ui| {
             ui.label("Labels");
-            if ui
+            changed |= ui
                 .checkbox(&mut self.view.labels, format!("Show ({count})"))
-                .changed()
-            {
-                self.view.save();
-            }
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.view.label_outlines, "Outlines")
+                .on_hover_text("A marker at each label's lower-left corner and a rectangle round the space it has")
+                .changed();
             ui.add_enabled_ui(self.view.labels, |ui| {
-                if line {
-                    ui.label("Line");
-                    ui.add(egui::TextEdit::singleline(&mut self.label_line).desired_width(50.0));
-                }
-                if dest {
-                    ui.label("Destination");
-                    ui.add(egui::TextEdit::singleline(&mut self.label_dest).desired_width(140.0));
-                }
-                if name {
-                    ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut self.label_name).desired_width(100.0));
+                for (kind, name, text) in self.view.label_texts.fields() {
+                    if kinds.iter().any(|k| k == kind) {
+                        ui.label(name).on_hover_text(kind);
+                        let r = ui.add(egui::TextEdit::singleline(text).desired_width(
+                            if kind == "LINE_NAME" { 50.0 } else { 120.0 },
+                        ));
+                        changed |= r.lost_focus();
+                    }
                 }
             });
         })
         .response
         .on_hover_text(
-            "Sample text to see how the model's labels fit. Nothing here is saved to the model.",
+            "Demo text to see how the model's labels fit (all types are in Options › Config). Nothing here is saved to the model.",
         );
+        if changed {
+            self.view.save();
+        }
     }
 
     /// Light switches and the night view. Hidden when the model has no lights.
@@ -923,135 +958,6 @@ impl Viewport {
         out.sort_by(|a, b| power(b).total_cmp(&power(a)));
         out.truncate(MAX_LAMPS);
         out
-    }
-
-    /// Sample text for a label of `kind`.
-    fn label_text(&self, kind: &str, number: bool) -> String {
-        let t = match kind {
-            "LINE_NAME" => self.label_line.clone(),
-            "NEXT_STOP" | "STATION_NAME" => self.label_dest.clone(),
-            "NAME" => self.label_name.clone(),
-            "COMPANY_NAME" => "Company".into(),
-            "CUSTOM" => "Custom text".into(),
-            other => other.to_lowercase(),
-        };
-        if number {
-            let d: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
-            if !d.is_empty() {
-                return d;
-            }
-        }
-        t
-    }
-
-    /// Labels drawn flat over the view, turned and sized to sit on their
-    /// board. Labels facing away are left out.
-    fn draw_labels(
-        &self,
-        ui: &egui::Ui,
-        rect: egui::Rect,
-        view_proj: &[f32; 16],
-        eye: [f32; 3],
-        node_pose: Option<&[[f32; 16]]>,
-    ) {
-        let Some(sc) = &self.anim_scene else { return };
-        let painter = ui.painter().with_clip_rect(rect);
-        for l in &sc.labels {
-            let m = match (node_pose, l.node) {
-                (Some(np), Some(n)) => mul(&np[n], &l.transf),
-                _ => l.transf,
-            };
-            let at = |x: f32, y: f32| [0, 1, 2].map(|r| m[r] * x + m[4 + r] * y + m[12 + r]);
-            let (ll, lr, ul) = (at(0.0, 0.0), at(l.size[0], 0.0), at(0.0, l.size[1]));
-            let a = [0, 1, 2].map(|k| lr[k] - ll[k]);
-            let b = [0, 1, 2].map(|k| ul[k] - ll[k]);
-            let n = [
-                a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0],
-            ];
-            let to_eye = [0, 1, 2].map(|k| eye[k] - ll[k]);
-            if n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2] <= 0.0 {
-                continue;
-            }
-            let (Some(p0), Some(p1), Some(p2)) = (
-                project(view_proj, ll, rect),
-                project(view_proj, lr, rect),
-                project(view_proj, ul, rect),
-            ) else {
-                continue;
-            };
-            let along = p1 - p0;
-            let width = along.length();
-            if width < 2.0 {
-                continue;
-            }
-            let ax = along / width;
-            // Screen "up" of the board, square to the text direction.
-            let ay = egui::vec2(ax.y, -ax.x);
-            let up = p2 - p0;
-            let height = up.dot(ay).abs();
-            let p3 = p0 + along + up;
-            let night = self.lights.night && !l.emissive;
-            let dim = if night { 0.3 } else { 1.0 };
-            let col = Color32::from_rgba_unmultiplied(
-                (l.color[0] * dim * 255.0) as u8,
-                (l.color[1] * dim * 255.0) as u8,
-                (l.color[2] * dim * 255.0) as u8,
-                (l.alpha * 255.0) as u8,
-            );
-            let outline = theme::p().accent.gamma_multiply(0.35);
-            painter.add(egui::Shape::closed_line(
-                vec![p0, p1, p3, p2],
-                egui::Stroke::new(1.0, outline),
-            ));
-            let lines = l.lines.max(1) as f32;
-            let mut font = height / lines * 0.82;
-            if font < 3.0 {
-                continue;
-            }
-            let mut text = self.label_text(&l.kind, l.fitting != "NONE" && l.kind == "LINE_NAME");
-            let mut galley =
-                painter.layout_no_wrap(text.clone(), egui::FontId::proportional(font), col);
-            if galley.size().x > width {
-                match l.fitting.as_str() {
-                    "SCALE" => {
-                        font *= width / galley.size().x;
-                        galley = painter.layout_no_wrap(
-                            text.clone(),
-                            egui::FontId::proportional(font),
-                            col,
-                        );
-                    }
-                    "CUT" => {
-                        while galley.size().x > width && !text.is_empty() {
-                            text.pop();
-                            galley = painter.layout_no_wrap(
-                                text.clone(),
-                                egui::FontId::proportional(font),
-                                col,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let gs = galley.size();
-            let x = match l.align {
-                -1 => 0.0,
-                1 => width - gs.x,
-                _ => (width - gs.x) * 0.5,
-            };
-            let top = match l.valign {
-                -1 => gs.y,
-                1 => height,
-                _ => (height + gs.y) * 0.5,
-            };
-            // Galley's top-left: along the text by x, up the board to its top.
-            let pos = p0 + ax * x + ay * top;
-            let angle = ax.y.atan2(ax.x);
-            painter.add(egui::epaint::TextShape::new(pos, galley, col).with_angle(angle));
-        }
     }
 
     /// The sun as a disc in the sky with a line to the model, while it's being moved.
@@ -1212,6 +1118,10 @@ struct Frame {
     view: ViewSettings,
     /// Overlay line vertices (see [`view::overlay_lines`]).
     lines: Arc<Vec<f32>>,
+    /// Meshes the model tree has hidden.
+    hidden: Arc<std::collections::HashSet<String>>,
+    /// Per label: where the playing animation has moved it. None hides labels.
+    label_pose: Option<Arc<Vec<[f32; 16]>>>,
 }
 
 /// The preview's light switches.
@@ -1252,8 +1162,21 @@ struct GpuPart {
     centre: [f32; 3],
 }
 
+/// A label on the GPU: a textured quad in its own plane.
+struct GpuLabel {
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    tex: glow::Texture,
+    /// Index into the scene's labels (and the label pose).
+    index: usize,
+    /// Colour times `alpha` in w.
+    tint: [f32; 4],
+    emissive: bool,
+}
+
 pub struct Renderer {
     program: glow::Program,
+    labels: Vec<GpuLabel>,
     white: glow::Texture,
     parts: Vec<GpuPart>,
     textures: HashMap<PathBuf, glow::Texture>,
@@ -1445,6 +1368,7 @@ impl Renderer {
             )?;
             let mut r = Renderer {
                 program,
+                labels: Vec::new(),
                 white,
                 parts: Vec::new(),
                 textures: HashMap::new(),
@@ -1496,7 +1420,65 @@ impl Renderer {
         Ok((vao, vbo, (v.len() / 8) as i32))
     }
 
+    fn clear_labels(&mut self, gl: &glow::Context) {
+        unsafe {
+            for l in self.labels.drain(..) {
+                gl.delete_vertex_array(l.vao);
+                gl.delete_buffer(l.vbo);
+                gl.delete_texture(l.tex);
+            }
+        }
+    }
+
+    /// Draw every label of the scene into a texture, with `texts` as demo text.
+    fn set_labels(
+        &mut self,
+        gl: &glow::Context,
+        sc: &Scene,
+        texts: &crate::labels::LabelTexts,
+    ) -> Result<(), String> {
+        self.clear_labels(gl);
+        for (index, l) in sc.labels.iter().enumerate() {
+            let text = texts.text_for(l);
+            let Some(img) = crate::labels::render(l, &text) else {
+                continue;
+            };
+            let m = &l.transf;
+            let at = |x: f32, y: f32| [0, 1, 2].map(|r| m[r] * x + m[4 + r] * y + m[12 + r]);
+            let o = at(0.0, 0.0);
+            let (ax, ay) = (at(1.0, 0.0), at(0.0, 1.0));
+            let n = face_normal(o, ax, ay);
+            let [x0, y0, x1, y1] = img.quad;
+            let mut v: Vec<f32> = Vec::with_capacity(48);
+            // Counter-clockwise seen from the front (X × Y).
+            for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)] {
+                let p = at(x, y);
+                let uv = [(x - x0) / (x1 - x0), (y1 - y) / (y1 - y0)];
+                v.extend_from_slice(&[p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1]]);
+            }
+            unsafe {
+                let tex = upload_texture(gl, &img.image)?;
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                for w in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, w, glow::CLAMP_TO_EDGE as i32);
+                }
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                let (vao, vbo) = make_vao(gl, &v)?;
+                self.labels.push(GpuLabel {
+                    vao,
+                    vbo,
+                    tex,
+                    index,
+                    tint: [l.color[0], l.color[1], l.color[2], l.alpha],
+                    emissive: l.emissive,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn clear(&mut self, gl: &glow::Context) {
+        self.clear_labels(gl);
         unsafe {
             for p in self.parts.drain(..) {
                 gl.delete_vertex_array(p.vao);
@@ -1598,8 +1580,9 @@ impl Renderer {
 
     fn paint(&self, gl: &glow::Context, f: &Frame) {
         unsafe {
-            // Matches theme::p().viewport (#0C1424).
-            gl.clear_color(0.047, 0.078, 0.141, 1.0);
+            // Options › Environment › Background (theme::p().viewport by default).
+            let bg = f.view.background.map(|c| c as f32 / 255.0);
+            gl.clear_color(bg[0], bg[1], bg[2], 1.0);
             gl.clear_depth_f32(1.0);
             gl.depth_mask(true);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
@@ -1716,6 +1699,7 @@ impl Renderer {
                 }
             }
 
+            let shown = |p: &GpuPart| !f.hidden.contains(&p.mesh_path);
             let pose_of = |p: &GpuPart| {
                 f.pose
                     .as_ref()
@@ -1764,7 +1748,7 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
                 let a = if f.lights.night { 0.2 } else { 0.5 };
                 gl.uniform_4_f32(u("u_tint").as_ref(), 0.0, 0.0, 0.0, a);
-                for p in self.parts.iter().filter(|p| p.light.is_none()) {
+                for p in self.parts.iter().filter(|p| p.light.is_none() && shown(p)) {
                     let m = mul(&flatten, &pose_of(p));
                     gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
                     gl.bind_vertex_array(Some(p.vao));
@@ -1871,7 +1855,7 @@ impl Renderer {
                     1.0,
                 );
                 gl.uniform_1_f32(u("u_edge").as_ref(), 0.0);
-                for p in &self.parts {
+                for p in self.parts.iter().filter(|p| shown(p)) {
                     gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose_of(p));
                     gl.bind_vertex_array(Some(p.vao));
                     gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
@@ -1882,7 +1866,7 @@ impl Renderer {
             }
             gl.disable(glow::BLEND);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
-            for p in &self.parts {
+            for p in self.parts.iter().filter(|p| shown(p)) {
                 let range = match (p.transparent, tex_of(p).is_some()) {
                     (true, true) => (0.98, 2.0),
                     _ if p.cutout && tex_of(p).is_some() => (0.5, 2.0),
@@ -1891,11 +1875,61 @@ impl Renderer {
                 draw(p, range);
             }
 
+            // Labels: on their boards, behind anything in front of them, lit by
+            // the sun unless EMISSIVE. Seen from behind they aren't drawn.
+            let label_modes = matches!(
+                f.view.mode,
+                ViewMode::Lit | ViewMode::Geometry | ViewMode::Flat
+            );
+            if let (Some(lp), false, true) = (&f.label_pose, wire, label_modes) {
+                gl.enable(glow::BLEND);
+                gl.blend_func_separate(
+                    glow::SRC_ALPHA,
+                    glow::ONE_MINUS_SRC_ALPHA,
+                    glow::ONE,
+                    glow::ONE_MINUS_SRC_ALPHA,
+                );
+                gl.depth_mask(false);
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(-1.0, -4.0);
+                gl.enable(glow::CULL_FACE);
+                gl.cull_face(glow::BACK);
+                gl.front_face(glow::CCW);
+                gl.uniform_1_i32(u("u_mode").as_ref(), 0);
+                gl.uniform_1_f32(u("u_flip").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
+                gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
+                gl.uniform_1_f32(u("u_alpha_min").as_ref(), 0.004);
+                gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+                gl.active_texture(glow::TEXTURE0);
+                for l in &self.labels {
+                    let t = l.tint;
+                    gl.uniform_4_f32(u("u_tint").as_ref(), t[0], t[1], t[2], t[3]);
+                    gl.uniform_1_f32(u("u_lit").as_ref(), if l.emissive { 0.0 } else { 1.0 });
+                    let m = lp.get(l.index).copied().unwrap_or(IDENTITY_F32);
+                    gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(l.tex));
+                    gl.bind_vertex_array(Some(l.vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                }
+                gl.disable(glow::CULL_FACE);
+                gl.disable(glow::POLYGON_OFFSET_FILL);
+                gl.depth_mask(true);
+                gl.disable(glow::BLEND);
+                gl.uniform_1_i32(u("u_mode").as_ref(), f.view.mode.code());
+                gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
+            }
+
             // Blended pass: the see-through areas, back to front.
             let mut glass: Vec<&GpuPart> = self
                 .parts
                 .iter()
-                .filter(|p| p.transparent && tex_of(p).is_some())
+                .filter(|p| p.transparent && tex_of(p).is_some() && shown(p))
                 .collect();
             let d2 = |c: &[f32; 3]| (0..3).map(|k| (c[k] - f.eye[k]).powi(2)).sum::<f32>();
             glass.sort_by(|a, b| d2(&b.centre).total_cmp(&d2(&a.centre)));
@@ -1919,7 +1953,7 @@ impl Renderer {
             clip_off(None);
             gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
             if f.view.normals {
-                for p in &self.parts {
+                for p in self.parts.iter().filter(|p| shown(p)) {
                     if let Some((vao, _, n)) = &p.normal_lines {
                         gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose_of(p));
                         gl.bind_vertex_array(Some(*vao));

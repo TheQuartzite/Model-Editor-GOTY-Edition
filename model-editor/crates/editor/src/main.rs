@@ -8,6 +8,7 @@ mod config;
 mod deps_window;
 mod desktop;
 mod hub;
+mod labels;
 mod theme;
 mod view;
 mod viewport;

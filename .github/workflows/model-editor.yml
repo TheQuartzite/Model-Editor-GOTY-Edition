@@ -2,9 +2,9 @@ name: model-editor
 
 on:
   push:
-    paths: ["model-editor/**", ".github/workflows/model-editor.yml"]
+    paths: ["model-editor/**", "shared/**", ".github/workflows/model-editor.yml"]
   pull_request:
-    paths: ["model-editor/**", ".github/workflows/model-editor.yml"]
+    paths: ["model-editor/**", "shared/**", ".github/workflows/model-editor.yml"]
 
 defaults:
   run:
@@ -24,3 +24,4 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - run: cargo test --manifest-path ../shared/desktop-entry/Cargo.toml

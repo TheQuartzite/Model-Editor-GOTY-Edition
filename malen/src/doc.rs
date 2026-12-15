@@ -102,7 +102,13 @@ pub struct Doc {
     pub thumbs_dirty: bool,
     pub thumb: Option<TextureHandle>,
     pub layer_thumbs: Vec<TextureHandle>,
+    /// Unique per open image, so the wrapped view knows when you switch tabs.
+    pub key: u64,
+    /// Region recomposited since the wrapped view last took it; exclusive end.
+    wrap_dirty: Option<(u32, u32, u32, u32)>,
 }
+
+static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Doc {
     pub fn new(state: DocState, name: String, history_name: &str) -> Self {
@@ -129,6 +135,8 @@ impl Doc {
             thumbs_dirty: true,
             thumb: None,
             layer_thumbs: Vec::new(),
+            key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            wrap_dirty: None,
         }
     }
 
@@ -228,6 +236,10 @@ impl Doc {
         }
         if let Some((x0, y0, x1, y1)) = self.dirty.take().filter(|r| r.0 < r.2 && r.1 < r.3) {
             composite_region(&self.state.layers, &mut self.composite, x0, y0, x1, y1);
+            self.wrap_dirty = Some(match self.wrap_dirty {
+                None => (x0, y0, x1, y1),
+                Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
+            });
             let img = self.display_region(x0, y0, x1, y1);
             let opts = TextureOptions {
                 magnification: egui::TextureFilter::Nearest,
@@ -240,6 +252,34 @@ impl Doc {
             }
         }
         self.texture.as_ref().expect("texture exists after update")
+    }
+
+    /// Pixels changed since the last call (all of them with `full`), for the
+    /// wrapped view. Call after [`Doc::texture`] so the composite is current.
+    pub fn take_wrap_upload(&mut self, full: bool) -> Option<crate::wrap::gpu::CanvasUpload> {
+        let (w, h) = self.composite.dimensions();
+        let r = if full {
+            self.wrap_dirty = None;
+            (0, 0, w, h)
+        } else {
+            self.wrap_dirty.take()?
+        };
+        let (x0, y0, x1, y1) = (r.0.min(w), r.1.min(h), r.2.min(w), r.3.min(h));
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let src = self.composite.as_raw();
+        let mut data = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+        for y in y0..y1 {
+            let i = ((y * w + x0) * 4) as usize;
+            data.extend_from_slice(&src[i..i + ((x1 - x0) * 4) as usize]);
+        }
+        Some(crate::wrap::gpu::CanvasUpload {
+            key: self.key,
+            size: [w, h],
+            region: [x0, y0, x1 - x0, y1 - y0],
+            data,
+        })
     }
 
     fn display_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> ColorImage {

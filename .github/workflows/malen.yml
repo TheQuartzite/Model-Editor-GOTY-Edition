@@ -6,10 +6,14 @@ on:
   push:
     paths:
       - "malen/**"
+      - "shared/**"
+      - "model-editor/crates/tf3-formats/**"
       - ".github/workflows/malen.yml"
   pull_request:
     paths:
       - "malen/**"
+      - "shared/**"
+      - "model-editor/crates/tf3-formats/**"
       - ".github/workflows/malen.yml"
   workflow_dispatch:
 

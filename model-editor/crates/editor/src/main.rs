@@ -10,6 +10,7 @@ mod desktop;
 mod hub;
 mod labels;
 mod model_tree;
+mod tex_browser;
 mod theme;
 mod view;
 mod viewport;

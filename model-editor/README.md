@@ -335,6 +335,25 @@ problem's file opens that model. Selecting a material shows its textures by plai
 name. Select one and press Ctrl+E to open it in your art app (set the command in
 Settings).
 
+### Swapping a material's textures
+
+Click any texture of a material (its name or its path) and a small file browser
+opens right there in the details panel, already in the folder that texture sits
+in, like the official model editor. Folders packed in the game's `.zip` archives
+are listed as if they were plain folders. Click a file to see a preview (size and
+the path that will be written), then **Use this texture**, Enter or a double-click
+points the material at it. The browser can go up, jump to **This mod** or the
+**Base game**, or pick a folder **Elsewhere…**; a file from outside the game and
+your mods is copied into the material's `tex/` folder first. Paths are written the
+way TF3's own files write them: relative when the texture is beside or below the
+material, `/…` elsewhere in the mod, `::/…` for the base game, `mod_id::/…` for
+another mod. The old material goes to the editor's backups, **Undo** puts it back,
+and the 3D preview reloads straight away. Materials in the base game, another mod or
+the Mod Hub folder can be browsed but not changed: copy the model into your mod
+first (Livery Wizard). Esc closes the browser.
+
+![Swapping a texture](docs/screenshots/texture-swap.png)
+
 **Ctrl+K** opens the command menu: type part of any command's name. Every shortcut
 can be changed in Settings → Keyboard shortcuts.
 

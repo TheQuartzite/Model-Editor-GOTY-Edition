@@ -827,7 +827,10 @@ mod tests {
             mod_folder_in(staging, "/games/TF3/mods/quartz_connex_revised_1", "x"),
             staging.join("quartz_connex_revised_1")
         );
-        assert_eq!(mod_folder_in(staging, "", "my_bus"), staging.join("my_bus_1"));
+        assert_eq!(
+            mod_folder_in(staging, "", "my_bus"),
+            staging.join("my_bus_1")
+        );
     }
 
     #[test]
@@ -836,8 +839,14 @@ mod tests {
         let game = dir.path().join("Transport Fever 3");
         std::fs::create_dir_all(game.join("mods")).unwrap();
         let p = vec![game.clone()];
-        assert!(write::is_protected(&game.join("mods/new_mod_1/mod.json"), &p));
-        assert!(!write::is_protected(&dir.path().join("staging_area/new_mod_1"), &p));
+        assert!(write::is_protected(
+            &game.join("mods/new_mod_1/mod.json"),
+            &p
+        ));
+        assert!(!write::is_protected(
+            &dir.path().join("staging_area/new_mod_1"),
+            &p
+        ));
     }
 
     #[test]

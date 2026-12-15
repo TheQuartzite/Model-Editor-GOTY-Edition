@@ -293,6 +293,21 @@ painted.
 `tf3me scene path/to/model.mdl [--lod N]` prints the same assembly as text (parts,
 materials, textures and problems), which helps when a model looks wrong.
 
+### Speed
+
+Loading runs off the main window, so menus keep working while a model comes in.
+Textures are read on every CPU core at once, and each file only once however many
+materials use it. `.dds` textures in BC1, BC2, BC3 or BC7 with their mip levels (as
+the game's are) go to the graphics card as they are, without decoding: that's what
+the game does too, and it uses a quarter of the video memory. Anything else (TGA,
+BC4/BC5, plain DDS, or a DDS without mip levels) is decoded as before. To compare
+with the decoded look, start the editor with `TF3ME_DECODE_TEXTURES=1`.
+
+Validating a mod also runs in the background (a spinner shows beside **Problems**),
+and long lists (mods, models, a model's meshes, the Mod Hub window) only draw the
+rows you can see. `cargo run --release -p tf3-formats --example bench_load` times
+loading on a made-up heavy model.
+
 ## The window
 
 Laid out like TF2's model editor: menus and the big **LIVERY WIZARD / VALIDATE /

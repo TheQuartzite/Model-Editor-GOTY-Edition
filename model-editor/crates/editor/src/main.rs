@@ -9,6 +9,7 @@ mod deps_window;
 mod desktop;
 mod hub;
 mod labels;
+mod model_tree;
 mod theme;
 mod view;
 mod viewport;

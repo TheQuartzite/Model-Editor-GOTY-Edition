@@ -38,6 +38,24 @@ Steam library and your art files. It never writes inside the game folder.
 
 To run without Flatpak: `cargo run --release -p tf3-model-editor`.
 
+## Install (AppImage)
+
+Make the AppImage executable (`chmod +x`) and run it. The first time, a banner
+offers **Add to app menu**: that writes
+`~/.local/share/applications/io.github.thequartzite.TF3ModelEditor.desktop` and the
+icon under `~/.local/share/icons/hicolor/`, so the editor shows in the launcher
+with its own icon, and the taskbar shows that icon too (the entry's
+`StartupWMClass` matches the window's Wayland app id). Each start re-points the
+entry at the AppImage you ran, so an update that renames the file keeps working.
+**Help › Remove from app menu** takes it out again. If Gear Lever (or
+AppImageLauncher) already added the AppImage, the editor sees that and leaves it
+alone.
+
+The icon is `flatpak/io.github.thequartzite.TF3ModelEditor.svg`. After changing it,
+re-render the PNG sizes with
+`node packaging/icons/render-icons.js model-editor/flatpak/io.github.thequartzite.TF3ModelEditor.svg model-editor/crates/editor/assets/icon`
+from the repo root.
+
 ## Packed game files
 
 The game ships the base game, the DLCs and mods it has cooked with `content/` packed

@@ -30,8 +30,10 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport,
-        // The 3D preview needs a depth buffer.
+        // The 3D preview needs a depth buffer, and a stencil buffer so the
+        // ground shadow darkens each pixel only once.
         depth_buffer: 24,
+        stencil_buffer: 8,
         multisampling: view.anti_aliasing,
         ..Default::default()
     };

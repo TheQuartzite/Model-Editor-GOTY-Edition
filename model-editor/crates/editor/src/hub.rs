@@ -3,7 +3,7 @@
 //! or copy a whole mod into your own mods folder to edit it. The Mod Hub folder is
 //! only ever read.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, Color32, RichText};
@@ -37,6 +37,34 @@ pub struct HubWindow {
     message: Option<(bool, String)>,
     /// Where the last copy went, for "Show in file manager".
     last_copy: Option<PathBuf>,
+    /// Folders offered in the quick-pick menu: (what it is, folder).
+    picks: Vec<(&'static str, PathBuf)>,
+    /// Scroll the copy section into view on the next frame.
+    focus_copy: bool,
+    /// The search the list was last filtered with, the mod count then, and the hits.
+    shown: Option<(String, usize, Vec<usize>)>,
+}
+
+/// The staging area(s), your mods folders and the folders you used last, without
+/// repeats, for the quick-pick menu.
+fn quick_picks(cfg: &Config) -> Vec<(&'static str, PathBuf)> {
+    let staging = std::env::var_os("HOME")
+        .map(|h| modio::detect_staging_dirs(Path::new(&h)))
+        .unwrap_or_default();
+    let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
+    let all = staging
+        .into_iter()
+        .map(|d| ("staging area", d))
+        .chain(cfg.mods_dirs.iter().cloned().map(|d| ("mods folder", d)))
+        .chain(cfg.port_dir.iter().cloned().map(|d| ("used last", d)))
+        .chain(cfg.export_dir.iter().cloned().map(|d| ("export folder", d)));
+    for (what, d) in all {
+        let protected = cfg.protected_dirs().iter().any(|p| d.starts_with(p));
+        if !protected && !out.iter().any(|(_, o)| *o == d) {
+            out.push((what, d));
+        }
+    }
+    out
 }
 
 impl HubWindow {
@@ -54,8 +82,11 @@ impl HubWindow {
             new_id: String::new(),
             plan: None,
             job: None,
+            shown: None,
             message: None,
             last_copy: None,
+            picks: quick_picks(cfg),
+            focus_copy: false,
         };
         w.rescan(cfg);
         if !w.mods.is_empty() {
@@ -64,9 +95,20 @@ impl HubWindow {
         w
     }
 
+    /// Open on the Mod Hub mod in this folder, if it is one.
+    pub fn for_mod(cfg: &Config, root: &Path) -> Self {
+        let mut w = Self::new(cfg);
+        if let Some(i) = w.mods.iter().position(|m| m.root == root) {
+            w.select(i);
+            w.focus_copy = true;
+        }
+        w
+    }
+
     pub fn rescan(&mut self, cfg: &Config) {
         let picked = self.current().map(|m| m.root.clone());
         self.mods = cfg.hub_dirs.iter().flat_map(|d| modio::scan(d)).collect();
+        self.shown = None;
         self.selected = picked.and_then(|r| self.mods.iter().position(|m| m.root == r));
         crashlog::action(format!("mod hub: {} mod(s) found", self.mods.len()));
     }
@@ -154,7 +196,7 @@ impl HubWindow {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            if let Some(e) = self.details(ui, cfg) {
+                            if let Some(e) = self.details(ui) {
                                 event = e;
                             }
                         });
@@ -196,14 +238,31 @@ impl HubWindow {
             return;
         }
         let mut clicked = None;
+        // Which mods match the search, worked out when the search changes.
+        if self
+            .shown
+            .as_ref()
+            .is_none_or(|(q, n, _)| *q != self.search || *n != self.mods.len())
+        {
+            let hits = self
+                .mods
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    let hay = format!("{} {} {}", m.title(), m.mod_id, m.vehicles.join(" "));
+                    fuzzy_score(&self.search, &hay).is_some()
+                })
+                .map(|(i, _)| i)
+                .collect();
+            self.shown = Some((self.search.clone(), self.mods.len(), hits));
+        }
+        let shown = &self.shown.as_ref().unwrap().2;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (i, m) in self.mods.iter().enumerate() {
-                    let hay = format!("{} {} {}", m.title(), m.mod_id, m.vehicles.join(" "));
-                    if fuzzy_score(&self.search, &hay).is_none() {
-                        continue;
-                    }
+                crate::theme::visible_rows(ui, "hub", shown.len(), |ui, k| {
+                    let i = shown[k];
+                    let m = &self.mods[i];
                     let text = format!(
                         "{}\n{} · {} vehicle(s)",
                         m.title(),
@@ -216,14 +275,14 @@ impl HubWindow {
                     {
                         clicked = Some(i);
                     }
-                }
+                });
             });
         if let Some(i) = clicked {
             self.select(i);
         }
     }
 
-    fn details(&mut self, ui: &mut egui::Ui, cfg: &Config) -> Option<HubEvent> {
+    fn details(&mut self, ui: &mut egui::Ui) -> Option<HubEvent> {
         let Some(m) = self.current().cloned() else {
             ui.weak("Pick a mod on the left.");
             return None;
@@ -270,7 +329,10 @@ impl HubWindow {
 
         ui.add_space(10.0);
         ui.separator();
-        ui.label(RichText::new("Copy to a folder of your choice").strong());
+        let heading = ui.label(RichText::new("Copy to a folder of your choice").strong());
+        if std::mem::take(&mut self.focus_copy) {
+            heading.scroll_to_me(Some(egui::Align::TOP));
+        }
         ui.weak("Makes an editable copy of the whole mod. The Mod Hub original stays as it is.");
         let mut changed = false;
         egui::Grid::new("hub_port").num_columns(2).show(ui, |ui| {
@@ -291,11 +353,14 @@ impl HubWindow {
                         changed = true;
                     }
                 }
-                if !cfg.mods_dirs.is_empty() {
-                    ui.menu_button("Your mods folders…", |ui| {
-                        for d in &cfg.mods_dirs {
+                if !self.picks.is_empty() {
+                    ui.menu_button("Quick picks…", |ui| {
+                        for (what, d) in &self.picks {
                             let s = d.display().to_string();
-                            if ui.selectable_label(self.dest == s, &s).clicked() {
+                            if ui
+                                .selectable_label(self.dest == s, format!("{s}  ({what})"))
+                                .clicked()
+                            {
                                 self.dest = s;
                                 changed = true;
                                 ui.close();

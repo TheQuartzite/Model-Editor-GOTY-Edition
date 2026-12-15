@@ -49,6 +49,8 @@ enum Nav {
     Open(PathBuf),
     Cmd(Cmd),
     AddModsFolder,
+    /// Open the Mod Hub window on this Mod Hub mod, to copy it somewhere editable.
+    CopyHubMod(PathBuf),
 }
 
 struct Palette {
@@ -65,10 +67,20 @@ pub struct App {
     /// Texture chosen in the details panel, for "open in art app".
     selected_texture: Option<PathBuf>,
     report: Option<Report>,
+    /// A validation running in the background, and whether to say so when it ends.
+    validating: Option<(std::sync::mpsc::Receiver<Report>, bool)>,
     /// The open mod's .mdl files, scanned once per mod.
-    mod_models: Option<(PathBuf, Vec<PathBuf>)>,
+    mod_models: Option<(PathBuf, Vec<ModelRow>)>,
+    /// The Mods list as shown, rebuilt only when the mods or the open mod change.
+    mods_rows: Option<(u64, Vec<ModRow>)>,
+    /// Bumped whenever the workspace is rebuilt.
+    ws_gen: u64,
+    /// The selected material, read from disk once rather than every frame.
+    material_detail: Option<(u64, MaterialDetail)>,
     model_filter: String,
     mod_filter: String,
+    /// Mod folder → the name shown for it (modinfo.json name, else modId), read once.
+    mod_names: std::cell::RefCell<std::collections::HashMap<PathBuf, String>>,
     view: PanelView,
     /// Bumped on every validation, so the problems panel can animate a re-run.
     validated_at: u64,
@@ -124,9 +136,14 @@ impl App {
             selection: Selection::None,
             selected_texture: None,
             report: None,
+            validating: None,
             mod_models: None,
+            mods_rows: None,
+            ws_gen: 0,
+            material_detail: None,
             model_filter: String::new(),
             mod_filter: String::new(),
+            mod_names: Default::default(),
             view: PanelView::Mods,
             validated_at: 0,
             show_problems: true,
@@ -190,6 +207,22 @@ impl App {
 
     fn refresh_workspace(&mut self) {
         self.ws = Self::workspace_for(&self.cfg, self.mod_root.as_deref());
+        self.ws_gen += 1;
+        self.mod_names.borrow_mut().clear();
+    }
+
+    /// The name to show for a mod folder, rather than a bare mod.io number.
+    fn mod_title(&self, root: &Path) -> String {
+        self.mod_names
+            .borrow_mut()
+            .entry(root.to_path_buf())
+            .or_insert_with(|| tf3_formats::modio::display_name(root))
+            .clone()
+    }
+
+    /// Whether this mod folder is inside the Mod Hub folder (read only).
+    fn is_hub_mod(&self, root: &Path) -> bool {
+        self.cfg.hub_dirs.iter().any(|d| root.starts_with(d))
     }
 
     fn save_config(&mut self) {
@@ -252,7 +285,7 @@ impl App {
                     self.wizard = Some(Wizard::new(d, &self.ws));
                 }
             }
-            Cmd::Validate => self.validate(),
+            Cmd::Validate => self.validate_now(),
             Cmd::ToggleProblems => self.show_problems = !self.show_problems,
             Cmd::OpenInArtApp => self.open_in_art_app(),
             Cmd::Settings => {
@@ -327,27 +360,84 @@ impl App {
             self.validate();
         } else {
             self.report = None;
+            self.validating = None;
         }
         self.status = format!("Opened {}", path.display());
     }
 
+    /// Validate the open mod in the background; the problems panel fills in when
+    /// it's done. Opening a model doesn't wait for it.
     fn validate(&mut self) {
-        let Some(root) = &self.mod_root else {
+        self.start_validate(false);
+    }
+
+    /// Validate, and say so in the status bar when it's done.
+    fn validate_now(&mut self) {
+        self.start_validate(true);
+    }
+
+    fn start_validate(&mut self, announce: bool) {
+        if self.mod_root.is_none() {
             self.status =
                 "Validate needs a mod: open a model inside a mod, or a mod folder.".into();
             return;
+        }
+        if let Some(root) = &self.mod_root {
+            crashlog::action(format!("validate {}", root.display()));
+        }
+        let ws = self.ws.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("validate".into())
+            .spawn(move || {
+                let t = std::time::Instant::now();
+                if let Ok(r) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(&ws)))
+                {
+                    crashlog::action(format!("validated in {} ms", t.elapsed().as_millis()));
+                    let _ = tx.send(r);
+                } else {
+                    crashlog::action("validation crashed");
+                }
+            })
+            .ok();
+        // A newer request replaces one still running.
+        self.validating = Some((rx, announce));
+        if announce {
+            self.status = "Validating…".into();
+        }
+    }
+
+    fn poll_validate(&mut self, ctx: &egui::Context) {
+        let Some((rx, announce)) = &self.validating else {
+            return;
         };
-        crashlog::action(format!("validate {}", root.display()));
-        let r = validate(&self.ws);
-        self.status = format!(
-            "Validated: {} error(s), {} warning(s), {} note(s)",
-            r.count(Severity::Error),
-            r.count(Severity::Warning),
-            r.count(Severity::Info)
-        );
-        self.report = Some(r);
-        self.validated_at += 1;
-        self.show_problems = true;
+        let announce = *announce;
+        match rx.try_recv() {
+            Ok(r) => {
+                if announce {
+                    self.status = format!(
+                        "Validated: {} error(s), {} warning(s), {} note(s)",
+                        r.count(Severity::Error),
+                        r.count(Severity::Warning),
+                        r.count(Severity::Info)
+                    );
+                }
+                self.report = Some(r);
+                self.validated_at += 1;
+                self.show_problems = true;
+                self.validating = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if announce {
+                    self.status = "Validation stopped unexpectedly (see the crash logs).".into();
+                }
+                self.validating = None;
+            }
+        }
     }
 
     fn open_in_art_app(&mut self) {
@@ -622,6 +712,9 @@ impl App {
                 theme::change_sweep(ui, "problems-sweep", key, ui.max_rect());
                 ui.horizontal(|ui| {
                     theme::section_label(ui, "Problems");
+                    if self.validating.is_some() {
+                        ui.spinner();
+                    }
                     if let Some(r) = &self.report {
                         let c = theme::p();
                         let chip =
@@ -690,7 +783,7 @@ impl App {
         // The mod's model list is scanned once per mod (and on Rescan).
         if let Some(root) = &self.mod_root {
             if self.mod_models.as_ref().map(|(r, _)| r) != Some(root) {
-                self.mod_models = Some((root.clone(), scan_models(root)));
+                self.mod_models = Some((root.clone(), model_rows(root, scan_models(root))));
             }
         } else {
             self.mod_models = None;
@@ -737,6 +830,11 @@ impl App {
                 None
             }
             Nav::Cmd(c) => Some(c),
+            Nav::CopyHubMod(root) => {
+                crashlog::action(format!("copy hub mod from panel: {}", root.display()));
+                self.hub = Some(HubWindow::for_mod(&self.cfg, &root));
+                None
+            }
             Nav::AddModsFolder => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     if !self.cfg.mods_dirs.contains(&d) {
@@ -755,11 +853,7 @@ impl App {
     /// level.
     fn breadcrumb(&self, ui: &mut egui::Ui, nav: &mut Nav) {
         let c = theme::p();
-        let mod_name = self
-            .mod_root
-            .as_ref()
-            .and_then(|r| r.file_name())
-            .map(|n| n.to_string_lossy().into_owned());
+        let mod_name = self.mod_root.as_deref().map(|r| self.mod_title(r));
         let model_name = self
             .model
             .as_ref()
@@ -810,20 +904,58 @@ impl App {
     }
 
     /// Every mod in your mods folders, to switch between them.
-    fn mods_list(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
-        let mut mods: Vec<PathBuf> = self
-            .ws
-            .other_mods
-            .values()
-            .filter_map(|content| content.parent().map(Path::to_path_buf))
-            .collect();
-        if let Some(r) = &self.mod_root {
-            if !mods.contains(r) {
-                mods.push(r.clone());
+    /// The Mods list, built once per workspace and open mod rather than every frame.
+    fn mods_rows(&mut self) -> &[ModRow] {
+        let key = hash(&(self.ws_gen, &self.mod_root));
+        if self.mods_rows.as_ref().map(|(k, _)| *k) != Some(key) {
+            let mut mods: Vec<PathBuf> = self
+                .ws
+                .other_mods
+                .values()
+                .filter_map(|content| content.parent().map(Path::to_path_buf))
+                .collect();
+            if let Some(r) = &self.mod_root {
+                if !mods.contains(r) {
+                    mods.push(r.clone());
+                }
             }
+            let mut rows: Vec<ModRow> = mods
+                .into_iter()
+                .map(|p| {
+                    let name = self.mod_title(&p);
+                    let hub = self.is_hub_mod(&p);
+                    let folder_lc = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    let folder = if hub {
+                        "Mod Hub".to_string()
+                    } else {
+                        p.parent()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    };
+                    ModRow {
+                        name_lc: name.to_lowercase(),
+                        hover: p.display().to_string(),
+                        path: p,
+                        name,
+                        folder_lc,
+                        folder,
+                        hub,
+                    }
+                })
+                .collect();
+            rows.sort_by(|a, b| a.name_lc.cmp(&b.name_lc));
+            self.mods_rows = Some((key, rows));
         }
-        mods.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-        theme::section_label(ui, &format!("Mods ({})", mods.len()));
+        &self.mods_rows.as_ref().unwrap().1
+    }
+
+    fn mods_list(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
+        let count = self.mods_rows().len();
+        theme::section_label(ui, &format!("Mods ({count})"));
         ui.horizontal(|ui| {
             if theme::button(ui, "Add mods folder…")
                 .on_hover_text("A folder that holds mods, such as your staging area. Every mod inside it is listed here.")
@@ -835,12 +967,12 @@ impl App {
                 *nav = Nav::Cmd(Cmd::OpenMod);
             }
         });
-        if mods.is_empty() {
+        if count == 0 {
             ui.add_space(4.0);
             ui.weak("No mods yet. Add the folder your mods live in.");
             return;
         }
-        if mods.len() > 8 {
+        if count > 8 {
             ui.add(
                 egui::TextEdit::singleline(&mut self.mod_filter)
                     .hint_text("Filter mods")
@@ -848,34 +980,38 @@ impl App {
             );
         }
         let q = self.mod_filter.to_lowercase();
-        for m in &mods {
-            let name = m
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if !q.is_empty() && !name.to_lowercase().contains(&q) {
-                continue;
-            }
-            let folder = m
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        let mod_root = self.mod_root.clone();
+        let rows = &self.mods_rows.as_ref().unwrap().1;
+        let shown: Vec<&ModRow> = rows
+            .iter()
+            .filter(|r| q.is_empty() || r.name_lc.contains(&q) || r.folder_lc.contains(&q))
+            .collect();
+        theme::visible_rows(ui, "mods", shown.len(), |ui, i| {
+            let m = shown[i];
             ui.horizontal(|ui| {
-                let here = self.mod_root.as_ref() == Some(m);
-                let r = ui
-                    .selectable_label(here, &name)
-                    .on_hover_text(m.display().to_string());
+                let here = mod_root.as_ref() == Some(&m.path);
+                let r = ui.selectable_label(here, &m.name).on_hover_text(&m.hover);
+                if m.hub {
+                    r.context_menu(|ui| {
+                        if ui
+                            .button("Copy to edit it (staging area or mods folder)…")
+                            .clicked()
+                        {
+                            *nav = Nav::CopyHubMod(m.path.clone());
+                            ui.close();
+                        }
+                    });
+                }
                 if r.clicked() {
                     *nav = if here {
                         Nav::To(PanelView::Models)
                     } else {
-                        Nav::Open(m.clone())
+                        Nav::Open(m.path.clone())
                     };
                 }
-                ui.label(RichText::new(folder).small().color(theme::p().muted));
+                ui.label(RichText::new(&m.folder).small().color(theme::p().muted));
             });
-        }
+        });
     }
 
     /// The models in the open mod. Click one to open it.
@@ -885,6 +1021,22 @@ impl App {
         };
         let open_file = self.model.as_ref().map(|m| m.file.clone());
         let mut rescan = false;
+        if self.is_hub_mod(root) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("From the Mod Hub, read only.")
+                        .small()
+                        .color(theme::p().muted),
+                );
+                if theme::button(ui, "Copy to edit…")
+                    .on_hover_text("Copy this mod into your staging area or mods folder, where you can change it")
+                    .clicked()
+                {
+                    *nav = Nav::CopyHubMod(root.clone());
+                }
+            });
+            ui.add_space(4.0);
+        }
         theme::section_label(ui, &format!("Models ({})", models.len()));
         if models.len() > 8 {
             ui.add(
@@ -897,36 +1049,25 @@ impl App {
             ui.weak("No .mdl files under content/.");
         }
         let q = self.model_filter.to_lowercase();
-        let content = root.join("content");
-        for m in models {
-            let rel = m.strip_prefix(&content).unwrap_or(m);
-            let rel_s = rel.to_string_lossy();
-            if !q.is_empty() && !rel_s.to_lowercase().contains(&q) {
-                continue;
-            }
-            let stem = m
-                .file_stem()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let folder = rel
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        let shown: Vec<&ModelRow> = models
+            .iter()
+            .filter(|m| q.is_empty() || m.rel_lc.contains(&q))
+            .collect();
+        theme::visible_rows(ui, "models", shown.len(), |ui, i| {
+            let m = shown[i];
             ui.horizontal(|ui| {
-                let here = open_file.as_ref() == Some(m);
-                let r = ui
-                    .selectable_label(here, stem)
-                    .on_hover_text(rel_s.as_ref());
+                let here = open_file.as_ref() == Some(&m.path);
+                let r = ui.selectable_label(here, &m.stem).on_hover_text(&m.rel);
                 if r.clicked() {
                     *nav = if here {
                         Nav::To(PanelView::Model)
                     } else {
-                        Nav::Open(m.clone())
+                        Nav::Open(m.path.clone())
                     };
                 }
-                ui.label(RichText::new(folder).small().color(theme::p().muted));
+                ui.label(RichText::new(&m.folder).small().color(theme::p().muted));
             });
-        }
+        });
         ui.add_space(4.0);
         if theme::button(ui, "Rescan").clicked() {
             rescan = true;
@@ -1042,7 +1183,8 @@ impl App {
                 .id_salt(("lod", lod.index))
                 .default_open(lods.len() == 1)
                 .show(ui, |ui| {
-                    for mesh in parts {
+                    theme::visible_rows(ui, "parts", parts.len(), |ui, i| {
+                        let mesh = parts[i];
                         // The last node name is enough to tell parts apart; the
                         // full path is in the tooltip.
                         let node = mesh.node_path.rsplit('/').next().unwrap_or(&mesh.node_path);
@@ -1071,7 +1213,7 @@ impl App {
                             }
                             ui.label(RichText::new(file).small().color(theme::p().muted));
                         });
-                    }
+                    });
                 });
             }
         });
@@ -1132,49 +1274,44 @@ impl App {
                         ui.weak("This model isn't in a mod or the base game, so its material can't be found.");
                         return;
                     };
-                    let Ok(rp) = ResPath::parse(&p) else { return };
-                    let target = rp.resolve(&from.content_path, &from.scope);
-                    match self.ws.locate(&target) {
-                        Location::Found(file) => match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| Mtl::parse(t).map_err(|e| e.to_string())) {
-                            Ok(mtl) => {
-                                ui.label(format!("Type: {}", mtl.material_type().unwrap_or("(none)")));
-                                ui.add_space(4.0);
-                                egui::Grid::new("tex").num_columns(2).striped(true).show(ui, |ui| {
-                                    for t in mtl.textures() {
-                                        let tex_file = ResPath::parse(&t.path).ok().and_then(|rp| {
-                                            let r = rp.resolve(&target.content_path, &target.scope);
-                                            match self.ws.locate(&r) {
-                                                Location::Found(f) => Some(f),
-                                                // Old TF2 paths and Windows-style mixed case.
-                                                _ => self
-                                                    .ws
-                                                    .locate_loosely(&r, (!rp.absolute).then_some(rp.path.as_str()))
-                                                    .map(|(f, _)| f),
-                                            }
-                                        });
-                                        let sel = tex_file.is_some() && self.selected_texture == tex_file;
-                                        if ui.selectable_label(sel, friendly_map_name(&t.map)).clicked() {
-                                            self.selected_texture = tex_file.clone();
-                                        }
-                                        let col = if tex_file.is_some() { theme::p().muted } else { theme::p().err };
-                                        ui.label(RichText::new(&t.path).monospace().color(col));
-                                        ui.end_row();
+                    let key = hash(&(&p, from.to_string(), self.ws_gen));
+                    if self.material_detail.as_ref().map(|(k, _)| *k) != Some(key) {
+                        self.material_detail = Some((key, material_detail(&self.ws, &p, &from)));
+                    }
+                    let Some((_, detail)) = &self.material_detail else { return };
+                    match detail {
+                        MaterialDetail::Read { kind, textures } => {
+                            ui.label(format!("Type: {kind}"));
+                            ui.add_space(4.0);
+                            let mut pick = None;
+                            egui::Grid::new("tex").num_columns(2).striped(true).show(ui, |ui| {
+                                for (map, path, tex_file) in textures {
+                                    let sel = tex_file.is_some() && &self.selected_texture == tex_file;
+                                    if ui.selectable_label(sel, friendly_map_name(map)).clicked() {
+                                        pick = Some(tex_file.clone());
                                     }
-                                });
-                                if self.selected_texture.is_some() {
-                                    ui.weak("Ctrl+E opens the selected texture in the art app.");
+                                    let col = if tex_file.is_some() { theme::p().muted } else { theme::p().err };
+                                    ui.label(RichText::new(path).monospace().color(col));
+                                    ui.end_row();
                                 }
+                            });
+                            if let Some(t) = pick {
+                                self.selected_texture = t;
                             }
-                            Err(e) => {
-                                ui.colored_label(theme::p().err, format!("Can't read: {e}"));
+                            if self.selected_texture.is_some() {
+                                ui.weak("Ctrl+E opens the selected texture in the art app.");
                             }
-                        },
-                        Location::Missing(f) => {
+                        }
+                        MaterialDetail::Unreadable(e) => {
+                            ui.colored_label(theme::p().err, format!("Can't read: {e}"));
+                        }
+                        MaterialDetail::Missing(f) => {
                             ui.colored_label(theme::p().err, format!("Not found: {}", f.display()));
                         }
-                        Location::Unknown(why) => {
+                        MaterialDetail::Unknown(why) => {
                             ui.weak(format!("Can't look this up: {why}"));
                         }
+                        MaterialDetail::BadPath => {}
                     }
                 }
             }
@@ -1448,6 +1585,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
+        self.poll_validate(&ctx);
         self.check_dependencies(&ctx);
         if let Some(c) = self.top_bar(ui) {
             self.run(c, &ctx);
@@ -1508,6 +1646,103 @@ impl eframe::App for App {
     }
 }
 
+/// What the details panel shows for a material.
+enum MaterialDetail {
+    Read {
+        kind: String,
+        /// Map name, path as written, and the file if found.
+        textures: Vec<(String, String, Option<PathBuf>)>,
+    },
+    Unreadable(String),
+    Missing(PathBuf),
+    Unknown(String),
+    BadPath,
+}
+
+fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
+    let Ok(rp) = ResPath::parse(p) else {
+        return MaterialDetail::BadPath;
+    };
+    let target = rp.resolve(&from.content_path, &from.scope);
+    match ws.locate(&target) {
+        Location::Found(file) => match std::fs::read_to_string(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|t| Mtl::parse(t).map_err(|e| e.to_string()))
+        {
+            Ok(mtl) => MaterialDetail::Read {
+                kind: mtl.material_type().unwrap_or("(none)").to_string(),
+                textures: mtl
+                    .textures()
+                    .into_iter()
+                    .map(|t| {
+                        let tex_file = ResPath::parse(&t.path).ok().and_then(|rp| {
+                            let r = rp.resolve(&target.content_path, &target.scope);
+                            match ws.locate(&r) {
+                                Location::Found(f) => Some(f),
+                                // Old TF2 paths and Windows-style mixed case.
+                                _ => ws
+                                    .locate_loosely(&r, (!rp.absolute).then_some(rp.path.as_str()))
+                                    .map(|(f, _)| f),
+                            }
+                        });
+                        (t.map.to_string(), t.path.to_string(), tex_file)
+                    })
+                    .collect(),
+            },
+            Err(e) => MaterialDetail::Unreadable(e),
+        },
+        Location::Missing(f) => MaterialDetail::Missing(f),
+        Location::Unknown(why) => MaterialDetail::Unknown(why),
+    }
+}
+
+/// One line of the Mods list, with what filtering and drawing need worked out once.
+struct ModRow {
+    path: PathBuf,
+    name: String,
+    name_lc: String,
+    /// The mod's own folder name, lower-case (a mod.io id for Mod Hub mods).
+    folder_lc: String,
+    /// What's shown beside the name: the folder it's in, or "Mod Hub".
+    folder: String,
+    hover: String,
+    hub: bool,
+}
+
+/// One line of the Models list.
+struct ModelRow {
+    path: PathBuf,
+    stem: String,
+    /// Path below content/, and the folder part of it.
+    rel: String,
+    rel_lc: String,
+    folder: String,
+}
+
+fn model_rows(root: &Path, models: Vec<PathBuf>) -> Vec<ModelRow> {
+    let content = root.join("content");
+    models
+        .into_iter()
+        .map(|m| {
+            let rel = m.strip_prefix(&content).unwrap_or(&m).to_path_buf();
+            let rel_s = rel.to_string_lossy().into_owned();
+            ModelRow {
+                stem: m
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                folder: rel
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                rel_lc: rel_s.to_lowercase(),
+                rel: rel_s,
+                path: m,
+            }
+        })
+        .collect()
+}
+
 /// Every .mdl file under the mod's content folder, sorted by path.
 fn scan_models(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
@@ -1551,10 +1786,11 @@ impl App {
     /// in the status bar if any are missing.
     fn check_dependencies(&mut self, ctx: &egui::Context) {
         let root = self.ws.current.root.clone();
-        if !self.ws.current.mod_json_path().is_file() {
-            return;
-        }
         if self.dep_check.as_ref().is_none_or(|(r, _)| *r != root) {
+            // Checked only when the mod changes, not on every frame.
+            if !self.ws.current.mod_json_path().is_file() {
+                return;
+            }
             let ws = self.ws.clone();
             let hub_dirs = self.cfg.hub_dirs.clone();
             let (tx, rx) = std::sync::mpsc::channel();

@@ -14,7 +14,7 @@ use crate::mdl::{mat_mul, Mdl, IDENTITY};
 use crate::msh::{self, MeshGeom};
 use crate::mtl::Mtl;
 use crate::path::{ResPath, Resolved, Scope};
-use crate::texture::{self, Rgba};
+use crate::texture::{self, Compressed, GpuFormats, GpuTexture, Rgba};
 use crate::workspace::{Location, Workspace};
 
 /// Base-colour maps, in the order we look for them.
@@ -171,6 +171,8 @@ pub struct Scene {
     pub materials: Vec<SceneMaterial>,
     /// Decoded textures by file.
     pub textures: BTreeMap<PathBuf, Rgba>,
+    /// Textures kept block-compressed for the GPU, by file (see [`build_for_gpu`]).
+    pub gpu_textures: BTreeMap<PathBuf, Compressed>,
     /// Every file read, with its modification time, for live reload.
     pub watched: Vec<(PathBuf, Option<SystemTime>)>,
     pub bb_min: [f32; 3],
@@ -685,6 +687,18 @@ fn transform(m: &[f64; 16], p: [f32; 3], w: f64) -> [f32; 3] {
 
 /// Assemble LOD `lod` of `mdl`.
 pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Scene {
+    build_for_gpu(ws, model, mdl, lod, GpuFormats::default())
+}
+
+/// Like [`build`], but DDS textures in a format `gpu` takes stay block-compressed
+/// (in [`Scene::gpu_textures`]) instead of being decoded.
+pub fn build_for_gpu(
+    ws: &Workspace,
+    model: &ModelLocation,
+    mdl: &Mdl,
+    lod: usize,
+    gpu: GpuFormats,
+) -> Scene {
     let mut sc = Scene {
         lod,
         lod_count: mdl.lods().len(),
@@ -783,39 +797,57 @@ pub fn build(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize) -> Sc
         sc.watched.push((blob.clone(), mtime(&blob)));
     }
 
-    // Textures.
-    for m in &mut sc.materials {
+    // Textures: each file once, all at the same time.
+    let mut wanted: Vec<PathBuf> = Vec::new();
+    for m in &sc.materials {
         if let Some(f) = &m.file {
             sc.watched.push((f.clone(), mtime(f)));
         }
-        if let Some(want) = m.mga.clone() {
-            match texture::load(&want) {
-                Ok((img, actual)) => {
-                    sc.watched.push((actual.clone(), mtime(&actual)));
-                    sc.textures.insert(actual.clone(), img);
-                    m.mga = Some(actual);
-                }
-                Err(e) => {
-                    sc.problems
-                        .push(format!("material \"{}\" metal/gloss/AO: {e}", m.path));
-                    m.mga = None;
-                }
+        for t in [&m.mga, &m.albedo].into_iter().flatten() {
+            if !wanted.contains(t) {
+                wanted.push(t.clone());
             }
         }
-        let Some(want) = m.albedo.clone() else {
-            continue;
-        };
-        match texture::load(&want) {
-            Ok((img, actual)) => {
-                sc.watched.push((actual.clone(), mtime(&actual)));
-                sc.textures.insert(actual.clone(), img);
-                m.albedo = Some(actual);
+    }
+    let loaded: BTreeMap<PathBuf, Result<PathBuf, String>> = wanted
+        .iter()
+        .cloned()
+        .zip(texture::load_many(&wanted, gpu))
+        .map(|(want, r)| {
+            let r = r.map(|(tex, actual)| {
+                if !sc.textures.contains_key(&actual) && !sc.gpu_textures.contains_key(&actual) {
+                    sc.watched.push((actual.clone(), mtime(&actual)));
+                    match tex {
+                        GpuTexture::Pixels(img) => {
+                            sc.textures.insert(actual.clone(), img);
+                        }
+                        GpuTexture::Blocks(c) => {
+                            sc.gpu_textures.insert(actual.clone(), c);
+                        }
+                    }
+                }
+                actual
+            });
+            (want, r)
+        })
+        .collect();
+    for m in &mut sc.materials {
+        if let Some(want) = m.mga.take() {
+            match &loaded[&want] {
+                Ok(actual) => m.mga = Some(actual.clone()),
+                Err(e) => sc
+                    .problems
+                    .push(format!("material \"{}\" metal/gloss/AO: {e}", m.path)),
             }
-            Err(e) => {
-                sc.problems
-                    .push(format!("material \"{}\" base colour: {e}", m.path));
-                sc.watched.push((want.clone(), mtime(&want)));
-                m.albedo = None;
+        }
+        if let Some(want) = m.albedo.take() {
+            match &loaded[&want] {
+                Ok(actual) => m.albedo = Some(actual.clone()),
+                Err(e) => {
+                    sc.problems
+                        .push(format!("material \"{}\" base colour: {e}", m.path));
+                    sc.watched.push((want.clone(), mtime(&want)));
+                }
             }
         }
     }

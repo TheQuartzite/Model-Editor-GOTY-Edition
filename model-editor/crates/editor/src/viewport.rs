@@ -25,7 +25,7 @@ use eframe::glow::{self, HasContext};
 use crate::theme;
 use tf3_formats::mdl::Mdl;
 use tf3_formats::scene::{self, LightKind, LightShape, ModelLocation, Scene};
-use tf3_formats::texture::Rgba;
+use tf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tf3_formats::workspace::Workspace;
 
 use crate::view::{self, ViewMode, ViewSettings};
@@ -85,8 +85,18 @@ struct Loaded {
     watched: Vec<(PathBuf, Option<std::time::SystemTime>)>,
 }
 
+/// A part's vertex data, interleaved off the UI thread so that handing it to the
+/// GPU is all that's left.
+struct Prepared {
+    /// position, normal, uv per vertex.
+    verts: Vec<f32>,
+    /// The Normals overlay lines, in the same layout.
+    normal_lines: Vec<f32>,
+    centre: [f32; 3],
+}
+
 struct Job {
-    rx: Receiver<Result<Scene, String>>,
+    rx: Receiver<Result<(Scene, Vec<Prepared>), String>>,
     keep_camera: bool,
 }
 
@@ -231,13 +241,25 @@ impl Viewport {
             return;
         };
         let lod = self.lod;
+        let gpu = self
+            .renderer
+            .as_ref()
+            .map(|r| r.lock().unwrap().gpu_formats)
+            .unwrap_or_default();
         crashlog::action(format!("3D preview: load {} LOD {lod}", loc.file.display()));
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("preview-load".into())
             .spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    scene::build(&ws, &loc, &mdl, lod)
+                    let t = std::time::Instant::now();
+                    let sc = scene::build_for_gpu(&ws, &loc, &mdl, lod, gpu);
+                    let prepared = prepare(&sc);
+                    crashlog::action(format!(
+                        "3D preview: read and prepared in {} ms",
+                        t.elapsed().as_millis()
+                    ));
+                    (sc, prepared)
                 }))
                 .map_err(|p| {
                     p.downcast_ref::<String>()
@@ -281,7 +303,7 @@ impl Viewport {
         let keep = job.keep_camera;
         self.job = None;
         match res {
-            Ok(sc) => {
+            Ok((sc, prepared)) => {
                 for p in &sc.problems {
                     crashlog::action(format!("3D preview problem: {p}"));
                 }
@@ -289,12 +311,18 @@ impl Viewport {
                     "3D preview: {} parts, {} triangles, {} textures",
                     sc.parts.len(),
                     sc.triangles,
-                    sc.textures.len()
+                    sc.textures.len() + sc.gpu_textures.len()
                 ));
                 if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
-                    if let Err(e) = r.lock().unwrap().upload(gl, &sc) {
+                    let t = std::time::Instant::now();
+                    if let Err(e) = r.lock().unwrap().upload(gl, &sc, prepared) {
                         self.load_error = Some(e);
                     }
+                    crashlog::action(format!(
+                        "3D preview: sent to the GPU in {} ms ({} textures kept compressed)",
+                        t.elapsed().as_millis(),
+                        sc.gpu_textures.len()
+                    ));
                 }
                 if !keep || self.camera.is_none() {
                     self.camera = Some(Camera::framing(&sc));
@@ -327,6 +355,7 @@ impl Viewport {
                     p.uvs = Vec::new();
                 }
                 sc.textures.clear();
+                sc.gpu_textures.clear();
                 self.anim_scene = Some(sc);
             }
             Err(e) => {
@@ -596,7 +625,9 @@ impl Viewport {
                 time: ui.input(|i| i.time) as f32,
             };
             if highlight != &Highlight::None {
-                ctx.request_repaint();
+                // The selection's glow pulses slowly: 30 frames a second is plenty,
+                // and leaves the rest of the window idle between them.
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
             }
             let r = r.clone();
             ui.painter().add(egui::PaintCallback {
@@ -1233,6 +1264,10 @@ pub struct Renderer {
     lines: Option<(glow::VertexArray, glow::Buffer)>,
     /// OpenGL ES has no wireframe mode.
     pub is_es: bool,
+    /// Compressed texture formats the GPU takes as they are.
+    gpu_formats: GpuFormats,
+    /// Uniform locations, looked up once instead of on every draw.
+    uniforms: std::cell::RefCell<HashMap<&'static str, Option<glow::UniformLocation>>>,
 }
 
 const VERT: &str = r#"
@@ -1417,7 +1452,13 @@ impl Renderer {
                 ground: None,
                 lines: None,
                 is_es: sv.version_declaration().contains(" es"),
+                gpu_formats: gpu_formats(gl),
+                uniforms: Default::default(),
             };
+            crashlog::action(format!(
+                "3D preview: GPU takes compressed textures: {:?}",
+                r.gpu_formats
+            ));
             r.grid = Some(r.make_grid(gl)?);
             let mut q: Vec<f32> = Vec::new();
             for (x, y) in [
@@ -1491,53 +1532,42 @@ impl Renderer {
         }
     }
 
-    fn upload(&mut self, gl: &glow::Context, sc: &Scene) -> Result<(), String> {
+    fn uniform(&self, gl: &glow::Context, name: &'static str) -> Option<glow::UniformLocation> {
+        *self
+            .uniforms
+            .borrow_mut()
+            .entry(name)
+            .or_insert_with(|| unsafe { gl.get_uniform_location(self.program, name) })
+    }
+
+    fn upload(
+        &mut self,
+        gl: &glow::Context,
+        sc: &Scene,
+        prepared: Vec<Prepared>,
+    ) -> Result<(), String> {
         self.clear(gl);
         for (path, img) in &sc.textures {
             let t = unsafe { upload_texture(gl, img)? };
             self.textures.insert(path.clone(), t);
         }
-        let size = (0..3)
-            .map(|k| sc.bb_max[k] - sc.bb_min[k])
-            .fold(0.0f32, f32::max)
-            .max(0.5);
-        let total: usize = sc.parts.iter().map(|p| p.positions.len()).sum();
-        // At most about 300,000 normal lines in all.
-        let step = total.div_ceil(300_000).max(1);
-        for (pi, p) in sc.parts.iter().enumerate() {
+        for (path, c) in &sc.gpu_textures {
+            // A refused texture leaves its parts grey; the rest still shows.
+            match unsafe { upload_compressed(gl, c) } {
+                Ok(t) => {
+                    self.textures.insert(path.clone(), t);
+                }
+                Err(e) => crashlog::action(format!("3D preview: {}: {e}", path.display())),
+            }
+        }
+        for (pi, (p, prep)) in sc.parts.iter().zip(prepared).enumerate() {
             let n = p.positions.len();
             if n < 3 {
                 continue;
             }
-            let mut v = Vec::with_capacity(n * 8);
-            let mut centre = [0.0f32; 3];
-            for i in 0..n {
-                let pos = p.positions[i];
-                let nrm = p.normals.get(i).copied().unwrap_or_else(|| {
-                    // No normals in the mesh: use the triangle's own.
-                    let t = i / 3 * 3;
-                    face_normal(p.positions[t], p.positions[t + 1], p.positions[t + 2])
-                });
-                let uv = p.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                v.extend_from_slice(&[
-                    pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], uv[0], uv[1],
-                ]);
-                for k in 0..3 {
-                    centre[k] += pos[k] / n as f32;
-                }
-            }
-            let (vao, vbo) = unsafe { make_vao(gl, &v)? };
-            let mut nl: Vec<f32> = Vec::new();
-            if !p.normals.is_empty() {
-                let len = size * 0.012;
-                for i in (0..n).step_by(step) {
-                    let a = p.positions[i];
-                    let d = p.normals[i];
-                    let b = [a[0] + d[0] * len, a[1] + d[1] * len, a[2] + d[2] * len];
-                    nl.extend_from_slice(&[a[0], a[1], a[2], 0.3, 0.6, 1.0, 0.0, 0.0]);
-                    nl.extend_from_slice(&[b[0], b[1], b[2], 0.3, 0.6, 1.0, 0.0, 0.0]);
-                }
-            }
+            let (vao, vbo) = unsafe { make_vao(gl, &prep.verts)? };
+            let nl = prep.normal_lines;
+            let centre = prep.centre;
             let normal_lines = if nl.is_empty() {
                 None
             } else {
@@ -1577,7 +1607,7 @@ impl Renderer {
             gl.depth_func(glow::LEQUAL);
             gl.disable(glow::CULL_FACE);
             gl.use_program(Some(self.program));
-            let u = |n: &str| gl.get_uniform_location(self.program, n);
+            let u = |n: &'static str| self.uniform(gl, n);
             gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &f.view_proj);
             gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
             gl.uniform_3_f32(u("u_eye").as_ref(), f.eye[0], f.eye[1], f.eye[2]);
@@ -1941,8 +1971,9 @@ unsafe fn make_vao(
     let vbo = gl.create_buffer()?;
     gl.bind_vertex_array(Some(vao));
     gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-    let bytes: Vec<u8> = v.iter().flat_map(|f| f.to_le_bytes()).collect();
-    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+    // f32s as their bytes, without a copy (every target this runs on is little-endian).
+    let bytes = std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v));
+    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
     let stride = 8 * 4;
     gl.enable_vertex_attrib_array(0);
     gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
@@ -1953,6 +1984,141 @@ unsafe fn make_vao(
     gl.bind_vertex_array(None);
     gl.bind_buffer(glow::ARRAY_BUFFER, None);
     Ok((vao, vbo))
+}
+
+/// Interleave every part's vertices (and its Normals overlay lines). Runs on the
+/// loader thread.
+fn prepare(sc: &Scene) -> Vec<Prepared> {
+    let size = (0..3)
+        .map(|k| sc.bb_max[k] - sc.bb_min[k])
+        .fold(0.0f32, f32::max)
+        .max(0.5);
+    let total: usize = sc.parts.iter().map(|p| p.positions.len()).sum();
+    // At most about 300,000 normal lines in all.
+    let step = total.div_ceil(300_000).max(1);
+    sc.parts
+        .iter()
+        .map(|p| {
+            let n = p.positions.len();
+            if n < 3 {
+                return Prepared {
+                    verts: Vec::new(),
+                    normal_lines: Vec::new(),
+                    centre: [0.0; 3],
+                };
+            }
+            let mut v = Vec::with_capacity(n * 8);
+            let mut centre = [0.0f32; 3];
+            for i in 0..n {
+                let pos = p.positions[i];
+                let nrm = p.normals.get(i).copied().unwrap_or_else(|| {
+                    // No normals in the mesh: use the triangle's own.
+                    let t = i / 3 * 3;
+                    face_normal(p.positions[t], p.positions[t + 1], p.positions[t + 2])
+                });
+                let uv = p.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                v.extend_from_slice(&[
+                    pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], uv[0], uv[1],
+                ]);
+                for k in 0..3 {
+                    centre[k] += pos[k] / n as f32;
+                }
+            }
+            let mut nl: Vec<f32> = Vec::new();
+            if !p.normals.is_empty() {
+                let len = size * 0.012;
+                for i in (0..n).step_by(step) {
+                    let a = p.positions[i];
+                    let d = p.normals[i];
+                    let b = [a[0] + d[0] * len, a[1] + d[1] * len, a[2] + d[2] * len];
+                    nl.extend_from_slice(&[a[0], a[1], a[2], 0.3, 0.6, 1.0, 0.0, 0.0]);
+                    nl.extend_from_slice(&[b[0], b[1], b[2], 0.3, 0.6, 1.0, 0.0, 0.0]);
+                }
+            }
+            Prepared {
+                verts: v,
+                normal_lines: nl,
+                centre,
+            }
+        })
+        .collect()
+}
+
+/// Which compressed formats this GPU takes directly. `TF3ME_DECODE_TEXTURES=1`
+/// turns it off, to compare with the decoded look.
+fn gpu_formats(gl: &glow::Context) -> GpuFormats {
+    if std::env::var_os("TF3ME_DECODE_TEXTURES").is_some_and(|v| v != "0") {
+        return GpuFormats::default();
+    }
+    let ext = gl.supported_extensions();
+    let v = gl.version();
+    GpuFormats {
+        s3tc: ext.contains("GL_EXT_texture_compression_s3tc"),
+        bptc: ext.contains("GL_ARB_texture_compression_bptc")
+            || ext.contains("GL_EXT_texture_compression_bptc")
+            || (!v.is_embedded && (v.major, v.minor) >= (4, 2)),
+    }
+}
+
+/// Hand a block-compressed texture and its stored mip levels to the GPU.
+unsafe fn upload_compressed(gl: &glow::Context, c: &Compressed) -> Result<glow::Texture, String> {
+    use tf3_formats::texture::BcFormat;
+    // Plain (not sRGB) formats, like the decoded path's RGBA8.
+    let format = match c.format {
+        BcFormat::Bc1 => 0x83F1, // COMPRESSED_RGBA_S3TC_DXT1_EXT
+        BcFormat::Bc2 => 0x83F2, // COMPRESSED_RGBA_S3TC_DXT3_EXT
+        BcFormat::Bc3 => 0x83F3, // COMPRESSED_RGBA_S3TC_DXT5_EXT
+        BcFormat::Bc7 => 0x8E8C, // COMPRESSED_RGBA_BPTC_UNORM
+    };
+    // Clear any error left from before, so the check below is about this texture.
+    for _ in 0..16 {
+        if gl.get_error() == glow::NO_ERROR {
+            break;
+        }
+    }
+    let t = gl.create_texture()?;
+    gl.bind_texture(glow::TEXTURE_2D, Some(t));
+    for (i, level) in c.levels.iter().enumerate() {
+        gl.compressed_tex_image_2d(
+            glow::TEXTURE_2D,
+            i as i32,
+            format,
+            (c.width >> i).max(1) as i32,
+            (c.height >> i).max(1) as i32,
+            0,
+            level.len() as i32,
+            level,
+        );
+    }
+    // A chain that stops before 1×1 is still complete up to here.
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_BASE_LEVEL, 0);
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MAX_LEVEL,
+        c.levels.len() as i32 - 1,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MIN_FILTER,
+        glow::LINEAR_MIPMAP_LINEAR as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MAG_FILTER,
+        glow::LINEAR as i32,
+    );
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
+    gl.bind_texture(glow::TEXTURE_2D, None);
+    let err = gl.get_error();
+    if err != glow::NO_ERROR {
+        gl.delete_texture(t);
+        return Err(format!(
+            "the GPU refused a {:?} texture (GL error {err:#x})",
+            c.format
+        ));
+    }
+    Ok(t)
 }
 
 /// Halve `img` (2x2 box filter) until both sides fit in `max`.

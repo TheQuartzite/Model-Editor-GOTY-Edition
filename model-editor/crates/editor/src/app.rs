@@ -1195,6 +1195,17 @@ impl App {
                             .map(|r| r.path.as_str())
                             .collect();
                         ui.horizontal(|ui| {
+                            let mut shown = !self.viewport.hidden.contains(&mesh.path);
+                            let cb = ui
+                                .checkbox(&mut shown, "")
+                                .on_hover_text("Show this mesh in the preview. Right-click the name to show only this one.");
+                            if cb.changed() {
+                                if shown {
+                                    self.viewport.hidden.remove(&mesh.path);
+                                } else {
+                                    self.viewport.hidden.insert(mesh.path.clone());
+                                }
+                            }
                             let sel = Selection::Mesh(mesh.path.clone());
                             let r = ui
                                 .selectable_label(self.selection == sel, node)
@@ -1211,6 +1222,20 @@ impl App {
                                     sel
                                 };
                             }
+                            r.context_menu(|ui| {
+                                if ui.button("Show only this").clicked() {
+                                    self.viewport.hidden = meshes
+                                        .iter()
+                                        .map(|m| m.path.clone())
+                                        .filter(|p| p != &mesh.path)
+                                        .collect();
+                                    ui.close();
+                                }
+                                if ui.button("Show all").clicked() {
+                                    self.viewport.hidden.clear();
+                                    ui.close();
+                                }
+                            });
                             ui.label(RichText::new(file).small().color(theme::p().muted));
                         });
                     });

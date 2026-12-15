@@ -26,6 +26,7 @@ case "$APP" in
     MAIN_BIN="malen"
     BINS="malen"
     CARGO_ARGS=""
+    PNG_DIR=""
     ;;
   model-editor)
     SRC="$ROOT/model-editor"
@@ -34,6 +35,7 @@ case "$APP" in
     MAIN_BIN="tf3-model-editor"
     BINS="tf3-model-editor tf3me"
     CARGO_ARGS="-p tf3-model-editor -p tf3me"
+    PNG_DIR="$SRC/crates/editor/assets/icon"
     ;;
   *)
     echo "unknown app: $APP (expected malen or model-editor)" >&2
@@ -68,6 +70,13 @@ done
 install -m644 "$SRC/flatpak/$APP_ID.desktop" "$APPDIR/usr/share/applications/$APP_ID.desktop"
 install -m644 "$SRC/flatpak/$APP_ID.metainfo.xml" "$APPDIR/usr/share/metainfo/$APP_ID.appdata.xml"
 install -m644 "$SRC/flatpak/$APP_ID.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+# PNG sizes too, for launchers and taskbars that skip SVG icons.
+if [ -n "$PNG_DIR" ]; then
+  for s in 48 64 128 256; do
+    install -Dm644 "$PNG_DIR/icon-$s.png" \
+      "$APPDIR/usr/share/icons/hicolor/${s}x${s}/apps/$APP_ID.png"
+  done
+fi
 # AppImage convention: desktop file and icon at the AppDir root too.
 cp "$APPDIR/usr/share/applications/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
 cp "$SRC/flatpak/$APP_ID.svg" "$APPDIR/$APP_ID.svg"

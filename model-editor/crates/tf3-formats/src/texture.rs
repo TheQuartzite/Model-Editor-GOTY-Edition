@@ -79,35 +79,209 @@ fn fourcc_format(fourcc: &[u8]) -> Option<DdsFormat> {
     })
 }
 
-/// Load a texture. If `path` is missing but the same name with the other
-/// extension (`.dds` ↔ `.tga`) exists, that one is used and its path returned.
-pub fn load(path: &Path) -> Result<(Rgba, PathBuf), String> {
-    let actual = if path.is_file() {
-        path.to_path_buf()
-    } else {
-        match crate::validate::swap_texture_ext(path).filter(|p| p.is_file()) {
-            Some(p) => p,
-            None => return Err(format!("{} doesn't exist", path.display())),
+/// Block-compressed formats a GPU can take as they are, skipping the decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BcFormat {
+    Bc1,
+    Bc2,
+    Bc3,
+    Bc7,
+}
+
+impl BcFormat {
+    pub fn block_bytes(self) -> usize {
+        match self {
+            BcFormat::Bc1 => 8,
+            _ => 16,
         }
+    }
+}
+
+/// Which [`BcFormat`]s the GPU takes directly. With none, every texture is decoded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuFormats {
+    /// BC1, BC2, BC3 (S3TC / DXT).
+    pub s3tc: bool,
+    /// BC7 (BPTC).
+    pub bptc: bool,
+}
+
+impl GpuFormats {
+    fn takes(self, f: BcFormat) -> bool {
+        match f {
+            BcFormat::Bc7 => self.bptc,
+            _ => self.s3tc,
+        }
+    }
+}
+
+/// A DDS texture kept block-compressed, with its mip levels as stored.
+#[derive(Clone)]
+pub struct Compressed {
+    pub format: BcFormat,
+    pub width: u32,
+    pub height: u32,
+    /// Level 0 first; each the blocks of that level.
+    pub levels: Vec<Vec<u8>>,
+}
+
+impl fmt::Debug for Compressed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Compressed({:?} {}x{}, {} levels)",
+            self.format,
+            self.width,
+            self.height,
+            self.levels.len()
+        )
+    }
+}
+
+/// A texture ready for the GPU: plain pixels, or blocks it can take as they are.
+#[derive(Debug, Clone)]
+pub enum GpuTexture {
+    Pixels(Rgba),
+    Blocks(Compressed),
+}
+
+/// The DDS's blocks and mip levels, if it is BC1/2/3/7 that `gpu` takes, sized in
+/// whole blocks and with more than one level stored. Anything else is `None`: the
+/// caller decodes it instead (and the GPU makes the mip levels).
+pub fn dds_blocks(b: &[u8], gpu: GpuFormats) -> Option<Compressed> {
+    if b.len() < 128 || &b[0..4] != b"DDS " {
+        return None;
+    }
+    let height = u32_at(b, 12);
+    let width = u32_at(b, 16);
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        return None;
+    }
+    if !width.is_multiple_of(4) || !height.is_multiple_of(4) {
+        return None;
+    }
+    let mips = if u32_at(b, 8) & 0x20000 != 0 {
+        u32_at(b, 28).max(1)
+    } else {
+        1
     };
+    if u32_at(b, 80) & 0x4 == 0 {
+        return None;
+    }
+    let (format, data_at) = match &b[84..88] {
+        b"DXT1" => (BcFormat::Bc1, 128),
+        b"DXT2" | b"DXT3" => (BcFormat::Bc2, 128),
+        b"DXT4" | b"DXT5" => (BcFormat::Bc3, 128),
+        b"DX10" if b.len() >= 148 => match u32_at(b, 128) {
+            70..=72 => (BcFormat::Bc1, 148),
+            73..=75 => (BcFormat::Bc2, 148),
+            76..=78 => (BcFormat::Bc3, 148),
+            97..=99 => (BcFormat::Bc7, 148),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if !gpu.takes(format) {
+        return None;
+    }
+    let mut levels = Vec::new();
+    let mut at = data_at;
+    for i in 0..mips.min(16) {
+        let (w, h) = ((width >> i).max(1) as usize, (height >> i).max(1) as usize);
+        let n = w.div_ceil(4) * h.div_ceil(4) * format.block_bytes();
+        let Some(level) = b.get(at..at + n) else {
+            break;
+        };
+        levels.push(level.to_vec());
+        at += n;
+        if w == 1 && h == 1 {
+            break;
+        }
+    }
+    // A single level would shimmer without mip maps; decoding lets the GPU make them.
+    (levels.len() > 1).then_some(Compressed {
+        format,
+        width,
+        height,
+        levels,
+    })
+}
+
+/// Like [`load`], but keeps DDS blocks the GPU can take as they are.
+pub fn load_for_gpu(path: &Path, gpu: GpuFormats) -> Result<(GpuTexture, PathBuf), String> {
+    let actual = existing(path)?;
     let bytes =
         std::fs::read(&actual).map_err(|e| format!("can't read {}: {e}", actual.display()))?;
+    if let Some(c) = dds_blocks(&bytes, gpu) {
+        return Ok((GpuTexture::Blocks(c), actual));
+    }
+    let img = decode(&actual, &bytes)?;
+    Ok((GpuTexture::Pixels(img), actual))
+}
+
+/// Load many textures at once, spread over the CPU's cores. Results are in the
+/// same order as `paths`.
+pub fn load_many(paths: &[PathBuf], gpu: GpuFormats) -> Vec<Result<(GpuTexture, PathBuf), String>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(paths.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    type Slot = std::sync::Mutex<Option<Result<(GpuTexture, PathBuf), String>>>;
+    let slots: Vec<Slot> = paths.iter().map(|_| Default::default()).collect();
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(p) = paths.get(i) else { break };
+                let r = std::panic::catch_unwind(|| load_for_gpu(p, gpu))
+                    .unwrap_or_else(|_| Err(format!("{}: decoding crashed", p.display())));
+                *slots[i].lock().unwrap() = Some(r);
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| m.into_inner().unwrap().unwrap())
+        .collect()
+}
+
+fn existing(path: &Path) -> Result<PathBuf, String> {
+    if path.is_file() {
+        Ok(path.to_path_buf())
+    } else {
+        match crate::validate::swap_texture_ext(path).filter(|p| p.is_file()) {
+            Some(p) => Ok(p),
+            None => Err(format!("{} doesn't exist", path.display())),
+        }
+    }
+}
+
+fn decode(actual: &Path, bytes: &[u8]) -> Result<Rgba, String> {
     let ext = actual
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    let img = match ext.as_str() {
-        "dds" => decode_dds(&bytes),
-        "tga" => decode_tga(&bytes),
+    match ext.as_str() {
+        "dds" => decode_dds(bytes),
+        "tga" => decode_tga(bytes),
         _ => {
             if bytes.starts_with(b"DDS ") {
-                decode_dds(&bytes)
+                decode_dds(bytes)
             } else {
-                decode_tga(&bytes)
+                decode_tga(bytes)
             }
         }
     }
-    .map_err(|e| format!("{}: {e}", actual.display()))?;
+    .map_err(|e| format!("{}: {e}", actual.display()))
+}
+
+/// Load a texture. If `path` is missing but the same name with the other
+/// extension (`.dds` ↔ `.tga`) exists, that one is used and its path returned.
+pub fn load(path: &Path) -> Result<(Rgba, PathBuf), String> {
+    let actual = existing(path)?;
+    let bytes =
+        std::fs::read(&actual).map_err(|e| format!("can't read {}: {e}", actual.display()))?;
+    let img = decode(&actual, &bytes)?;
     Ok((img, actual))
 }
 
@@ -420,5 +594,67 @@ mod tests {
         assert!(decode_dds(b"nope").is_err());
         let short = header(8, 8, 0x4, b"DXT5", 0, 0, 0);
         assert!(decode_dds(&short).unwrap_err().contains("needs 64 bytes"));
+    }
+
+    /// A DX10 DDS of `w`×`w` BC1 with `levels` mip levels (each block's first byte
+    /// is its level, so they can be told apart).
+    fn bc1_with_mips(w: u32, levels: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 148];
+        b[0..4].copy_from_slice(b"DDS ");
+        b[8..12].copy_from_slice(&0x20000u32.to_le_bytes());
+        b[12..16].copy_from_slice(&w.to_le_bytes());
+        b[16..20].copy_from_slice(&w.to_le_bytes());
+        b[28..32].copy_from_slice(&levels.to_le_bytes());
+        b[80..84].copy_from_slice(&4u32.to_le_bytes());
+        b[84..88].copy_from_slice(b"DX10");
+        b[128..132].copy_from_slice(&71u32.to_le_bytes());
+        for i in 0..levels {
+            let blocks = ((w >> i).max(1) as usize).div_ceil(4).pow(2);
+            for _ in 0..blocks {
+                b.extend_from_slice(&[i as u8, 0, 0, 0, 0, 0, 0, 0]);
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn keeps_compressed_levels_the_gpu_takes() {
+        let all = GpuFormats {
+            s3tc: true,
+            bptc: true,
+        };
+        let c = dds_blocks(&bc1_with_mips(16, 5), all).unwrap();
+        assert_eq!(c.format, BcFormat::Bc1);
+        // 16, 8, 4 (one block each from 4 down), 2, 1.
+        let sizes: Vec<usize> = c.levels.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [128, 32, 8, 8, 8]);
+        assert_eq!(c.levels[3][0], 3);
+        // A chain cut short keeps the levels that are all there.
+        let mut cut = bc1_with_mips(16, 5);
+        cut.truncate(cut.len() - 12);
+        assert_eq!(dds_blocks(&cut, all).unwrap().levels.len(), 3);
+    }
+
+    #[test]
+    fn decodes_what_the_gpu_cant_take() {
+        let all = GpuFormats {
+            s3tc: true,
+            bptc: true,
+        };
+        // No S3TC on this GPU; one level only; not a multiple of 4 wide.
+        assert!(dds_blocks(&bc1_with_mips(16, 5), GpuFormats::default()).is_none());
+        assert!(dds_blocks(&bc1_with_mips(16, 1), all).is_none());
+        assert!(dds_blocks(&bc1_with_mips(6, 3), all).is_none());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a.dds");
+        let b = tmp.path().join("b.dds");
+        std::fs::write(&a, bc1_with_mips(16, 5)).unwrap();
+        std::fs::write(&b, bc1_with_mips(16, 1)).unwrap();
+        let gone = tmp.path().join("gone.dds");
+        let r = load_many(&[a.clone(), gone, b.clone()], all);
+        assert!(matches!(&r[0], Ok((GpuTexture::Blocks(_), p)) if *p == a));
+        assert!(r[1].is_err());
+        assert!(matches!(&r[2], Ok((GpuTexture::Pixels(img), p)) if *p == b && img.width == 16));
     }
 }

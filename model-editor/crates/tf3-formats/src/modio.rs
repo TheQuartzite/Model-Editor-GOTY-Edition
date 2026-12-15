@@ -154,6 +154,51 @@ pub fn find_mod_root(entry: &Path) -> Option<PathBuf> {
     search(entry, 2)
 }
 
+/// What to call a mod folder in lists: the name in `_metadata/modinfo.json`, else
+/// the `modId` when the folder is only a number (a Mod Hub download), else the
+/// folder's own name.
+pub fn display_name(root: &Path) -> String {
+    if let Some(n) = read_name(root) {
+        return n;
+    }
+    let folder = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if folder.chars().all(|c| c.is_ascii_digit()) {
+        if let Some(id) = ModFolder::new(root).mod_id() {
+            return id;
+        }
+    }
+    folder
+}
+
+/// TF3's staging area for Steam players, where mods are put together before
+/// uploading: `<steam>/userdata/<account>/3493540/local/staging_area`. Only the
+/// ones that exist.
+pub fn detect_staging_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for root in steam_roots(home) {
+        let Ok(accounts) = fs::read_dir(root.join("userdata")) else {
+            continue;
+        };
+        let mut accounts: Vec<PathBuf> = accounts.flatten().map(|e| e.path()).collect();
+        accounts.sort();
+        for acc in accounts {
+            let d = acc.join(STEAM_APP_ID).join("local/staging_area");
+            if d.is_dir() {
+                let real = fs::canonicalize(&d).unwrap_or_else(|_| d.clone());
+                if !seen.contains(&real) {
+                    seen.push(real);
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn read_name(root: &Path) -> Option<String> {
     let text = fs::read_to_string(ModFolder::new(root).mod_info_path()).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -461,6 +506,34 @@ mod tests {
         // A half-finished download with no mod.json.
         fs::create_dir_all(mods.join("9999")).unwrap();
         mods
+    }
+
+    #[test]
+    fn display_names_prefer_modinfo_then_mod_id_for_number_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let mods = hub(home.path());
+        assert_eq!(display_name(&mods.join("4242/bus_pack_1")), "Bus Pack");
+        let bare = mods.join("6587675");
+        write(&bare.join("mod.json"), r#"{"modId": "pb_class99"}"#);
+        assert_eq!(display_name(&bare), "pb_class99");
+        let mine = home.path().join("mymods/my_repaint_1");
+        write(&mine.join("mod.json"), r#"{"modId": "my_repaint"}"#);
+        assert_eq!(display_name(&mine), "my_repaint_1");
+    }
+
+    #[test]
+    fn finds_the_staging_area() {
+        let home = tempfile::tempdir().unwrap();
+        let s = home
+            .path()
+            .join(".local/share/Steam/userdata/123/3493540/local/staging_area");
+        fs::create_dir_all(&s).unwrap();
+        fs::create_dir_all(
+            home.path()
+                .join(".local/share/Steam/userdata/456/3493540/local"),
+        )
+        .unwrap();
+        assert_eq!(detect_staging_dirs(home.path()), vec![s]);
     }
 
     #[test]

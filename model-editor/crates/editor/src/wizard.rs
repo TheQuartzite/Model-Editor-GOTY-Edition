@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 use tf3_formats::livery::{self, LiveryPlan, LiverySpec, Source, TextureChoice};
+use tf3_formats::modio;
 use tf3_formats::modjson::suggest_mod_id;
 use tf3_formats::mtl::{friendly_map_name, Mtl, REPAINT_MAPS};
 use tf3_formats::path::{ResPath, Resolved, Scope};
 use tf3_formats::workspace::{ModFolder, Workspace};
-use tf3_formats::write::{ChangeKind, CommitOptions};
+use tf3_formats::write::{self, ChangeKind, CommitOptions};
 
 use crate::config::Config;
 use crate::theme;
@@ -238,6 +239,40 @@ pub enum WizardEvent {
 /// Materials of the picked model, with their files when readable.
 type Materials = Result<Vec<(Resolved, Option<Mtl>)>, String>;
 
+/// Folders a repaint mod can go in, best first: the staging area (where the mods
+/// you're working on live), then your own mods folders and the folders you used
+/// last. Never the game install or the Mod Hub folder, which are read only.
+pub fn mod_parents(cfg: &Config) -> Vec<(&'static str, PathBuf)> {
+    let mut out = crate::hub::quick_picks(cfg);
+    if !out.iter().any(|(what, _)| *what == "staging area") {
+        let guess = std::env::var_os("HOME").and_then(|h| modio::guess_staging_dir(Path::new(&h)));
+        if let Some(g) = guess {
+            out.insert(0, ("staging area, made on save", g));
+        }
+    }
+    out
+}
+
+/// The folder a mod at `mod_root` would get inside `parent`: the same folder name
+/// if there is one, else `<mod_id>_1`.
+fn mod_folder_in(parent: &Path, mod_root: &str, mod_id: &str) -> PathBuf {
+    let name = Path::new(mod_root.trim())
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}_1",
+                if mod_id.is_empty() {
+                    "my_livery"
+                } else {
+                    mod_id
+                }
+            )
+        });
+    parent.join(name)
+}
+
 pub struct Wizard {
     pub draft: Draft,
     sources: Vec<SourceList>,
@@ -248,6 +283,8 @@ pub struct Wizard {
     allow_overwrite: bool,
     message: Option<(bool, String)>,
     last_autosave: Option<Draft>,
+    /// The mod folder last checked against the protected folders.
+    checked_root: Option<String>,
 }
 
 impl Wizard {
@@ -263,6 +300,7 @@ impl Wizard {
             allow_overwrite: false,
             message: None,
             last_autosave: None,
+            checked_root: None,
         };
         // Resuming on the review step needs the plan rebuilt.
         let step = w.draft.step;
@@ -296,7 +334,48 @@ impl Wizard {
         self.materials.as_ref().map(|(_, r)| r)
     }
 
+    /// [`Draft::problems`], plus refusing a mod folder the editor may not write to.
+    fn problems(&self, step: usize, cfg: &Config) -> Vec<String> {
+        let mut out = self.draft.problems(step);
+        if step == 1 && self.root_protected(cfg) {
+            out.insert(0, "That folder is inside the game or Mod Hub folder, which is read only. Pick your staging area instead.".into());
+        }
+        out
+    }
+
+    fn root_protected(&self, cfg: &Config) -> bool {
+        let root = self.draft.mod_root.trim();
+        !root.is_empty() && write::is_protected(Path::new(root), &cfg.protected_dirs())
+    }
+
+    /// A mod folder inside the game install or the Mod Hub folder (e.g. from an
+    /// older version, which suggested the game's mods folder) can never be
+    /// written, so move it to the staging area and say so.
+    fn move_out_of_protected(&mut self, ws: &Workspace, cfg: &Config) {
+        if self.checked_root.as_deref() == Some(self.draft.mod_root.as_str()) {
+            return;
+        }
+        if self.root_protected(cfg) {
+            if let Some((what, parent)) = mod_parents(cfg).into_iter().next() {
+                let old = self.draft.mod_root.clone();
+                let new = mod_folder_in(&parent, &old, &self.draft.mod_id);
+                self.draft.mod_root = new.display().to_string();
+                let step = self.draft.step;
+                self.go_to(step, ws);
+                self.message = Some((
+                    true,
+                    format!(
+                        "The game's folder is read only, so the mod now goes in your {what}: {}",
+                        new.display()
+                    ),
+                ));
+            }
+        }
+        self.checked_root = Some(self.draft.mod_root.clone());
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, ws: &Workspace, cfg: &Config) -> WizardEvent {
+        self.move_out_of_protected(ws, cfg);
         let mut open = true;
         let mut event = WizardEvent::None;
         egui::Window::new("Livery Wizard")
@@ -310,7 +389,7 @@ impl Wizard {
                 ui.horizontal(|ui| {
                     for (i, name) in STEPS.iter().enumerate() {
                         let text = format!("{}. {name}", i + 1);
-                        let reachable = (0..i).all(|s| self.draft.problems(s).is_empty());
+                        let reachable = (0..i).all(|s| self.problems(s, cfg).is_empty());
                         let r = ui.add_enabled(
                             reachable,
                             egui::Button::selectable(self.draft.step == i, text),
@@ -341,7 +420,7 @@ impl Wizard {
                     if theme::button_ex(ui, "Back", theme::Kind::Normal, step > 0).clicked() {
                         self.go_to(step - 1, ws);
                     }
-                    let problems = self.draft.problems(step);
+                    let problems = self.problems(step, cfg);
                     if step + 1 < STEPS.len() {
                         let r =
                             theme::button_ex(ui, "Next", theme::Kind::Primary, problems.is_empty());
@@ -490,16 +569,43 @@ impl Wizard {
         ui.horizontal(|ui| {
             ui.label("Folder");
             ui.add(egui::TextEdit::singleline(&mut self.draft.mod_root).desired_width(360.0));
+            let parents = mod_parents(cfg);
             if theme::button(ui, "Browse…").clicked() {
                 let mut d = rfd::FileDialog::new();
-                if let Some(m) = cfg.mods_dirs.first() {
+                if let Some((_, m)) = parents.iter().find(|(_, p)| p.is_dir()) {
                     d = d.set_directory(m);
                 }
                 if let Some(f) = d.pick_folder() {
                     self.draft.mod_root = f.display().to_string();
                 }
             }
+            if !parents.is_empty() {
+                ui.menu_button("Quick picks…", |ui| {
+                    for (what, parent) in &parents {
+                        let target =
+                            mod_folder_in(parent, &self.draft.mod_root, &self.draft.mod_id);
+                        if ui
+                            .selectable_label(
+                                Path::new(self.draft.mod_root.trim()).parent()
+                                    == Some(parent.as_path()),
+                                format!("{}  ({what})", parent.display()),
+                            )
+                            .on_hover_text(format!("Put the mod in {}", target.display()))
+                            .clicked()
+                        {
+                            self.draft.mod_root = target.display().to_string();
+                            ui.close();
+                        }
+                    }
+                });
+            }
         });
+        if self.root_protected(cfg) {
+            ui.colored_label(
+                theme::p().warn,
+                "That's inside the game or Mod Hub folder, which the editor never writes to. Use Quick picks to put it in your staging area.",
+            );
+        }
         if self.draft.mod_exists() {
             let id = ModFolder::new(&self.draft.mod_root)
                 .mod_id()
@@ -530,9 +636,9 @@ impl Wizard {
                     format!("{author}_{stem}")
                 };
                 self.draft.mod_name = self.draft.livery_name.chars().take(32).collect();
-                if self.draft.mod_root.is_empty() {
-                    if let Some(m) = cfg.mods_dirs.first() {
-                        self.draft.mod_root = m
+                if self.draft.mod_root.is_empty() || self.root_protected(cfg) {
+                    if let Some((_, parent)) = mod_parents(cfg).into_iter().next() {
+                        self.draft.mod_root = parent
                             .join(format!("{}_1", self.draft.mod_id))
                             .display()
                             .to_string();
@@ -540,6 +646,7 @@ impl Wizard {
                 }
             }
         }
+        self.show_message(ui);
     }
 
     fn step_textures(&mut self, ui: &mut egui::Ui, ws: &Workspace) {
@@ -712,6 +819,26 @@ impl Wizard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mod_keeps_its_folder_name_when_moved() {
+        let staging = Path::new("/home/q/staging_area");
+        assert_eq!(
+            mod_folder_in(staging, "/games/TF3/mods/quartz_connex_revised_1", "x"),
+            staging.join("quartz_connex_revised_1")
+        );
+        assert_eq!(mod_folder_in(staging, "", "my_bus"), staging.join("my_bus_1"));
+    }
+
+    #[test]
+    fn game_folder_counts_as_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Transport Fever 3");
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        let p = vec![game.clone()];
+        assert!(write::is_protected(&game.join("mods/new_mod_1/mod.json"), &p));
+        assert!(!write::is_protected(&dir.path().join("staging_area/new_mod_1"), &p));
+    }
 
     #[test]
     fn draft_checks_each_step() {

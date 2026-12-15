@@ -6,6 +6,7 @@ mod app;
 mod commands;
 mod config;
 mod deps_window;
+mod desktop;
 mod hub;
 mod theme;
 mod view;
@@ -15,13 +16,18 @@ mod wizard;
 fn main() -> eframe::Result {
     crashlog::install("tf3-model-editor", env!("CARGO_PKG_VERSION"), None);
     crashlog::action("start");
+    desktop::refresh();
     let view = view::ViewSettings::load();
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("TF3 Model Editor")
+        .with_app_id(desktop::APP_ID)
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([800.0, 500.0]);
+    if let Some(icon) = desktop::window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("TF3 model editor")
-            .with_app_id("io.github.thequartzite.TF3ModelEditor")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 500.0]),
+        viewport,
         // The 3D preview needs a depth buffer.
         depth_buffer: 24,
         multisampling: view.anti_aliasing,

@@ -14,6 +14,7 @@ use tf3_formats::workspace::{Location, Workspace};
 use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
+use crate::desktop;
 use crate::hub::{HubEvent, HubWindow};
 use crate::theme;
 use crate::viewport::{Highlight, Viewport};
@@ -98,6 +99,10 @@ pub struct App {
     status: String,
     crash_banner: Option<PathBuf>,
     resume_banner: Option<Draft>,
+    /// Offer to add the AppImage to the app menu.
+    menu_banner: bool,
+    /// The app menu entry's state, checked once at start-up and after changes.
+    menu_entry: desktop::MenuEntry,
     last_autosave_check: f64,
     viewport: Viewport,
 }
@@ -121,6 +126,8 @@ impl App {
         let resume =
             Draft::load_autosave(&config::autosave_path()).filter(|d| *d != Draft::default());
         let ws = Self::workspace_for(&cfg, None);
+        let menu_entry = desktop::status();
+        let menu_banner = menu_entry == desktop::MenuEntry::Missing && !cfg.app_menu_declined;
         let mut app = App {
             cfg,
             ws,
@@ -150,6 +157,8 @@ impl App {
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
             resume_banner: resume,
+            menu_banner,
+            menu_entry,
             last_autosave_check: 0.0,
             viewport: Viewport::new(cc.gl.clone()),
         };
@@ -494,6 +503,7 @@ impl App {
         let b = &b;
         let recent = self.cfg.recent.clone();
         let mut open_recent = None;
+        let mut menu_action = None;
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
             let sc = c.shortcut_text(b);
             if ui
@@ -547,6 +557,27 @@ impl App {
                 });
                 ui.menu_button("Help", |ui| {
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
+                    match &self.menu_entry {
+                        desktop::MenuEntry::NotAppImage => {}
+                        desktop::MenuEntry::Missing => {
+                            if ui.button("Add to app menu").clicked() {
+                                menu_action = Some(true);
+                                ui.close();
+                            }
+                        }
+                        desktop::MenuEntry::Ours => {
+                            if ui.button("Remove from app menu").clicked() {
+                                menu_action = Some(false);
+                                ui.close();
+                            }
+                        }
+                        desktop::MenuEntry::OtherTool(p) => {
+                            ui.weak("In the app menu").on_hover_text(format!(
+                                "Another tool (such as Gear Lever) added it: {}",
+                                p.display()
+                            ));
+                        }
+                    }
                     ui.label(format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
                 // TF2's big action buttons, top right.
@@ -574,11 +605,36 @@ impl App {
         if let Some(r) = open_recent {
             self.open_path(&r);
         }
+        match menu_action {
+            Some(true) => self.add_to_app_menu(),
+            Some(false) => self.remove_from_app_menu(),
+            None => {}
+        }
         cmd
     }
 
+    fn add_to_app_menu(&mut self) {
+        match desktop::install() {
+            Ok(p) => {
+                crashlog::action("added app menu entry");
+                self.status = format!("Added to the app menu: {}", p.display());
+            }
+            Err(e) => self.status = format!("Couldn't add to the app menu: {e}"),
+        }
+        self.menu_entry = desktop::status();
+        self.menu_banner = false;
+    }
+
+    fn remove_from_app_menu(&mut self) {
+        match desktop::uninstall() {
+            Ok(()) => self.status = "Removed from the app menu.".into(),
+            Err(e) => self.status = format!("Couldn't remove the app menu entry: {e}"),
+        }
+        self.menu_entry = desktop::status();
+    }
+
     fn banners(&mut self, ui: &mut egui::Ui) {
-        if self.crash_banner.is_none() && self.resume_banner.is_none() {
+        if self.crash_banner.is_none() && self.resume_banner.is_none() && !self.menu_banner {
             return;
         }
         egui::Panel::top("banners")
@@ -600,6 +656,23 @@ impl App {
                             self.save_config();
                         }
                     });
+                }
+                if self.menu_banner {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            "Add TF3 Model Editor to your app menu, with its own icon in the launcher and taskbar?",
+                        );
+                        if theme::primary(ui, "Add to app menu").clicked() {
+                            self.add_to_app_menu();
+                        }
+                        if theme::button(ui, "Not now").clicked() {
+                            self.menu_banner = false;
+                            self.cfg.app_menu_declined = true;
+                            self.save_config();
+                        }
+                    })
+                    .response
+                    .on_hover_text("You can do this later from Help.");
                 }
                 if let Some(d) = self.resume_banner.clone() {
                     ui.horizontal(|ui| {

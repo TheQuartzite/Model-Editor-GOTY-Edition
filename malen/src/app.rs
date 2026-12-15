@@ -4,11 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use blueprint as theme;
 use eframe::egui::{self, Key, Modifiers};
 use image::RgbaImage;
 
 use crate::adjust::{self, Adjustment, ChannelOp};
 use crate::canvas::Drag;
+use crate::desktop;
 use crate::dialogs::Dialog;
 use crate::doc::{ChannelView, Doc};
 use crate::document::{DocState, Layer};
@@ -28,10 +30,19 @@ pub struct MalenApp {
     pub checker: Option<egui::TextureHandle>,
     pub quit_confirmed: bool,
     pub cursor_px: Option<(i64, i64)>,
+    /// The AppImage's app menu entry, checked at start-up and after changes.
+    pub menu_entry: desktop::MenuEntry,
+    /// Offer to add the AppImage to the app menu.
+    pub menu_banner: bool,
+    /// The open texture shown on its model.
+    pub wrap: crate::wrap::WrapView,
+    /// Send the wrapped view the whole image next frame.
+    pub wrap_full: bool,
 }
 
 impl MalenApp {
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
+        theme::apply(&cc.egui_ctx);
         let settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, "settings"))
@@ -47,7 +58,18 @@ impl MalenApp {
             checker: None,
             quit_confirmed: false,
             cursor_px: None,
+            menu_entry: desktop_entry::status(&desktop::APP),
+            menu_banner: false,
+            wrap: Default::default(),
+            wrap_full: true,
         };
+        app.wrap.open = app.settings.wrap_open;
+        app.wrap.flip_v = app.settings.wrap_flip_v;
+        if let Some(rs) = cc.wgpu_render_state.as_ref() {
+            crate::wrap::gpu::Gpu::install(rs);
+        }
+        app.menu_banner =
+            app.menu_entry == desktop::MenuEntry::Missing && !app.settings.app_menu_declined;
         for f in files {
             app.open_path(&f);
         }
@@ -291,6 +313,23 @@ impl MalenApp {
     }
 
     // ------------------------------------------------------------ edit
+
+    pub fn add_to_app_menu(&mut self) {
+        match desktop_entry::install(&desktop::APP) {
+            Ok(p) => self.notify(format!("Added to the app menu: {}", p.display())),
+            Err(e) => self.error(format!("Couldn't add to the app menu: {e}")),
+        }
+        self.menu_entry = desktop_entry::status(&desktop::APP);
+        self.menu_banner = false;
+    }
+
+    pub fn remove_from_app_menu(&mut self) {
+        match desktop_entry::uninstall(&desktop::APP) {
+            Ok(()) => self.notify("Removed from the app menu."),
+            Err(e) => self.error(format!("Couldn't remove the app menu entry: {e}")),
+        }
+        self.menu_entry = desktop_entry::status(&desktop::APP);
+    }
 
     pub fn undo(&mut self) {
         self.drag = None;
@@ -664,6 +703,9 @@ impl MalenApp {
         if k(cmd, Key::N) {
             self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
         }
+        if k(cs, Key::W) {
+            self.toggle_wrap();
+        }
         if k(cmd, Key::W) && !self.docs.is_empty() {
             self.close_doc(self.current, false);
         }
@@ -839,6 +881,91 @@ impl MalenApp {
         }
     }
 
+    pub fn toggle_wrap(&mut self) {
+        self.wrap.open = !self.wrap.open;
+        self.wrap_full = true;
+        // The canvas changes size, so fit the image to it again.
+        for d in &mut self.docs {
+            d.view.needs_fit = 3;
+        }
+    }
+
+    /// The wrapped view beside the canvas.
+    pub fn wrap_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::wrap::{CanvasInfo, WrapAction};
+        let ctx = ui.ctx().clone();
+        let full = std::mem::take(&mut self.wrap_full);
+        let cursor = self.cursor_px;
+        let info = self.docs.get_mut(self.current).map(|d| {
+            d.texture(&ctx);
+            let pending = d.take_wrap_upload(full);
+            CanvasInfo {
+                key: d.key,
+                path: d.path.as_deref(),
+                size: [d.state.width, d.state.height],
+                pending,
+                cursor,
+            }
+        });
+        // Load the model remembered for this texture, or the only one found.
+        if let Some(tex) = info.as_ref().and_then(|i| i.path) {
+            self.wrap.search(Some(tex));
+            let want = self
+                .settings
+                .wrap_models
+                .get(tex)
+                .cloned()
+                .filter(|m| m.is_file())
+                .or_else(|| self.wrap.candidates.first().cloned());
+            match want {
+                Some(m) => self.wrap.load(m),
+                None => {
+                    if self
+                        .wrap
+                        .model()
+                        .is_some_and(|m| !self.wrap.candidates.iter().any(|c| c == m))
+                    {
+                        self.wrap.unload();
+                    }
+                }
+            }
+        }
+        let tex = info.as_ref().and_then(|i| i.path).map(Path::to_path_buf);
+        match self.wrap.ui(ui, info) {
+            WrapAction::None => {}
+            WrapAction::Close => self.toggle_wrap(),
+            WrapAction::NeedFullCanvas => {
+                self.wrap_full = true;
+                ctx.request_repaint();
+            }
+            WrapAction::Chose(m) => self.choose_wrap_model(tex, m),
+            WrapAction::Browse => {
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title("Choose the model to wrap this texture on")
+                    .add_filter("TF3 model", &["mdl"]);
+                if let Some(dir) = tex.as_deref().and_then(|t| {
+                    t.ancestors()
+                        .find(|a| a.file_name().is_some_and(|n| n == "content"))
+                        .map(Path::to_path_buf)
+                }) {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(m) = dlg.pick_file() {
+                    self.choose_wrap_model(tex, m);
+                }
+            }
+        }
+    }
+
+    fn choose_wrap_model(&mut self, tex: Option<PathBuf>, model: PathBuf) {
+        if let Some(t) = tex {
+            self.settings.wrap_models.insert(t, model.clone());
+        }
+        self.wrap.unload();
+        self.wrap.load(model);
+        self.wrap_full = true;
+    }
+
     pub fn zoom_step(&mut self, up: bool) {
         if let Some(d) = self.doc_mut() {
             let z = crate::doc::zoom_step(d.view.zoom, up);
@@ -885,20 +1012,41 @@ impl eframe::App for MalenApp {
         self.shortcuts(&ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::top("tool_options").show(ui, |ui| self.tool_options(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::top("menu")
+            .frame(theme::chrome_frame())
+            .show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbar")
+            .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
+            .show(ui, |ui| self.toolbar(ui));
+        if self.menu_banner {
+            egui::Panel::top("menu_banner")
+                .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
+                .show(ui, |ui| self.menu_banner_ui(ui));
+        }
+        egui::Panel::top("tool_options")
+            .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
+            .show(ui, |ui| self.tool_options(ui));
+        egui::Panel::bottom("status")
+            .frame(theme::chrome_frame())
+            .show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("tools")
             .resizable(false)
             .exact_size(84.0)
+            .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(8, 8)))
             .show(ui, |ui| self.tool_column(ui));
         egui::Panel::right("panels")
             .resizable(true)
             .default_size(260.0)
             .min_size(200.0)
+            .frame(theme::panel_frame())
             .show(ui, |ui| self.side_panels(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::p().viewport)
+                    .inner_margin(egui::Margin::same(6)),
+            )
+            .show(ui, |ui| self.central(ui));
 
         self.show_dialog(&ctx);
         if self.drag.is_none() {
@@ -909,6 +1057,8 @@ impl eframe::App for MalenApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.settings.wrap_open = self.wrap.open;
+        self.settings.wrap_flip_v = self.wrap.flip_v;
         eframe::set_value(storage, "settings", &self.settings);
     }
 }

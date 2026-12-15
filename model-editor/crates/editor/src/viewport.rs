@@ -1709,7 +1709,11 @@ impl Renderer {
             };
 
             // Ground shadow: every part squashed onto the ground along the sun.
-            // Writing depth with LESS keeps overlapping parts from darkening twice.
+            // Thousands of squashed triangles overlap at the same height, so depth
+            // alone can't stop them darkening a pixel twice (rounding lets some
+            // through, which looked like stripy z-fighting). The stencil buffer
+            // marks each pixel the first time it is shaded and refuses it after.
+            // Depth LESS stays as a fallback for a driver without a stencil buffer.
             let shaded = matches!(
                 f.view.mode,
                 ViewMode::Lit | ViewMode::Geometry | ViewMode::Flat
@@ -1740,6 +1744,16 @@ impl Renderer {
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 gl.depth_func(glow::LESS);
+                gl.stencil_mask(0xff);
+                gl.clear_stencil(0);
+                gl.clear(glow::STENCIL_BUFFER_BIT);
+                gl.enable(glow::STENCIL_TEST);
+                gl.stencil_func(glow::EQUAL, 0, 0xff);
+                gl.stencil_op(glow::KEEP, glow::KEEP, glow::INCR);
+                // Pull the shadow towards the camera so it never fights the grid
+                // or the ground plane, however far away the camera is.
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(-1.0, -4.0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
                 gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
@@ -1754,6 +1768,8 @@ impl Renderer {
                     gl.bind_vertex_array(Some(p.vao));
                     gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
                 }
+                gl.disable(glow::POLYGON_OFFSET_FILL);
+                gl.disable(glow::STENCIL_TEST);
                 gl.depth_func(glow::LEQUAL);
                 gl.disable(glow::BLEND);
             }

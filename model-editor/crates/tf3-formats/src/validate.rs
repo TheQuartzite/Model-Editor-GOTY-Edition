@@ -379,6 +379,34 @@ impl Ctx<'_> {
                         ),
                         Some("the official editor converts .tga to .dds when it saves; whether the game converts at runtime is unconfirmed, so ship the file the material names"),
                     );
+                } else if let Some((found, how)) = self.ws.locate_loosely(
+                    &resolved,
+                    (!parsed.absolute).then_some(parsed.path.as_str()),
+                ) {
+                    let rel = self
+                        .ws
+                        .content_root(&resolved.scope)
+                        .ok()
+                        .and_then(|r| {
+                            found
+                                .strip_prefix(&r)
+                                .ok()
+                                .map(|p| p.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_else(|| found.display().to_string());
+                    let tf2 = how.contains("TF2");
+                    self.report.push(
+                        if tf2 { Severity::Info } else { Severity::Warning },
+                        Some(&display),
+                        Some(line),
+                        format!("{what} \"{written}\" was only found {how}: content/{rel}"),
+                        Some(if tf2 {
+                            "an old TF2-style path; the official editor's Convert tool rewrites these to TF3 paths"
+                        } else {
+                            "write the path exactly as the file is named, so it loads the same on every system"
+                        }),
+                    );
+                    return Some((resolved, found));
                 } else {
                     let place = if self.ws.is_current(&resolved.scope) {
                         String::new()

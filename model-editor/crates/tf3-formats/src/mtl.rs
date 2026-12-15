@@ -92,6 +92,18 @@ impl Mtl {
             return out;
         };
         for (map, value) in params.named() {
+            // TF2 wrote the file straight into the map: `map_albedo = { fileName = ... }`.
+            if let Some(file) = value.as_table().and_then(|t| t.get("fileName")) {
+                if let Some(path) = file.as_str() {
+                    out.push(TextureRef {
+                        map: map.to_string(),
+                        sampler: String::new(),
+                        path: path.to_string(),
+                        span: file.span,
+                    });
+                }
+                continue;
+            }
             let Some(samplers) = value
                 .as_table()
                 .and_then(|t| t.get_table("fragmentSamplers"))
@@ -166,6 +178,21 @@ end
             ("map_albedo_opacity", "albedoOpacityTex", "tex/body_alb.dds")
         );
         assert_eq!(friendly_map_name(&t[1].map), "Normal (surface detail)");
+    }
+
+    #[test]
+    fn reads_tf2_style_textures() {
+        let m = Mtl::parse(
+            r#"function data() return { params = {
+                map_albedo_opacity = { fileName = "vehicle/train/x/body_albedo.dds", type = "TWOD" },
+                map_normal = { fileName = "vehicle/train/x/body_nrml.dds" },
+            }, type = "PHYSICAL_NRML_MAP" } end"#,
+        )
+        .unwrap();
+        let t = m.textures();
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].map, "map_albedo_opacity");
+        assert_eq!(t[0].path, "vehicle/train/x/body_albedo.dds");
     }
 
     #[test]

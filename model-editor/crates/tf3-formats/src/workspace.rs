@@ -6,6 +6,38 @@ use std::path::{Path, PathBuf};
 
 use crate::path::{Resolved, Scope};
 
+/// `root/rel`, matching each folder and file name without regard to case.
+/// A `.dds` may also turn up as a `.tga` of the same name, and the other way round.
+pub fn find_ignoring_case(root: &Path, rel: &str) -> Option<PathBuf> {
+    let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    let mut at = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        let want = part.to_ascii_lowercase();
+        let swapped = if last {
+            want.strip_suffix(".dds")
+                .map(|s| format!("{s}.tga"))
+                .or_else(|| want.strip_suffix(".tga").map(|s| format!("{s}.dds")))
+        } else {
+            None
+        };
+        let mut found = None;
+        let mut alt = None;
+        for e in fs::read_dir(&at).ok()?.flatten() {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if name == want {
+                found = Some(e.path());
+                break;
+            }
+            if swapped.as_deref() == Some(name.as_str()) {
+                alt = Some(e.path());
+            }
+        }
+        at = found.or(alt)?;
+    }
+    (at.is_file()).then_some(at)
+}
+
 /// A mod folder on disk: `mod.json`, `_metadata/`, `content/`.
 #[derive(Debug, Clone)]
 pub struct ModFolder {
@@ -195,6 +227,42 @@ impl Workspace {
             }
             Err(why) => Location::Unknown(why),
         }
+    }
+
+    /// Like [`Self::locate`], but for a file that wasn't found as written: tries
+    /// the same path with different upper/lower case (mods made on Windows often
+    /// say `Body.DDS` for `body.dds`), and for a relative texture path the TF2
+    /// layout, where textures sat under `textures/` and materials under
+    /// `models/material/`. Returns the file and why it needed this.
+    pub fn locate_loosely(
+        &self,
+        r: &Resolved,
+        written_rel: Option<&str>,
+    ) -> Option<(PathBuf, &'static str)> {
+        let root = self.content_root(&r.scope).ok()?;
+        if let Some(p) = find_ignoring_case(&root, &r.content_path) {
+            return Some((p, "only with different upper/lower case"));
+        }
+        let written = written_rel?;
+        let lower = written.to_ascii_lowercase();
+        let tf2_root = if lower.ends_with(".dds") || lower.ends_with(".tga") {
+            "textures"
+        } else if lower.ends_with(".mtl") {
+            "models/material"
+        } else if lower.ends_with(".msh") {
+            "models/mesh"
+        } else {
+            return None;
+        };
+        let path = format!("{tf2_root}/{}", written.trim_start_matches('/'));
+        let alt = Resolved {
+            scope: r.scope.clone(),
+            content_path: path.clone(),
+        };
+        if let Location::Found(p) = self.locate(&alt) {
+            return Some((p, "in the TF2 folder layout"));
+        }
+        find_ignoring_case(&root, &path).map(|p| (p, "in the TF2 folder layout"))
     }
 
     /// Every content folder this workspace knows, with its scope.

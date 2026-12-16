@@ -38,6 +38,10 @@ pub struct MalenApp {
     pub wrap: crate::wrap::WrapView,
     /// Send the wrapped view the whole image next frame.
     pub wrap_full: bool,
+    /// A shape drawn with the Shapes tool, still movable until placed.
+    pub shape: Option<crate::shapes::PendingShape>,
+    /// Shift is held (constrains shapes).
+    pub shift: bool,
 }
 
 impl MalenApp {
@@ -53,6 +57,8 @@ impl MalenApp {
             settings,
             dialog: None,
             drag: None,
+            shape: None,
+            shift: false,
             clipboard: None,
             status: None,
             checker: None,
@@ -101,6 +107,7 @@ impl MalenApp {
 
     /// Run an edit on the current document and record it in history.
     pub fn edit(&mut self, name: &str, f: impl FnOnce(&mut DocState)) {
+        self.commit_shape();
         if let Some(doc) = self.doc_mut() {
             f(&mut doc.state);
             doc.state.active = doc
@@ -194,6 +201,7 @@ impl MalenApp {
     /// Save the current image. Asks for a file name when it has none (or
     /// `save_as`), then shows the format's options when it has any.
     pub fn save(&mut self, idx: usize, save_as: bool, close_after: bool) {
+        self.commit_shape();
         let Some(doc) = self.docs.get(idx) else {
             return;
         };
@@ -300,6 +308,7 @@ impl MalenApp {
         if idx >= self.docs.len() {
             return;
         }
+        self.commit_shape();
         if !force && self.docs[idx].is_modified() {
             self.current = idx;
             self.dialog = Some(Dialog::ConfirmClose { doc: idx });
@@ -332,6 +341,11 @@ impl MalenApp {
     }
 
     pub fn undo(&mut self) {
+        if self.shape.is_some() {
+            // Undo first takes back the shape you haven't placed yet.
+            self.cancel_shape();
+            return;
+        }
         self.drag = None;
         if let Some(d) = self.doc_mut() {
             d.revert();
@@ -340,6 +354,7 @@ impl MalenApp {
     }
 
     pub fn redo(&mut self) {
+        self.cancel_shape();
         self.drag = None;
         if let Some(d) = self.doc_mut() {
             d.redo();
@@ -654,6 +669,7 @@ impl MalenApp {
     }
 
     pub fn open_adjust_dialog(&mut self, adj: Adjustment) {
+        self.commit_shape();
         let Some(doc) = self.doc() else { return };
         let before = doc.state.active_layer().pixels.clone();
         let mut channels = doc.channel_view.channel_mask();
@@ -861,6 +877,7 @@ impl MalenApp {
             ('F', Key::F),
             ('G', Key::G),
             ('K', Key::K),
+            ('O', Key::O),
         ] {
             if k(Modifiers::NONE, key) {
                 let group = Tool::group(letter);
@@ -869,6 +886,13 @@ impl MalenApp {
                     None => group[0],
                 };
                 self.settings.tool = next;
+            }
+        }
+        if self.shape.is_some() {
+            if k(Modifiers::NONE, Key::Enter) {
+                self.commit_shape();
+            } else if k(Modifiers::NONE, Key::Escape) {
+                self.cancel_shape();
             }
         }
         if k(Modifiers::NONE, Key::Escape) {
@@ -1010,6 +1034,7 @@ impl eframe::App for MalenApp {
         let ctx = ui.ctx().clone();
         self.handle_drops_and_close(&ctx);
         self.shortcuts(&ctx);
+        self.shape_upkeep();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
 
         egui::Panel::top("menu")

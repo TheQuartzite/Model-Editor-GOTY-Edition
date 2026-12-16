@@ -16,6 +16,8 @@ use crate::config::{self, Config};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::desktop;
 use crate::hub::{HubEvent, HubWindow};
+use crate::model_tree;
+use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::viewport::{Highlight, Viewport};
 use crate::wizard::{Draft, Wizard, WizardEvent};
@@ -66,11 +68,22 @@ pub struct App {
     selection: Selection,
     /// Texture chosen in the details panel, for "open in art app".
     selected_texture: Option<PathBuf>,
+    /// The in-panel file browser for swapping one of a material's textures.
+    tex_browser: Option<TexBrowser>,
+    /// The last texture swap (material file and what changed), for Undo.
+    last_swap: Option<(PathBuf, tex_browser::Swapped)>,
     report: Option<Report>,
     /// A validation running in the background, and whether to say so when it ends.
     validating: Option<(std::sync::mpsc::Receiver<Report>, bool)>,
     /// The open mod's .mdl files, scanned once per mod.
     mod_models: Option<(PathBuf, Vec<ModelRow>)>,
+    /// The same models as a folder tree, and which of its folders are open.
+    model_tree: model_tree::Folder,
+    model_tree_open: std::collections::HashSet<String>,
+    /// Show the models as one flat list instead of the folder tree.
+    models_flat: bool,
+    /// Move keyboard focus to the model filter next frame (Ctrl+F).
+    focus_model_filter: bool,
     /// The Mods list as shown, rebuilt only when the mods or the open mod change.
     mods_rows: Option<(u64, Vec<ModRow>)>,
     /// Bumped whenever the workspace is rebuilt.
@@ -135,9 +148,15 @@ impl App {
             model: None,
             selection: Selection::None,
             selected_texture: None,
+            tex_browser: None,
+            last_swap: None,
             report: None,
             validating: None,
             mod_models: None,
+            model_tree: Default::default(),
+            model_tree_open: Default::default(),
+            models_flat: false,
+            focus_model_filter: false,
             mods_rows: None,
             ws_gen: 0,
             material_detail: None,
@@ -253,6 +272,12 @@ impl App {
             Cmd::OpenMod => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     self.open_path(&d);
+                }
+            }
+            Cmd::FindModel => {
+                if self.mod_root.is_some() {
+                    self.view = PanelView::Models;
+                    self.focus_model_filter = true;
                 }
             }
             Cmd::ModHub => {
@@ -474,8 +499,11 @@ impl App {
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
-            self.selection = Selection::None;
-            self.selected_texture = None;
+            // The texture browser closes first; the next Esc lets go of the material.
+            if self.tex_browser.take().is_none() {
+                self.selection = Selection::None;
+                self.selected_texture = None;
+            }
         }
         if ctx.egui_wants_keyboard_input() && self.palette.is_none() {
             // Still allow the command menu while typing elsewhere.
@@ -527,6 +555,7 @@ impl App {
                 ui.menu_button("File", |ui| {
                     item(ui, Cmd::OpenModel, &mut cmd);
                     item(ui, Cmd::OpenMod, &mut cmd);
+                    item(ui, Cmd::FindModel, &mut cmd);
                     item(ui, Cmd::ModHub, &mut cmd);
                     ui.menu_button("Recent", |ui| {
                         if recent.is_empty() {
@@ -783,7 +812,22 @@ impl App {
         // The mod's model list is scanned once per mod (and on Rescan).
         if let Some(root) = &self.mod_root {
             if self.mod_models.as_ref().map(|(r, _)| r) != Some(root) {
-                self.mod_models = Some((root.clone(), model_rows(root, scan_models(root))));
+                let rows = model_rows(root, scan_models(root));
+                self.model_tree =
+                    model_tree::build(rows.iter().map(|m| (m.folder.as_str(), m.stem.as_str())));
+                // Start folded, with the way to the open model shown, and a mod
+                // that is all one folder opened up.
+                let mut open = std::collections::HashSet::new();
+                if let Some(m) = &self.model {
+                    if let Some(r) = rows.iter().find(|r| r.path == m.file) {
+                        model_tree::ancestors(&self.model_tree, &r.folder, &mut open);
+                    }
+                }
+                if let [only] = self.model_tree.folders.as_slice() {
+                    open.insert(only.path.clone());
+                }
+                self.model_tree_open = open;
+                self.mod_models = Some((root.clone(), rows));
             }
         } else {
             self.mod_models = None;
@@ -1038,36 +1082,186 @@ impl App {
             ui.add_space(4.0);
         }
         theme::section_label(ui, &format!("Models ({})", models.len()));
-        if models.len() > 8 {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.model_filter)
-                    .hint_text("Filter models")
-                    .desired_width(f32::INFINITY),
-            );
-        }
         if models.is_empty() {
             ui.weak("No .mdl files under content/.");
         }
-        let q = self.model_filter.to_lowercase();
-        let shown: Vec<&ModelRow> = models
-            .iter()
-            .filter(|m| q.is_empty() || m.rel_lc.contains(&q))
-            .collect();
-        theme::visible_rows(ui, "models", shown.len(), |ui, i| {
-            let m = shown[i];
+        let mut open_first = false;
+        if models.len() > 8 {
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.model_filter)
+                        .hint_text("Filter models (Ctrl+F)")
+                        .desired_width(f32::INFINITY),
+                )
+                .on_hover_text(
+                    "Every word must appear somewhere in the model's path, in any order: \
+                     \"474 sb et\" finds vehicle/train/db_br474/br474_4741_sb_et. \
+                     Enter opens the first match, Esc clears.",
+                );
+            if std::mem::take(&mut self.focus_model_filter) {
+                r.request_focus();
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                open_first = true;
+            }
+            if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.model_filter.clear();
+            }
             ui.horizontal(|ui| {
-                let here = open_file.as_ref() == Some(&m.path);
-                let r = ui.selectable_label(here, &m.stem).on_hover_text(&m.rel);
-                if r.clicked() {
-                    *nav = if here {
-                        Nav::To(PanelView::Model)
+                let tree = !self.models_flat;
+                if theme::button(ui, if tree { "In folders" } else { "Flat list" })
+                    .on_hover_text(if tree {
+                        "Shown in their folders. Click for one flat list."
                     } else {
-                        Nav::Open(m.path.clone())
-                    };
+                        "Shown as one flat list. Click to group them by folder."
+                    })
+                    .clicked()
+                {
+                    self.models_flat = tree;
                 }
-                ui.label(RichText::new(&m.folder).small().color(theme::p().muted));
+                if tree && self.model_filter.trim().is_empty() {
+                    if theme::button(ui, "Open all").clicked() {
+                        model_tree::all_paths(&self.model_tree, &mut self.model_tree_open);
+                    }
+                    if theme::button(ui, "Close all").clicked() {
+                        self.model_tree_open.clear();
+                    }
+                }
             });
-        });
+        } else {
+            self.focus_model_filter = false;
+        }
+        let terms = model_tree::terms(&self.model_filter);
+        let filtering = !terms.is_empty();
+        let hit: Vec<bool> = if filtering {
+            models
+                .iter()
+                .map(|m| model_tree::matches(&m.rel_lc, &terms))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let found = hit.iter().filter(|h| **h).count();
+        if filtering {
+            ui.label(
+                RichText::new(if found == 0 {
+                    "Nothing matches.".to_string()
+                } else {
+                    format!("{found} of {} match", models.len())
+                })
+                .small()
+                .color(theme::p().muted),
+            );
+        }
+        let open_model = |nav: &mut Nav, m: &ModelRow| {
+            *nav = if open_file.as_ref() == Some(&m.path) {
+                Nav::To(PanelView::Model)
+            } else {
+                Nav::Open(m.path.clone())
+            };
+        };
+        let model_line = |ui: &mut egui::Ui, nav: &mut Nav, m: &ModelRow, show_folder: bool| {
+            let here = open_file.as_ref() == Some(&m.path);
+            let r = ui.selectable_label(here, &m.stem).on_hover_text(&m.rel);
+            if r.clicked() {
+                open_model(nav, m);
+            }
+            if show_folder {
+                ui.label(RichText::new(&m.folder).small().color(theme::p().muted));
+            }
+        };
+        if self.models_flat {
+            let shown: Vec<&ModelRow> = models
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !filtering || hit[*i])
+                .map(|(_, m)| m)
+                .collect();
+            if open_first {
+                if let Some(m) = shown.first() {
+                    open_model(nav, m);
+                }
+            }
+            theme::visible_rows(ui, "models", shown.len(), |ui, i| {
+                ui.horizontal(|ui| model_line(ui, nav, shown[i], true));
+            });
+        } else {
+            let rows = model_tree::rows(
+                &self.model_tree,
+                &self.model_tree_open,
+                filtering.then_some(hit.as_slice()),
+            );
+            if open_first {
+                let first = rows.iter().find_map(|r| match r {
+                    model_tree::Row::Model { index, .. } => Some(*index),
+                    _ => None,
+                });
+                if let Some(i) = first {
+                    open_model(nav, &models[i]);
+                }
+            }
+            let indent = 14.0;
+            let mut toggle = None;
+            theme::visible_rows(ui, "model_tree", rows.len(), |ui, i| {
+                ui.horizontal(|ui| match rows[i] {
+                    model_tree::Row::Folder {
+                        depth,
+                        folder,
+                        open,
+                        count,
+                    } => {
+                        ui.add_space(depth as f32 * indent);
+                        // A small drawn triangle: the UI font has no arrow glyphs.
+                        let h = ui.spacing().interact_size.y;
+                        let (rect, arrow) =
+                            ui.allocate_exact_size(egui::vec2(10.0, h), egui::Sense::click());
+                        let c = rect.center();
+                        let pts = if open {
+                            vec![
+                                c + egui::vec2(-4.0, -2.0),
+                                c + egui::vec2(4.0, -2.0),
+                                c + egui::vec2(0.0, 3.0),
+                            ]
+                        } else {
+                            vec![
+                                c + egui::vec2(-2.0, -4.0),
+                                c + egui::vec2(3.0, 0.0),
+                                c + egui::vec2(-2.0, 4.0),
+                            ]
+                        };
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            pts,
+                            theme::p().accent,
+                            egui::Stroke::NONE,
+                        ));
+                        let r = ui
+                            .selectable_label(
+                                false,
+                                RichText::new(&folder.name).color(theme::p().text),
+                            )
+                            .on_hover_text(&folder.path);
+                        if (r.clicked() || arrow.clicked()) && !filtering {
+                            toggle = Some(folder.path.clone());
+                        }
+                        ui.label(
+                            RichText::new(count.to_string())
+                                .small()
+                                .color(theme::p().muted),
+                        );
+                    }
+                    model_tree::Row::Model { depth, index } => {
+                        // Line the name up under its folder's name, past the arrow.
+                        ui.add_space(depth as f32 * indent + 10.0 + ui.spacing().item_spacing.x);
+                        model_line(ui, nav, &models[index], false);
+                    }
+                });
+            });
+            if let Some(p) = toggle {
+                if !self.model_tree_open.remove(&p) {
+                    self.model_tree_open.insert(p);
+                }
+            }
+        }
         ui.add_space(4.0);
         if theme::button(ui, "Rescan").clicked() {
             rescan = true;
@@ -1151,6 +1345,7 @@ impl App {
                         sel
                     };
                     self.selected_texture = None;
+                    self.tex_browser = None;
                 }
                 ui.label(
                     RichText::new(format!("{uses} part{}", if *uses == 1 { "" } else { "s" }))
@@ -1195,6 +1390,17 @@ impl App {
                             .map(|r| r.path.as_str())
                             .collect();
                         ui.horizontal(|ui| {
+                            let mut shown = !self.viewport.hidden.contains(&mesh.path);
+                            let cb = ui
+                                .checkbox(&mut shown, "")
+                                .on_hover_text("Show this mesh in the preview. Right-click the name to show only this one.");
+                            if cb.changed() {
+                                if shown {
+                                    self.viewport.hidden.remove(&mesh.path);
+                                } else {
+                                    self.viewport.hidden.insert(mesh.path.clone());
+                                }
+                            }
                             let sel = Selection::Mesh(mesh.path.clone());
                             let r = ui
                                 .selectable_label(self.selection == sel, node)
@@ -1211,6 +1417,20 @@ impl App {
                                     sel
                                 };
                             }
+                            r.context_menu(|ui| {
+                                if ui.button("Show only this").clicked() {
+                                    self.viewport.hidden = meshes
+                                        .iter()
+                                        .map(|m| m.path.clone())
+                                        .filter(|p| p != &mesh.path)
+                                        .collect();
+                                    ui.close();
+                                }
+                                if ui.button("Show all").clicked() {
+                                    self.viewport.hidden.clear();
+                                    ui.close();
+                                }
+                            });
                             ui.label(RichText::new(file).small().color(theme::p().muted));
                         });
                     });
@@ -1254,6 +1474,9 @@ impl App {
             theme::change_sweep(ui, "details-sweep", key, ui.max_rect());
             let Some(m) = &self.model else { return };
             let from = m.at.clone();
+            let mut browser_event = BrowserEvent::None;
+            let mut undo = false;
+            egui::ScrollArea::vertical().id_salt("details-scroll").show(ui, |ui| {
             match self.selection.clone() {
                 Selection::None => {}
                 Selection::Mesh(p) => {
@@ -1279,25 +1502,93 @@ impl App {
                         self.material_detail = Some((key, material_detail(&self.ws, &p, &from)));
                     }
                     let Some((_, detail)) = &self.material_detail else { return };
+                    let read_only = match detail {
+                        MaterialDetail::Read { file, at, .. } => self.material_read_only(file, at),
+                        _ => None,
+                    };
                     match detail {
-                        MaterialDetail::Read { kind, textures } => {
+                        MaterialDetail::Read { kind, file, at, textures } => {
                             ui.label(format!("Type: {kind}"));
+                            ui.weak("Click a texture to swap it for another file.");
                             ui.add_space(4.0);
-                            let mut pick = None;
+                            let mut toggle = None;
                             egui::Grid::new("tex").num_columns(2).striped(true).show(ui, |ui| {
-                                for (map, path, tex_file) in textures {
-                                    let sel = tex_file.is_some() && &self.selected_texture == tex_file;
-                                    if ui.selectable_label(sel, friendly_map_name(map)).clicked() {
-                                        pick = Some(tex_file.clone());
+                                for (i, t) in textures.iter().enumerate() {
+                                    let open = self
+                                        .tex_browser
+                                        .as_ref()
+                                        .is_some_and(|b| b.is_for(file, &t.map, &t.sampler));
+                                    let sel = open
+                                        || (t.file.is_some() && self.selected_texture == t.file);
+                                    let hover = format!(
+                                        "{}\nClick to swap it for another file.",
+                                        t.file
+                                            .as_ref()
+                                            .map(|f| f.display().to_string())
+                                            .unwrap_or_else(|| "Not found".into())
+                                    );
+                                    let a = ui
+                                        .selectable_label(sel, friendly_map_name(&t.map))
+                                        .on_hover_text(&hover);
+                                    let col = if t.file.is_some() { theme::p().muted } else { theme::p().err };
+                                    let b = ui
+                                        .add(
+                                            egui::Label::new(RichText::new(&t.path).monospace().color(col))
+                                                .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(&hover);
+                                    if a.clicked() || b.clicked() {
+                                        toggle = Some(i);
                                     }
-                                    let col = if tex_file.is_some() { theme::p().muted } else { theme::p().err };
-                                    ui.label(RichText::new(path).monospace().color(col));
                                     ui.end_row();
                                 }
                             });
-                            if let Some(t) = pick {
-                                self.selected_texture = t;
+                            if let Some(i) = toggle {
+                                let t = &textures[i];
+                                self.selected_texture = t.file.clone();
+                                if self
+                                    .tex_browser
+                                    .as_ref()
+                                    .is_some_and(|b| b.is_for(file, &t.map, &t.sampler))
+                                {
+                                    self.tex_browser = None;
+                                } else {
+                                    crashlog::action(format!("Texture browser: {} {}", file.display(), t.map));
+                                    self.tex_browser = Some(TexBrowser::new(
+                                        &self.ws,
+                                        file.clone(),
+                                        at.clone(),
+                                        t.map.clone(),
+                                        t.sampler.clone(),
+                                        t.path.clone(),
+                                        t.file.clone(),
+                                        t.at.clone(),
+                                        read_only.clone(),
+                                    ));
+                                }
                             }
+                            if let Some((f, s)) = &self.last_swap {
+                                if f == file {
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new(&s.message).small().color(theme::p().ok));
+                                        if theme::button(ui, "Undo")
+                                            .on_hover_text("Put the material back the way it was before this swap")
+                                            .clicked()
+                                        {
+                                            undo = true;
+                                        }
+                                    });
+                                }
+                            }
+                            let mut event = BrowserEvent::None;
+                            if let Some(b) = self.tex_browser.as_mut().filter(|b| &b.mtl_file == file) {
+                                ui.add_space(6.0);
+                                let label = friendly_map_name(&b.map).to_string();
+                                event = b.show(ui, &self.ws, &label);
+                            }
+                            browser_event = event;
                             if self.selected_texture.is_some() {
                                 ui.weak("Ctrl+E opens the selected texture in the art app.");
                             }
@@ -1315,7 +1606,93 @@ impl App {
                     }
                 }
             }
+            });
+            match browser_event {
+                BrowserEvent::None => {}
+                BrowserEvent::Close => self.tex_browser = None,
+                BrowserEvent::Use(f) => self.swap_texture(&f),
+            }
+            if undo {
+                self.undo_swap();
+            }
         });
+    }
+
+    /// Why the material at `at` can't be changed here, if it can't.
+    fn material_read_only(&self, file: &Path, at: &Resolved) -> Option<String> {
+        if !self.ws.is_current(&at.scope) {
+            return Some(format!(
+                "This material belongs to {}. Copy the model into your own mod (Livery Wizard, Ctrl+L) to change its textures.",
+                at.scope
+            ));
+        }
+        if self
+            .cfg
+            .protected_dirs()
+            .iter()
+            .any(|d| file.starts_with(d))
+            || self.mod_root.as_deref().is_some_and(|r| self.is_hub_mod(r))
+        {
+            return Some(
+                "This mod is in the game or Mod Hub folder, which the editor never writes to. Copy it somewhere editable first."
+                    .into(),
+            );
+        }
+        None
+    }
+
+    /// Point the open texture browser's slot at `file`.
+    fn swap_texture(&mut self, file: &Path) {
+        let Some(b) = &self.tex_browser else { return };
+        crashlog::action(format!(
+            "Swap texture: {} {} -> {}",
+            b.mtl_file.display(),
+            b.map,
+            file.display()
+        ));
+        match tex_browser::apply(
+            &self.ws,
+            b,
+            file,
+            &config::backup_dir(),
+            self.cfg.protected_dirs(),
+        ) {
+            Ok(s) => {
+                self.status = format!("{}: {}", friendly_map_name(&b.map), s.message);
+                self.selected_texture = Some(file.to_path_buf());
+                self.last_swap = Some((b.mtl_file.clone(), s));
+                self.tex_browser = None;
+                self.material_detail = None;
+                self.viewport.refresh();
+            }
+            Err(e) => self.status = format!("Couldn't swap the texture: {e}"),
+        }
+    }
+
+    fn undo_swap(&mut self) {
+        let Some((file, s)) = self.last_swap.take() else {
+            return;
+        };
+        let now = std::fs::read_to_string(&file).unwrap_or_default();
+        if now != s.after {
+            self.status = "The material changed since the swap, so Undo was skipped (the editor's backups still have the old one).".into();
+            return;
+        }
+        let mut plan = tf3_formats::write::WritePlan::new();
+        plan.add(file.clone(), s.before.into_bytes());
+        match plan.commit(&tf3_formats::write::CommitOptions {
+            allow_overwrite: true,
+            backup_dir: Some(config::backup_dir()),
+            protected: self.cfg.protected_dirs(),
+        }) {
+            Ok(_) => {
+                self.status = format!("Put {} back the way it was", file.display());
+                self.tex_browser = None;
+                self.material_detail = None;
+                self.viewport.refresh();
+            }
+            Err(e) => self.status = format!("Couldn't undo: {e}"),
+        }
     }
 
     /// The details panel's heading with a close button. True if it was closed.
@@ -1332,6 +1709,7 @@ impl App {
         if close {
             self.selection = Selection::None;
             self.selected_texture = None;
+            self.tex_browser = None;
         }
         close
     }
@@ -1650,13 +2028,26 @@ impl eframe::App for App {
 enum MaterialDetail {
     Read {
         kind: String,
-        /// Map name, path as written, and the file if found.
-        textures: Vec<(String, String, Option<PathBuf>)>,
+        /// The material file, and where it sits.
+        file: PathBuf,
+        at: Resolved,
+        textures: Vec<TexRow>,
     },
     Unreadable(String),
     Missing(PathBuf),
     Unknown(String),
     BadPath,
+}
+
+/// One texture slot of a material, as the details panel lists it.
+struct TexRow {
+    map: String,
+    sampler: String,
+    /// The path as written in the material.
+    path: String,
+    /// Where that points, and the file if it was found.
+    at: Option<Resolved>,
+    file: Option<PathBuf>,
 }
 
 fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
@@ -1671,23 +2062,35 @@ fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
         {
             Ok(mtl) => MaterialDetail::Read {
                 kind: mtl.material_type().unwrap_or("(none)").to_string(),
+                // Unpacked archive files count as their real place in the game.
+                at: ws.resolve_file(&file).unwrap_or_else(|| target.clone()),
                 textures: mtl
                     .textures()
                     .into_iter()
                     .map(|t| {
-                        let tex_file = ResPath::parse(&t.path).ok().and_then(|rp| {
-                            let r = rp.resolve(&target.content_path, &target.scope);
-                            match ws.locate(&r) {
+                        let rp = ResPath::parse(&t.path).ok();
+                        let at = rp
+                            .as_ref()
+                            .map(|r| r.resolve(&target.content_path, &target.scope));
+                        let file = rp.as_ref().zip(at.as_ref()).and_then(|(rp, r)| {
+                            match ws.locate(r) {
                                 Location::Found(f) => Some(f),
                                 // Old TF2 paths and Windows-style mixed case.
                                 _ => ws
-                                    .locate_loosely(&r, (!rp.absolute).then_some(rp.path.as_str()))
+                                    .locate_loosely(r, (!rp.absolute).then_some(rp.path.as_str()))
                                     .map(|(f, _)| f),
                             }
                         });
-                        (t.map.to_string(), t.path.to_string(), tex_file)
+                        TexRow {
+                            map: t.map.to_string(),
+                            sampler: t.sampler.to_string(),
+                            path: t.path.to_string(),
+                            at,
+                            file,
+                        }
                     })
                     .collect(),
+                file,
             },
             Err(e) => MaterialDetail::Unreadable(e),
         },
@@ -1733,7 +2136,7 @@ fn model_rows(root: &Path, models: Vec<PathBuf>) -> Vec<ModelRow> {
                     .unwrap_or_default(),
                 folder: rel
                     .parent()
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default(),
                 rel_lc: rel_s.to_lowercase(),
                 rel: rel_s,

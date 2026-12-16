@@ -219,6 +219,15 @@ fn strip_root(p: &Path) -> PathBuf {
 
 /// Canonicalize the deepest existing ancestor and append the rest, so paths that
 /// don't exist yet (and symlinked folders) still compare correctly.
+/// Whether `path` is inside any of `protected` (following links), the same test
+/// [`WritePlan::commit`] uses to refuse a save.
+pub fn is_protected(path: &Path, protected: &[PathBuf]) -> bool {
+    let c = best_effort_canonical(path);
+    protected
+        .iter()
+        .any(|root| c.starts_with(best_effort_canonical(root)))
+}
+
 fn best_effort_canonical(p: &Path) -> PathBuf {
     let abs = if p.is_absolute() {
         p.to_path_buf()

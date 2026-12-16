@@ -243,6 +243,11 @@ pub struct Label {
     /// `NONE`, `CUT` or `SCALE`.
     pub fitting: String,
     pub lines: u32,
+    /// `NONE`, `NUMBER` or `CUSTOM`.
+    pub filter: String,
+    /// `params.expr` and `params.replace` of a `CUSTOM` filter.
+    pub filter_expr: Option<String>,
+    pub filter_replace: Option<String>,
 }
 
 /// Things from the `.mdl` that aren't meshes but can be drawn as guides, all in
@@ -522,6 +527,15 @@ fn read_lights_labels(mdl: &Mdl, nodes: &[SceneNode]) -> (Vec<LightSource>, Vec<
                 valign: three("verticalAlignment", "BOTTOM", "TOP"),
                 fitting: l.get_str("fitting").unwrap_or("NONE").to_string(),
                 lines: l.get_number("nLines").unwrap_or(1.0).max(1.0) as u32,
+                filter: l.get_str("filter").unwrap_or("NONE").to_string(),
+                filter_expr: l
+                    .get_table("params")
+                    .and_then(|p| p.get_str("expr"))
+                    .map(str::to_string),
+                filter_replace: l
+                    .get_table("params")
+                    .and_then(|p| p.get_str("replace"))
+                    .map(str::to_string),
             });
         }
     }
@@ -1164,7 +1178,8 @@ mod light_label_tests {
                 labelList = { labels = {
                     { childId = "RootNode", type = "LINE_NAME", size = { 0.7, 0.17 },
                       transf = { 0,1,0,0, 0,0,1,0, 1,0,0,0, 4.31,-0.85,2.79,1 },
-                      color = { 0, 0, 0, 1 }, renderMode = "EMISSIVE", alignment = "LEFT", fitting = "SCALE" },
+                      color = { 0, 0, 0, 1 }, renderMode = "EMISSIVE", alignment = "LEFT", fitting = "SCALE",
+                      filter = "CUSTOM", params = { expr = "^(\\d+).*", replace = "\\1" } },
                     { type = "NONE", size = { 1, 1 } },
                 } },
             },
@@ -1203,5 +1218,8 @@ mod light_label_tests {
         assert!(l.emissive);
         assert_eq!(l.align, -1);
         assert_eq!(l.size, [0.7, 0.17]);
+        assert_eq!(l.filter, "CUSTOM");
+        assert_eq!(l.filter_expr.as_deref(), Some("^(\\d+).*"));
+        assert_eq!(l.filter_replace.as_deref(), Some("\\1"));
     }
 }

@@ -3,6 +3,7 @@ name = "malen"
 version = "0.4.0"
 description = "Malen.org: a Paint.NET-style image editor for Linux, tuned for Transport Fever 3 textures"
 publish = false
+license = "MIT"
 edition = "2024"
 
 [dependencies]

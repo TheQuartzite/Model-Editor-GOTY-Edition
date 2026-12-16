@@ -10,7 +10,7 @@
     every file a repaint needs, and the validator lists every problem at once.</p>
   </description>
   <launchable type="desktop-id">io.github.thequartzite.TF3ModelEditor.desktop</launchable>
-  <url type="homepage">https://github.com/TheQuartzite/TPF3-bits-and-bobs</url>
+  <url type="homepage">https://github.com/TheQuartzite/Model-Editor-GOTY-Edition</url>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.4.0" date="2026-12-14"/>

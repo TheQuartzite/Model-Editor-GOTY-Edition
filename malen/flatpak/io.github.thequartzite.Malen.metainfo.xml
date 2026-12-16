@@ -4,7 +4,7 @@
   <name>Malen.org</name>
   <summary>Paint and edit Transport Fever 3 textures</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>MIT</project_license>
   <description>
     <p>
       A small, fast image editor with a familiar classic layout, tuned for
@@ -12,6 +12,7 @@
       and paint, channel tools, and power-of-two sizes.
     </p>
   </description>
+  <url type="homepage">https://github.com/TheQuartzite/Model-Editor-GOTY-Edition</url>
   <launchable type="desktop-id">io.github.thequartzite.Malen.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <releases>

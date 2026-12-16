@@ -3,8 +3,7 @@
 A small image editor for Linux with a familiar Paint.NET-style layout,
 tuned for one job: making and editing Transport Fever 3 textures.
 
-This is **phase 1 (the MVP)**: enough to do a whole reskin start to finish.
-Open a game texture, recolour it on layers, edit its alpha, and save it back
+Enough to do a whole reskin start to finish: open a game texture, recolour it on layers, edit its alpha, and save it back
 as DDS or TGA.
 
 ## Install (Flatpak)
@@ -29,7 +28,7 @@ malen/flatpak/build-flatpak.sh
 The Flatpak can read and write anywhere in your home folder and on drives
 under `/run/media`, so mod folders and the Steam library just work.
 
-## What's in phase 1
+## What it does
 
 | Area | What you get |
 |---|---|
@@ -85,9 +84,9 @@ A detailed log (with a full backtrace) is written to
 (or `~/.local/state/malen/` when run outside the Flatpak). Help > About shows
 the exact folder.
 
-## Not yet (phase 2 and 3)
+## Not yet
 
-Text, shapes, clone stamp, recolour tool, curves, effects (blur, sharpen,
+Text, clone stamp, recolour tool, curves, effects (blur, sharpen,
 noise...), tiling preview, UV wireframe overlay, painting directly on the 3D model, normal
 map helpers, livery palettes, batch export. Panels are fixed for now; tearing
 them off into floating windows comes later. Copy and paste works inside

@@ -5,11 +5,7 @@ The goal is to turn "I want this vehicle in a new livery" into a few clicks, wit
 file TF3 needs written correctly the first time. TF3's official Model Editor stays
 installed alongside; nothing here replaces or touches it.
 
-Plan: [TF3 Model Editor Plan](https://claude.ai/artifact/KLZHrTU6k2wgjJ2G8MF2Tv)
-
 ## Status
-
-**Phase 3 of 6: the 3D preview.**
 
 | Phase | What | State |
 |---|---|---|

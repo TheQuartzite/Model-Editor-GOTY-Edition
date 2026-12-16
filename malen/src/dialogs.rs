@@ -712,6 +712,12 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("M", "Move selected pixels / move selection"),
     ("B  P  E", "Paintbrush, pencil, eraser"),
     ("F  G  K", "Paint bucket, gradient, colour picker"),
+    ("O", "Shapes"),
+    ("Enter / Esc", "Place / cancel the shape you're editing"),
+    (
+        "Shift (shapes)",
+        "Square or circle, 45° lines, 15° rotation steps",
+    ),
     ("Z  H", "Zoom, pan"),
     ("[  ]", "Smaller / bigger brush"),
     ("X  D", "Swap colours / reset to black and white"),

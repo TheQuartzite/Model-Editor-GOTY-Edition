@@ -24,6 +24,26 @@ pub enum Ink {
     Channel { ch: usize, value: u8 },
 }
 
+impl Ink {
+    /// `base` with this ink laid over it at coverage `cov` (0..1).
+    pub fn apply(self, base: [u8; 4], cov: f32) -> [u8; 4] {
+        match self {
+            Ink::Color(c) => paint_over(base, c, cov),
+            Ink::Overwrite(c) => lerp_px(base, c, cov),
+            Ink::Erase => {
+                let mut p = base;
+                p[3] = (base[3] as f32 * (1.0 - cov) + 0.5) as u8;
+                p
+            }
+            Ink::Channel { ch, value } => {
+                let mut p = base;
+                p[ch] = (base[ch] as f32 + (value as f32 - base[ch] as f32) * cov + 0.5) as u8;
+                p
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrushShape {
     /// Diameter in pixels.
@@ -180,20 +200,7 @@ impl Stroke {
         }
         self.coverage[i] = cov;
         let base = self.before.get_pixel(x, y).0;
-        let out = match self.ink {
-            Ink::Color(c) => paint_over(base, c, cov),
-            Ink::Overwrite(c) => lerp_px(base, c, cov),
-            Ink::Erase => {
-                let mut p = base;
-                p[3] = (base[3] as f32 * (1.0 - cov) + 0.5) as u8;
-                p
-            }
-            Ink::Channel { ch, value } => {
-                let mut p = base;
-                p[ch] = (base[ch] as f32 + (value as f32 - base[ch] as f32) * cov + 0.5) as u8;
-                p
-            }
-        };
+        let out = self.ink.apply(base, cov);
         layer.put_pixel(x, y, image::Rgba(out));
     }
 }
@@ -205,20 +212,7 @@ pub fn fill_mask(layer: &mut RgbaImage, mask: &Mask, sel: Option<&Mask>, ink: In
         if k <= 0.0 {
             continue;
         }
-        p.0 = match ink {
-            Ink::Color(c) => paint_over(p.0, c, k),
-            Ink::Overwrite(c) => lerp_px(p.0, c, k),
-            Ink::Erase => {
-                let mut q = p.0;
-                q[3] = (q[3] as f32 * (1.0 - k) + 0.5) as u8;
-                q
-            }
-            Ink::Channel { ch, value } => {
-                let mut q = p.0;
-                q[ch] = (q[ch] as f32 + (value as f32 - q[ch] as f32) * k + 0.5) as u8;
-                q
-            }
-        };
+        p.0 = ink.apply(p.0, k);
     }
 }
 

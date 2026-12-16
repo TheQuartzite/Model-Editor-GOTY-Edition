@@ -47,16 +47,20 @@ fn main() -> eframe::Result {
     );
     // Not every driver offers multisampling, and asking for it can stop the window
     // opening at all: try again without it.
-    if r.is_err() && msaa > 0 {
+    let r = if r.is_err() && msaa > 0 {
         crashlog::action(format!(
             "window failed with {msaa}x anti-aliasing, retrying without"
         ));
         fallback.multisampling = 0;
-        return eframe::run_native(
+        eframe::run_native(
             "TF3 model editor",
             fallback,
             Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
-        );
-    }
+        )
+    } else {
+        r
+    };
+    // "Restart now" after an update: start the new AppImage.
+    updater::relaunch_if_requested();
     r
 }

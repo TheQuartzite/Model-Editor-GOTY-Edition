@@ -1,35 +1,103 @@
-# Build x86_64 AppImages of both apps. Download them from the run's
-# "Artifacts" section. Runs on version tags, or by hand from the Actions tab.
+# Build x86_64 AppImages of both apps, and publish new versions as releases.
+#
+# - On a push to main, each app whose version (in its Cargo.toml) has no
+#   release yet is built and released on this repo's Releases page, tagged
+#   `model-editor-vX.Y.Z` or `malen-vX.Y.Z`, with its AppImage and .zsync
+#   file. The apps update themselves from there, and so does Gear Lever.
+#   So: bump the version in a PR, merge it, and the release follows.
+# - On a pull request that touches packaging, or run by hand from the Actions
+#   tab, both apps are only built; download them from the run's "Artifacts".
 name: AppImages
 
 on:
   push:
-    tags: ["v*", "malen-v*", "model-editor-v*"]
+    branches: [main]
+    paths:
+      - "malen/**"
+      - "model-editor/**"
+      - "shared/**"
+      - "packaging/appimage/**"
+      - ".github/workflows/appimage.yml"
   pull_request:
     paths:
       - "packaging/appimage/**"
       - ".github/workflows/appimage.yml"
   workflow_dispatch:
 
+concurrency:
+  group: appimage-${{ github.ref }}
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      apps: ${{ steps.plan.outputs.apps }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apps=""
+          for app in malen model-editor; do
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$app/Cargo.toml" | head -n1)
+            tag="$app-v$version"
+            if [ "$GITHUB_EVENT_NAME" = push ] \
+              && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+              echo "$tag is already released"
+              continue
+            fi
+            echo "will build $tag"
+            apps="$apps${apps:+,}{\"app\":\"$app\",\"version\":\"$version\",\"tag\":\"$tag\"}"
+          done
+          echo "apps=[$apps]" >> "$GITHUB_OUTPUT"
+
   appimage:
+    needs: plan
+    if: needs.plan.outputs.apps != '[]'
     # Oldest supported runner keeps the glibc floor low, so the AppImages run
     # on older distros as well as Bazzite.
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
-        app: [malen, model-editor]
+        include: ${{ fromJSON(needs.plan.outputs.apps) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ matrix.app }}
-      - run: sudo apt-get update && sudo apt-get install -y squashfs-tools
+      - run: sudo apt-get update && sudo apt-get install -y squashfs-tools zsync
       - run: packaging/appimage/build-appimage.sh ${{ matrix.app }}
+      - name: Check the build has the expected version
+        run: ls dist/*-${{ matrix.version }}-x86_64.AppImage dist/*-${{ matrix.version }}-x86_64.AppImage.zsync
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.app }}-appimage
-          path: dist/*.AppImage
+          path: |
+            dist/*.AppImage
+            dist/*.zsync
           if-no-files-found: error
+          retention-days: 14
+      - name: Publish the release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ matrix.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ matrix.app == 'malen' && 'Malen.org' || 'TF3 Model Editor' }} ${{ matrix.version }}
+          body: |
+            Download the AppImage below and make it executable.
+
+            Already have version 0.5.0 or later? It updates itself: it fetches new versions when it starts and offers to restart (Help → Check for updates checks right away). Gear Lever's Update button works too.
+
+            Built from ${{ github.sha }}.
+          files: |
+            dist/*.AppImage
+            dist/*.zsync
+          fail_on_unmatched_files: true

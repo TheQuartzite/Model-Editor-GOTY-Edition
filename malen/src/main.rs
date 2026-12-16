@@ -84,9 +84,12 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let r = eframe::run_native(
         "Malen.org",
         options,
         Box::new(|cc| Ok(Box::new(app::MalenApp::new(cc, files)))),
-    )
+    );
+    // "Restart now" after an update: start the new AppImage.
+    updater::relaunch_if_requested();
+    r
 }

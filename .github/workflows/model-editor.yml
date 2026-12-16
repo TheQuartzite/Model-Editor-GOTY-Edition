@@ -25,3 +25,4 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo test --manifest-path ../shared/desktop-entry/Cargo.toml
+      - run: cargo test --manifest-path ../shared/updater/Cargo.toml

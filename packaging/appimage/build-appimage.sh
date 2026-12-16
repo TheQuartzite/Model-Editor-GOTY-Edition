@@ -5,10 +5,18 @@
 #   packaging/appimage/build-appimage.sh model-editor
 #
 # Output lands in dist/ at the repo root. Needs: cargo, mksquashfs
-# (squashfs-tools), curl. It packs the release binary with the official
-# AppImage type 2 runtime directly, so no appimagetool or FUSE is needed to
-# build. Graphics, Wayland and X11 libraries come from the host system at run
-# time (any desktop distro, including Bazzite, has them).
+# (squashfs-tools), curl, readelf (binutils). With zsyncmake (zsync) also
+# installed, a .zsync file is written next to the AppImage for releases.
+#
+# Each AppImage carries update information (the AppImage spec's .upd_info
+# section) pointing at this repo's GitHub Releases, so Gear Lever and
+# AppImageUpdate can find newer builds too. Set APPIMAGE_UPDATE_INFO to
+# override it, or to "none" to leave it out.
+#
+# It packs the release binary with the official AppImage type 2 runtime
+# directly, so no appimagetool or FUSE is needed to build. Graphics, Wayland
+# and X11 libraries come from the host system at run time (any desktop
+# distro, including Bazzite, has them).
 set -eu
 
 APP="${1:?usage: $0 malen|model-editor}"
@@ -84,6 +92,12 @@ ln -s "$APP_ID.svg" "$APPDIR/.DirIcon"
 sed "s/@MAIN_BIN@/$MAIN_BIN/" "$HERE/AppRun.in" > "$APPDIR/AppRun"
 chmod 755 "$APPDIR/AppRun"
 
+# Both apps share one Releases page, so "latest-all" (newest release that has
+# a matching file) is used rather than "latest" (newest release of either
+# app). Keep RELEASES_REPO in step with shared/updater/src/lib.rs.
+RELEASES_REPO="${RELEASES_REPO:-TheQuartzite/Model-Editor-GOTY-Edition}"
+UPDATE_INFO="${APPIMAGE_UPDATE_INFO:-gh-releases-zsync|${RELEASES_REPO%%/*}|${RELEASES_REPO#*/}|latest-all|$NAME-*x86_64.AppImage.zsync}"
+
 mkdir -p "$DIST"
 OUT="$DIST/$NAME-$VERSION-x86_64.AppImage"
 SQUASH="$(dirname "$APPDIR")/fs.squashfs"
@@ -91,4 +105,20 @@ echo "==> Packing $OUT"
 mksquashfs "$APPDIR" "$SQUASH" -root-owned -noappend -comp zstd -Xcompression-level 19 -quiet
 cat "$RUNTIME" "$SQUASH" > "$OUT"
 chmod 755 "$OUT"
+
+if [ "$UPDATE_INFO" != "none" ]; then
+  # Write the update string into the runtime's reserved .upd_info section
+  # (1024 bytes, zero filled), the same thing appimagetool -u does.
+  # shellcheck disable=SC2046
+  set -- $(readelf -SW "$RUNTIME" | sed -n 's/.*\.upd_info *[A-Z]* *[0-9a-f]* \([0-9a-f]*\) \([0-9a-f]*\).*/\1 \2/p')
+  [ $# -eq 2 ] || { echo "runtime has no .upd_info section" >&2; exit 1; }
+  UPD_OFF=$((0x$1)); UPD_LEN=$((0x$2))
+  [ "${#UPDATE_INFO}" -lt "$UPD_LEN" ] || { echo "update info too long" >&2; exit 1; }
+  printf '%s' "$UPDATE_INFO" | dd of="$OUT" bs=1 seek="$UPD_OFF" conv=notrunc status=none
+  echo "==> Update info: $UPDATE_INFO"
+  if command -v zsyncmake >/dev/null 2>&1; then
+    (cd "$DIST" && zsyncmake -u "$(basename "$OUT")" -o "$(basename "$OUT").zsync" "$(basename "$OUT")" >/dev/null)
+    echo "==> Wrote $OUT.zsync"
+  fi
+fi
 echo "==> Done: $OUT"

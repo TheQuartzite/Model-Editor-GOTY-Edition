@@ -23,6 +23,8 @@ finish-args:
   - --filesystem=home
   # Bazzite mounts extra game drives here.
   - --filesystem=/run/media
+  # Help > Check for updates asks GitHub for the newest release.
+  - --share=network
 modules:
   - name: malen
     buildsystem: simple
@@ -55,3 +57,4 @@ modules:
           - model-editor/target
           - model-editor/.flatpak-build
           - model-editor/.flatpak-builder
+          - shared/updater/target

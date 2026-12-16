@@ -18,6 +18,8 @@ finish-args:
   - --filesystem=home
   # Lets "Open in art app" start the art app outside the sandbox.
   - --talk-name=org.freedesktop.Flatpak
+  # Help > Check for updates asks GitHub for the newest release.
+  - --share=network
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   build-args:
@@ -50,3 +52,4 @@ modules:
           - malen/flatpak/build-dir
           - malen/flatpak/repo
           - malen/flatpak/.flatpak-builder
+          - shared/updater/target

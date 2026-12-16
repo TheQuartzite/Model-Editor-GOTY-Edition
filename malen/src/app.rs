@@ -42,6 +42,7 @@ pub struct MalenApp {
     pub shape: Option<crate::shapes::PendingShape>,
     /// Shift is held (constrains shapes).
     pub shift: bool,
+    pub updates: updater::ui::Updates,
 }
 
 impl MalenApp {
@@ -65,6 +66,13 @@ impl MalenApp {
             quit_confirmed: false,
             cursor_px: None,
             menu_entry: desktop_entry::status(&desktop::APP),
+            updates: updater::ui::Updates::new(
+                &cc.egui_ctx,
+                "Malen.org",
+                "malen",
+                "Malen.org-",
+                env!("CARGO_PKG_VERSION"),
+            ),
             menu_banner: false,
             wrap: Default::default(),
             wrap_full: true,
@@ -1040,6 +1048,7 @@ impl eframe::App for MalenApp {
         egui::Panel::top("menu")
             .frame(theme::chrome_frame())
             .show(ui, |ui| self.menu_bar(ui));
+        self.updates.show(ui);
         egui::Panel::top("toolbar")
             .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ui, |ui| self.toolbar(ui));

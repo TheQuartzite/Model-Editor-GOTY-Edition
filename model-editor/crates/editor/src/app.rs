@@ -118,6 +118,7 @@ pub struct App {
     menu_entry: desktop::MenuEntry,
     last_autosave_check: f64,
     viewport: Viewport,
+    updates: updater::ui::Updates,
 }
 
 #[derive(Clone)]
@@ -180,6 +181,13 @@ impl App {
             menu_entry,
             last_autosave_check: 0.0,
             viewport: Viewport::new(cc.gl.clone()),
+            updates: updater::ui::Updates::new(
+                &cc.egui_ctx,
+                "TF3 model editor",
+                "model-editor",
+                "TF3-Model-Editor-",
+                env!("CARGO_PKG_VERSION"),
+            ),
         };
         for arg in std::env::args().skip(1) {
             if arg == "--wizard" {
@@ -532,6 +540,7 @@ impl App {
         let recent = self.cfg.recent.clone();
         let mut open_recent = None;
         let mut menu_action = None;
+        let mut check_updates = false;
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
             let sc = c.shortcut_text(b);
             if ui
@@ -607,6 +616,10 @@ impl App {
                             ));
                         }
                     }
+                    if ui.button("Check for updates…").clicked() {
+                        check_updates = true;
+                        ui.close();
+                    }
                     ui.label(format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
                 // TF2's big action buttons, top right.
@@ -633,6 +646,9 @@ impl App {
         });
         if let Some(r) = open_recent {
             self.open_path(&r);
+        }
+        if check_updates {
+            self.updates.check_now(ui.ctx());
         }
         match menu_action {
             Some(true) => self.add_to_app_menu(),
@@ -1968,6 +1984,7 @@ impl eframe::App for App {
         if let Some(c) = self.top_bar(ui) {
             self.run(c, &ctx);
         }
+        self.updates.show(ui);
         self.banners(ui);
         self.status_bar(ui);
         self.problems_panel(ui);

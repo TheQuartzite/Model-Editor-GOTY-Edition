@@ -273,6 +273,11 @@ impl Viewport {
         self.job = Some(Job { rx, keep_camera });
     }
 
+    /// Read every file again now, e.g. after the editor changed a material.
+    pub fn refresh(&mut self) {
+        self.reload();
+    }
+
     /// Re-read the model file itself (it may have been edited) and reload.
     fn reload(&mut self) {
         if let Some((_, loc, mdl)) = self.source.as_mut() {

@@ -160,6 +160,35 @@ pub fn absolute_form(scope: &Scope, content_path: &str) -> String {
     }
 }
 
+/// How a file at `from` should write a reference to `target`: relative when the
+/// target sits in the same mod at or below the referring file's folder (the way
+/// TF3's own files do it), otherwise from the content root, with a scope prefix
+/// when it's in the base game or another mod.
+pub fn reference_to(from: &Resolved, target: &Resolved) -> String {
+    if from.scope == target.scope {
+        let dir = from.content_path.rsplit_once('/').map_or("", |(d, _)| d);
+        let rel = if dir.is_empty() {
+            Some(target.content_path.as_str())
+        } else {
+            target
+                .content_path
+                .strip_prefix(dir)
+                .and_then(|r| r.strip_prefix('/'))
+        };
+        if let Some(rel) = rel.filter(|r| !r.is_empty()) {
+            return match &target.scope {
+                Scope::Current => rel.to_string(),
+                Scope::BaseGame => format!("::{rel}"),
+                Scope::Mod(id) => format!("{id}::{rel}"),
+            };
+        }
+    }
+    match (&from.scope, &target.scope) {
+        (a, b) if a == b => format!("/{}", target.content_path),
+        _ => absolute_form(&target.scope, &target.content_path),
+    }
+}
+
 /// Rewrite a reference found in someone else's file so it still points to the same
 /// place when written into a file of *our* mod.
 ///
@@ -220,6 +249,50 @@ mod tests {
         ] {
             assert_eq!(r(s).to_string(), s, "round trip");
         }
+    }
+
+    #[test]
+    fn reference_to_round_trips() {
+        let cur = |p: &str| Resolved {
+            scope: Scope::Current,
+            content_path: p.into(),
+        };
+        let base = |p: &str| Resolved {
+            scope: Scope::BaseGame,
+            content_path: p.into(),
+        };
+        let mtl = cur("vehicle/train/br474/mat/body.mtl");
+        let cases = [
+            (cur("vehicle/train/br474/mat/tex/a.dds"), "tex/a.dds"),
+            (
+                cur("vehicle/train/other/a.dds"),
+                "/vehicle/train/other/a.dds",
+            ),
+            (
+                base("vehicle/shared/mat/tex/dirt.dds"),
+                "::/vehicle/shared/mat/tex/dirt.dds",
+            ),
+            (
+                Resolved {
+                    scope: Scope::Mod("dep_1".into()),
+                    content_path: "x/y.dds".into(),
+                },
+                "dep_1::/x/y.dds",
+            ),
+        ];
+        for (target, want) in cases {
+            let got = reference_to(&mtl, &target);
+            assert_eq!(got, want);
+            assert_eq!(r(&got).resolve(&mtl.content_path, &mtl.scope), target);
+        }
+        // A base-game material pointing at a base-game texture stays relative.
+        let bm = base("vehicle/shared/mat/dirt.mtl");
+        let got = reference_to(&bm, &base("vehicle/shared/mat/tex/d.dds"));
+        assert_eq!(got, "::tex/d.dds");
+        assert_eq!(
+            r(&got).resolve(&bm.content_path, &bm.scope),
+            base("vehicle/shared/mat/tex/d.dds")
+        );
     }
 
     #[test]

@@ -364,7 +364,19 @@ pub fn plan_livery(
             } else if let Ok(p) = ResPath::parse(&t.path) {
                 let target = p.resolve(&material.content_path, &material.scope);
                 note_dep(&target.scope);
-                if let Ok(new) = rebase_for_copy(&t.path, &material.content_path, &material.scope) {
+                // An old TF2-style or mixed-case path: point at the file that's really there.
+                let real = match ws.locate(&target) {
+                    Location::Found(_) => None,
+                    _ => ws
+                        .locate_loosely(&target, (!p.absolute).then_some(p.path.as_str()))
+                        .and_then(|(f, _)| ws.resolve_file(&f))
+                        .map(|r| crate::path::absolute_form(&r.scope, &r.content_path)),
+                };
+                if let Some(new) = real {
+                    edits.replace_string(t.span, &new);
+                } else if let Ok(new) =
+                    rebase_for_copy(&t.path, &material.content_path, &material.scope)
+                {
                     edits.replace_string(t.span, &new);
                 }
             }

@@ -2068,12 +2068,18 @@ fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
                     .textures()
                     .into_iter()
                     .map(|t| {
-                        let at = ResPath::parse(&t.path)
-                            .map(|r| r.resolve(&target.content_path, &target.scope))
-                            .ok();
-                        let file = at.as_ref().and_then(|r| match ws.locate(r) {
-                            Location::Found(f) => Some(f),
-                            _ => None,
+                        let rp = ResPath::parse(&t.path).ok();
+                        let at = rp
+                            .as_ref()
+                            .map(|r| r.resolve(&target.content_path, &target.scope));
+                        let file = rp.as_ref().zip(at.as_ref()).and_then(|(rp, r)| {
+                            match ws.locate(r) {
+                                Location::Found(f) => Some(f),
+                                // Old TF2 paths and Windows-style mixed case.
+                                _ => ws
+                                    .locate_loosely(r, (!rp.absolute).then_some(rp.path.as_str()))
+                                    .map(|(f, _)| f),
+                            }
                         });
                         TexRow {
                             map: t.map.to_string(),

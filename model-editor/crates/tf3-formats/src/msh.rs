@@ -134,7 +134,14 @@ pub fn load_geometry(msh_src: &str, blob: &[u8]) -> Result<MeshGeom, String> {
         ));
     }
     let nrm = attr(blob, attrs, "normal")?.filter(|a| a.num_comp == 3);
-    let uv = attr(blob, attrs, "uv0")?.filter(|a| a.num_comp >= 2);
+    // `uv0` in every TF3 file seen; the others are a guess for converted meshes.
+    let mut uv = None;
+    for name in ["uv0", "uv", "texCoord0", "texcoord0", "uv1"] {
+        if let Some(a) = attr(blob, attrs, name)?.filter(|a| a.num_comp >= 2) {
+            uv = Some(a);
+            break;
+        }
+    }
     let subs = t
         .get_table("subMeshes")
         .ok_or("the .msh has no `subMeshes` table")?;
@@ -190,7 +197,8 @@ pub fn load_geometry(msh_src: &str, blob: &[u8]) -> Result<MeshGeom, String> {
             gather(a, &ix, n)
         };
         let normals = with(&nrm, "normal", 3)?;
-        let uvs = with(&uv, "uv0", 2)?
+        let uv_name = uv.as_ref().map_or("uv0", |a| a.name);
+        let uvs = with(&uv, uv_name, 2)?
             .into_iter()
             .map(|v| [v[0], v[1]])
             .collect();

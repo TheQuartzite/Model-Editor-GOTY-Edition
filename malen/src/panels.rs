@@ -13,6 +13,7 @@ use crate::icons;
 use crate::paint::GradientShape;
 use crate::selection::SelectMode;
 use crate::settings::{GradientMode, PaintMode, SampleFrom, Tool};
+use crate::shapes::{ShapeKind, ShapeStyle};
 
 impl MalenApp {
     pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -423,6 +424,8 @@ impl MalenApp {
 
     pub fn tool_options(&mut self, ui: &mut egui::Ui) {
         let tool = self.settings.tool;
+        let editing = self.shape.is_some();
+        let mut shape_action = None;
         let ts = &mut self.settings.tools;
         ui.horizontal(|ui| {
             theme::section_label(ui, tool.name());
@@ -484,6 +487,46 @@ impl MalenApp {
                 Tool::MoveSelection => {
                     ui.label("Drag to move the selection outline only.");
                 }
+                Tool::Shapes => {
+                    egui::ComboBox::from_id_salt("shapekind").selected_text(ts.shape.name()).show_ui(ui, |ui| {
+                        for k in ShapeKind::ALL {
+                            ui.selectable_value(&mut ts.shape, k, k.name());
+                        }
+                    });
+                    if !ts.shape.is_line() {
+                        for st in ShapeStyle::ALL {
+                            ui.selectable_value(&mut ts.shape_style, st, st.name());
+                        }
+                    }
+                    let show_width = ts.shape.is_line() || ts.shape_style != ShapeStyle::Filled;
+                    if show_width {
+                        ui.label(if ts.shape.is_line() { "Width" } else { "Outline" });
+                        ui.add(egui::DragValue::new(&mut ts.shape_width).range(1.0..=200.0).speed(0.25).suffix(" px"));
+                    }
+                    if ts.shape == ShapeKind::RoundedRectangle {
+                        ui.label("Corners");
+                        ui.add(egui::DragValue::new(&mut ts.shape_radius).range(0.0..=1000.0).speed(0.5).suffix(" px"));
+                    }
+                    ui.checkbox(&mut ts.antialias, "Antialiasing");
+                    paint_mode(ui, &mut ts.paint_mode);
+                    if editing {
+                        ui.separator();
+                        if ui.button("Place (Enter)").clicked() {
+                            shape_action = Some(true);
+                        }
+                        if ui.button("Cancel (Esc)").clicked() {
+                            shape_action = Some(false);
+                        }
+                        ui.label(RichText::new("Drag handles to resize, the dot to rotate, inside to move. Shift snaps.").weak().small());
+                    } else {
+                        let tip = if ts.shape_style == ShapeStyle::FilledOutline && !ts.shape.is_line() {
+                            "Drag to draw: primary outline, secondary fill. Right-drag swaps."
+                        } else {
+                            "Drag to draw. Shift keeps it square. Right-drag uses the secondary colour."
+                        };
+                        ui.label(RichText::new(tip).weak().small());
+                    }
+                }
                 Tool::Zoom => {
                     ui.label("Click to zoom in, right-click to zoom out. Ctrl+wheel zooms anywhere.");
                 }
@@ -492,6 +535,11 @@ impl MalenApp {
                 }
             }
         });
+        match shape_action {
+            Some(true) => self.commit_shape(),
+            Some(false) => self.cancel_shape(),
+            None => {}
+        }
     }
 
     pub fn tool_column(&mut self, ui: &mut egui::Ui) {
@@ -761,21 +809,16 @@ impl MalenApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Hex");
-            let mut hex = to_hex(self.settings.primary);
-            if ui
-                .add(egui::TextEdit::singleline(&mut hex).desired_width(90.0))
-                .changed()
-            {
-                if let Some(mut c) = from_hex(&hex) {
-                    if hex.trim().trim_start_matches('#').len() == 6 {
-                        c[3] = self.settings.primary[3];
-                    }
-                    self.settings.primary = c;
-                }
-            }
+            ui.label("Hex 1").on_hover_text("Primary colour");
+            hex_field(ui, "hex_primary", &mut self.settings.primary);
             ui.label("Alpha");
             ui.add(egui::DragValue::new(&mut self.settings.primary[3]).range(0..=255));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Hex 2").on_hover_text("Secondary colour");
+            hex_field(ui, "hex_secondary", &mut self.settings.secondary);
+            ui.label("Alpha");
+            ui.add(egui::DragValue::new(&mut self.settings.secondary[3]).range(0..=255));
         });
         // A fixed starter palette; click = primary, right-click = secondary.
         const PALETTE: [[u8; 3]; 24] = [
@@ -1046,12 +1089,53 @@ fn swatch(ui: &egui::Ui, r: egui::Rect, c: [u8; 4]) {
     );
 }
 
+/// A hex colour box you can type into. While it has focus your text is
+/// kept as typed (half-finished codes included); the colour changes as
+/// soon as the text is a whole code (RGB or RRGGBB, with or without #,
+/// or RRGGBBAA to set alpha too).
+fn hex_field(ui: &mut egui::Ui, id: &str, color: &mut [u8; 4]) {
+    let id = ui.make_persistent_id(id);
+    let mut text: String = ui
+        .data_mut(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| to_hex(*color));
+    let resp = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id.with("edit"))
+            .desired_width(90.0)
+            .char_limit(9)
+            .font(egui::TextStyle::Monospace),
+    );
+    if resp.changed() {
+        let digits = text.trim().trim_start_matches('#').len();
+        if let Some(mut c) = from_hex(&text) {
+            if digits != 8 {
+                c[3] = color[3];
+            }
+            *color = c;
+        }
+    }
+    if resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        // Not editing: always show the current colour.
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+}
+
 pub fn to_hex(c: [u8; 4]) -> String {
     format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
 pub fn from_hex(s: &str) -> Option<[u8; 4]> {
     let s = s.trim().trim_start_matches('#');
+    if !s.is_ascii() {
+        return None;
+    }
+    if s.len() == 3 {
+        // Short form: F80 = FF8800.
+        let d = |i: usize| u8::from_str_radix(&s[i..i + 1], 16).ok().map(|v| v * 17);
+        return Some([d(0)?, d(1)?, d(2)?, 255]);
+    }
     if s.len() != 6 && s.len() != 8 {
         return None;
     }

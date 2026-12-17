@@ -255,6 +255,9 @@ pub struct Label {
     pub filter_replace: Option<String>,
 }
 
+/// A cargo bay locator: node placement, bbMin, bbMax, and whether it's `LEVEL`.
+pub type CargoBay = ([f32; 16], [f32; 3], [f32; 3], bool);
+
 /// Things from the `.mdl` that aren't meshes but can be drawn as guides, all in
 /// model space (column-major 4×4 where a matrix is given).
 #[derive(Debug, Clone, Default)]
@@ -285,7 +288,7 @@ pub struct Overlays {
     pub fake_bogies: Vec<([f32; 3], [f32; 3])>,
     /// `loadIndicator.configs.*.cargoBay`: node placement, bbMin, bbMax, and
     /// whether it's a `LEVEL` bay (bulk surface) rather than `DISCRETE`.
-    pub cargo_bays: Vec<([f32; 16], [f32; 3], [f32; 3], bool)>,
+    pub cargo_bays: Vec<CargoBay>,
     /// `loadIndicator.slots`: where each cargo slot sits.
     pub cargo_slots: Vec<[f32; 16]>,
 }

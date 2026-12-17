@@ -13,6 +13,7 @@
 //! - [`archive`]: files packed in the `.zip` archives the game ships `content/` in.
 //! - [`deps`]: the mods a mod needs, found on this machine (and what they need).
 //! - [`export`]: a clean copy of a mod without the files it borrowed from them.
+//! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
 //! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
@@ -22,6 +23,7 @@ pub mod anim;
 pub mod archive;
 pub mod deps;
 pub mod export;
+pub mod fileops;
 pub mod livery;
 pub mod lua;
 pub mod mdl;

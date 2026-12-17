@@ -24,7 +24,7 @@ use eframe::glow::{self, HasContext};
 
 use crate::theme;
 use tf3_formats::mdl::Mdl;
-use tf3_formats::scene::{self, LightKind, LightShape, ModelLocation, Scene};
+use tf3_formats::scene::{self, ConsistCar, LightKind, LightShape, ModelLocation, Scene};
 use tf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tf3_formats::workspace::Workspace;
 
@@ -95,6 +95,13 @@ struct Prepared {
     centre: [f32; 3],
 }
 
+/// What the preview shows: one model, or a multiple unit's cars in a row.
+#[derive(Clone)]
+enum Source {
+    Model(Workspace, ModelLocation, Mdl),
+    Unit(Workspace, Vec<ConsistCar>),
+}
+
 struct Job {
     rx: Receiver<Result<(Scene, Vec<Prepared>), String>>,
     keep_camera: bool,
@@ -104,7 +111,7 @@ pub struct Viewport {
     gl: Option<Arc<glow::Context>>,
     renderer: Option<Arc<Mutex<Renderer>>>,
     renderer_error: Option<String>,
-    source: Option<(Workspace, ModelLocation, Mdl)>,
+    source: Option<Source>,
     lod: usize,
     camera: Option<Camera>,
     loaded: Option<Loaded>,
@@ -217,9 +224,25 @@ impl Viewport {
         self.hidden.clear();
         let Some(mdl) = mdl else { return };
         let loc = ModelLocation::find(&ws, &file);
-        self.source = Some((ws, loc, mdl));
+        self.source = Some(Source::Model(ws, loc, mdl));
         self.lod = 0;
         self.start_load(false);
+    }
+
+    /// Show a multiple unit: its cars one behind the other, front car first.
+    /// `keep_camera` keeps the view when only the unit's order or cars changed.
+    pub fn set_consist(&mut self, ws: Workspace, cars: Vec<ConsistCar>, keep_camera: bool) {
+        if !keep_camera {
+            self.clear();
+            self.hidden.clear();
+            self.lod = 0;
+        }
+        if cars.is_empty() {
+            self.clear();
+            return;
+        }
+        self.source = Some(Source::Unit(ws, cars));
+        self.start_load(keep_camera && self.camera.is_some());
     }
 
     pub fn clear(&mut self) {
@@ -237,7 +260,7 @@ impl Viewport {
     }
 
     fn start_load(&mut self, keep_camera: bool) {
-        let Some((ws, loc, mdl)) = self.source.clone() else {
+        let Some(source) = self.source.clone() else {
             return;
         };
         let lod = self.lod;
@@ -246,14 +269,25 @@ impl Viewport {
             .as_ref()
             .map(|r| r.lock().unwrap().gpu_formats)
             .unwrap_or_default();
-        crashlog::action(format!("3D preview: load {} LOD {lod}", loc.file.display()));
+        match &source {
+            Source::Model(_, loc, _) => {
+                crashlog::action(format!("3D preview: load {} LOD {lod}", loc.file.display()))
+            }
+            Source::Unit(_, cars) => crashlog::action(format!(
+                "3D preview: load multiple unit of {} cars, LOD {lod}",
+                cars.len()
+            )),
+        }
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("preview-load".into())
             .spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let t = std::time::Instant::now();
-                    let sc = scene::build_for_gpu(&ws, &loc, &mdl, lod, gpu);
+                    let sc = match &source {
+                        Source::Model(ws, loc, mdl) => scene::build_for_gpu(ws, loc, mdl, lod, gpu),
+                        Source::Unit(ws, cars) => scene::build_consist(ws, cars, lod, gpu),
+                    };
                     let prepared = prepare(&sc);
                     crashlog::action(format!(
                         "3D preview: read and prepared in {} ms",
@@ -280,17 +314,31 @@ impl Viewport {
 
     /// Re-read the model file itself (it may have been edited) and reload.
     fn reload(&mut self) {
-        if let Some((_, loc, mdl)) = self.source.as_mut() {
-            match std::fs::read_to_string(&loc.file)
+        let read = |f: &std::path::Path| {
+            std::fs::read_to_string(f)
                 .map_err(|e| e.to_string())
                 .and_then(|t| Mdl::parse(t).map_err(|e| e.to_string()))
-            {
+        };
+        match self.source.as_mut() {
+            Some(Source::Model(_, loc, mdl)) => match read(&loc.file) {
                 Ok(m) => *mdl = m,
                 Err(e) => {
                     self.load_error = Some(format!("can't re-read the model: {e}"));
                     return;
                 }
+            },
+            Some(Source::Unit(_, cars)) => {
+                for c in cars.iter_mut() {
+                    match read(&c.model.file) {
+                        Ok(m) => c.mdl = m,
+                        Err(e) => {
+                            self.load_error = Some(format!("can't re-read car {}: {e}", c.label));
+                            return;
+                        }
+                    }
+                }
             }
+            None => {}
         }
         self.start_load(true);
     }

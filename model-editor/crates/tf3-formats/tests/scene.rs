@@ -178,3 +178,74 @@ fn shows_textures_of_converted_tf2_mods() {
     );
     assert!(m.mga.is_some(), "Body_MGA.dds found as body_mga.dds");
 }
+
+/// A multiple unit: cars resolved relative to the .mu.lua, placed one behind
+/// the other, the turned one facing backwards.
+#[test]
+fn lines_up_the_cars_of_a_multiple_unit() {
+    use tf3_formats::mu::{self, MultipleUnit};
+    use tf3_formats::scene::ConsistCar;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("my_train");
+    let v = root.join("content/vehicle/train/my_train");
+    fs::create_dir_all(v.join("msh")).unwrap();
+    fs::write(
+        root.join("mod.json"),
+        r#"{"modId":"my_train","revision":1}"#,
+    )
+    .unwrap();
+    write_triangle(&v.join("msh"), "tri");
+    // The triangle spans x 0..1; scaled by 10 along x it's a 10 m "car".
+    let car = r#"function data() return { version = 2, lods = { { node = { name = "body",
+        mesh = "msh/tri.msh", materials = { },
+        transf = { 10,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 } } } },
+        metadata = { transportVehicle = { reversible = true } } } end"#;
+    fs::write(v.join("head.mdl"), car).unwrap();
+    fs::write(v.join("coach.mdl"), car).unwrap();
+    let mu_file = v.join("my_train.mu.lua");
+    let mu_src = r#"function data() return { vehicles = {
+        { name = "head.mdl", forward = true }, { name = "coach.mdl", forward = true },
+        { name = "head.mdl", forward = false } }, name = _("Test") } end"#;
+    fs::write(&mu_file, mu_src).unwrap();
+
+    let ws = Workspace::new(scene::mod_root_of(&mu_file).unwrap());
+    let (unit, w) = MultipleUnit::parse(mu_src).unwrap();
+    assert!(w.is_empty());
+    let cars: Vec<ConsistCar> = unit
+        .parts
+        .iter()
+        .map(|p| {
+            let f = mu::locate_part(&ws, &mu_file, &p.name).unwrap();
+            ConsistCar {
+                label: p.name.clone(),
+                model: ModelLocation::find(&ws, &f),
+                mdl: Mdl::parse(fs::read_to_string(&f).unwrap()).unwrap(),
+                forward: p.forward,
+            }
+        })
+        .collect();
+    assert_eq!(
+        mu::part_name_for(&ws, &mu_file, &v.join("coach.mdl")),
+        "coach.mdl"
+    );
+    let sc = scene::build_consist(&ws, &cars, 0, Default::default());
+    assert_eq!(sc.parts.len(), 3);
+    assert!(
+        sc.problems.iter().all(|p| !p.contains("not found")),
+        "{:?}",
+        sc.problems
+    );
+    let xs = |i: usize| -> Vec<f32> { sc.parts[i].positions.iter().map(|p| p[0]).collect() };
+    // 30 m of train centred on 0: the front car fills 5..15.
+    assert_eq!(xs(0), vec![5.0, 15.0, 5.0]);
+    // Second car right behind it.
+    assert_eq!(xs(1), vec![-5.0, 5.0, -5.0]);
+    // Third car turned round: mirrored in x and y, still filling -15..-5.
+    assert_eq!(xs(2), vec![-5.0, -15.0, -5.0]);
+    assert_eq!(sc.parts[2].positions[2][1], -1.0);
+    assert_eq!(sc.bb_min[0], -15.0);
+    assert_eq!(sc.bb_max[0], 15.0);
+    // Nodes and their rest places came along, per car.
+    assert_eq!(sc.nodes.len(), 3);
+    assert_eq!(sc.parts[2].node, 2);
+}

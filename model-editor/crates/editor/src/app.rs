@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
+use tf3_formats::fileops::{self, Op};
 use tf3_formats::mdl::Mdl;
 use tf3_formats::mtl::{friendly_map_name, Mtl};
 use tf3_formats::path::{ResPath, Resolved, Scope};
@@ -15,6 +16,7 @@ use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::desktop;
+use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::hub::{HubEvent, HubWindow};
 use crate::model_tree;
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
@@ -53,6 +55,8 @@ enum Nav {
     AddModsFolder,
     /// Open the Mod Hub window on this Mod Hub mod, to copy it somewhere editable.
     CopyHubMod(PathBuf),
+    /// Copy or rename this model or material.
+    FileOp(Op, PathBuf),
 }
 
 struct Palette {
@@ -72,6 +76,10 @@ pub struct App {
     tex_browser: Option<TexBrowser>,
     /// The last texture swap (material file and what changed), for Undo.
     last_swap: Option<(PathBuf, tex_browser::Swapped)>,
+    /// The copy/rename window, when open.
+    file_op: Option<FileOpWindow>,
+    /// The last copy or rename, for Undo.
+    last_file_op: Option<fileops::Done>,
     report: Option<Report>,
     /// A validation running in the background, and whether to say so when it ends.
     validating: Option<(std::sync::mpsc::Receiver<Report>, bool)>,
@@ -154,6 +162,8 @@ impl App {
             selected_texture: None,
             tex_browser: None,
             last_swap: None,
+            file_op: None,
+            last_file_op: None,
             report: None,
             validating: None,
             mod_models: None,
@@ -287,6 +297,26 @@ impl App {
             Cmd::OpenMod => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     self.open_path(&d);
+                }
+            }
+            Cmd::CopyFile | Cmd::RenameFile => {
+                let op = if cmd == Cmd::CopyFile {
+                    Op::Copy
+                } else {
+                    Op::Rename
+                };
+                // The selected material if there is one, else the open model.
+                let target = match &self.selection {
+                    Selection::Material(p) => self.material_file(p),
+                    _ => self.model.as_ref().map(|m| m.file.clone()),
+                };
+                match target {
+                    Some(f) => self.start_file_op(op, &f),
+                    None => {
+                        self.status =
+                            "Open a model (or pick one of its materials) to copy or rename it."
+                                .into()
+                    }
                 }
             }
             Cmd::FindModel => {
@@ -521,6 +551,7 @@ impl App {
         // Checked first: a clicked row keeps keyboard focus, which would skip it.
         if self.palette.is_none()
             && self.wizard.is_none()
+            && self.file_op.is_none()
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -583,6 +614,9 @@ impl App {
                     item(ui, Cmd::OpenMod, &mut cmd);
                     item(ui, Cmd::FindModel, &mut cmd);
                     item(ui, Cmd::ModHub, &mut cmd);
+                    ui.separator();
+                    item(ui, Cmd::CopyFile, &mut cmd);
+                    item(ui, Cmd::RenameFile, &mut cmd);
                     ui.menu_button("Recent", |ui| {
                         if recent.is_empty() {
                             ui.weak("nothing yet");
@@ -912,6 +946,10 @@ impl App {
                 None
             }
             Nav::Cmd(c) => Some(c),
+            Nav::FileOp(op, f) => {
+                self.start_file_op(op, &f);
+                None
+            }
             Nav::CopyHubMod(root) => {
                 crashlog::action(format!("copy hub mod from panel: {}", root.display()));
                 self.hub = Some(HubWindow::for_mod(&self.cfg, &root));
@@ -1165,6 +1203,12 @@ impl App {
         };
         let open_file = self.model.as_ref().map(|m| m.file.clone());
         let mut rescan = false;
+        let read_only = self.is_hub_mod(root)
+            || self
+                .cfg
+                .protected_dirs()
+                .iter()
+                .any(|d| root.starts_with(d));
         if self.is_hub_mod(root) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
@@ -1266,6 +1310,22 @@ impl App {
             if r.clicked() {
                 open_model(nav, m);
             }
+            r.context_menu(|ui| {
+                if ui.button("Open").clicked() {
+                    open_model(nav, m);
+                    ui.close();
+                }
+                if !read_only {
+                    if ui.button("Copy…").clicked() {
+                        *nav = Nav::FileOp(Op::Copy, m.path.clone());
+                        ui.close();
+                    }
+                    if ui.button("Rename…").clicked() {
+                        *nav = Nav::FileOp(Op::Rename, m.path.clone());
+                        ui.close();
+                    }
+                }
+            });
             if show_folder {
                 ui.label(RichText::new(&m.folder).small().color(theme::p().muted));
             }
@@ -1374,18 +1434,47 @@ impl App {
     /// The open model, compact: its name, the materials a repaint touches, and the
     /// individual meshes folded away until asked for.
     fn model_summary(&mut self, ui: &mut egui::Ui) {
+        let mut pending: Option<(Op, PathBuf)> = None;
+        self.model_summary_inner(ui, &mut pending);
+        if let Some((op, f)) = pending {
+            self.start_file_op(op, &f);
+        }
+    }
+
+    fn model_summary_inner(&mut self, ui: &mut egui::Ui, pending: &mut Option<(Op, PathBuf)>) {
+        let editable = self.editable_model();
         let Some(m) = &self.model else { return };
-        ui.label(
-            RichText::new(
-                m.file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            )
-            .family(theme::semibold())
-            .size(14.5)
-            .color(theme::p().text),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(
+                    m.file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+                .family(theme::semibold())
+                .size(14.5)
+                .color(theme::p().text),
+            );
+            if editable {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::button(ui, "Rename…")
+                        .on_hover_text("Rename this model and fix every path to it (F2)")
+                        .clicked()
+                    {
+                        *pending = Some((Op::Rename, m.file.clone()));
+                    }
+                    if theme::button(ui, "Copy…")
+                        .on_hover_text(
+                            "Make a copy of this model next to it or in another folder (Ctrl+D)",
+                        )
+                        .clicked()
+                    {
+                        *pending = Some((Op::Copy, m.file.clone()));
+                    }
+                });
+            }
+        });
         if let Some(at) = &m.at {
             let at = at.to_string();
             ui.label(RichText::new(&at).small().color(theme::p().muted))
@@ -1430,13 +1519,49 @@ impl App {
             }
         }
         theme::section_label(ui, &format!("Materials ({})", uniq.len()));
-        for (path, uses) in &uniq {
+        // Which materials are loose files of this mod, so they can be copied or renamed.
+        let files: Vec<Option<PathBuf>> = uniq
+            .iter()
+            .map(|(p, _)| {
+                self.material_file(p)
+                    .filter(|f| editable && fileops::source_of(&self.ws, f).is_ok())
+            })
+            .collect();
+        for ((path, uses), file) in uniq.iter().zip(&files) {
             let name = path.rsplit('/').next().unwrap_or(path);
             ui.horizontal(|ui| {
                 let sel = Selection::Material(path.clone());
                 let r = ui
                     .selectable_label(self.selection == sel, name)
-                    .on_hover_text(path);
+                    .on_hover_text(if editable {
+                        format!("{path}\nRight-click to copy or rename it.")
+                    } else {
+                        path.clone()
+                    });
+                if editable {
+                    r.context_menu(|ui| {
+                        if file.is_none() {
+                            ui.weak("This material isn't a loose file of this mod.");
+                            return;
+                        }
+                        if ui
+                            .button("Copy…")
+                            .on_hover_text("Copy this material, and use the copy in this model")
+                            .clicked()
+                        {
+                            *pending = file.clone().map(|f| (Op::Copy, f));
+                            ui.close();
+                        }
+                        if ui
+                            .button("Rename…")
+                            .on_hover_text("Rename this material and fix every path to it")
+                            .clicked()
+                        {
+                            *pending = file.clone().map(|f| (Op::Rename, f));
+                            ui.close();
+                        }
+                    });
+                }
                 if r.clicked() {
                     // Clicking the selected one again lets go of it.
                     self.selection = if self.selection == sel {
@@ -1718,6 +1843,140 @@ impl App {
         });
     }
 
+    /// The file a material path of the open model points at, if it's on disk.
+    fn material_file(&self, p: &str) -> Option<PathBuf> {
+        let at = self.model.as_ref()?.at.as_ref()?;
+        let r = ResPath::parse(p).ok()?.resolve(&at.content_path, &at.scope);
+        match self.ws.locate(&r) {
+            Location::Found(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// True when the open model is a loose file of an editable mod.
+    fn editable_model(&self) -> bool {
+        let Some(m) = &self.model else { return false };
+        fileops::source_of(&self.ws, &m.file).is_ok()
+            && !self
+                .cfg
+                .protected_dirs()
+                .iter()
+                .any(|d| m.file.starts_with(d))
+            && !self.mod_root.as_deref().is_some_and(|r| self.is_hub_mod(r))
+    }
+
+    /// Open the copy/rename window for `file`.
+    fn start_file_op(&mut self, op: Op, file: &Path) {
+        if self
+            .cfg
+            .protected_dirs()
+            .iter()
+            .any(|d| file.starts_with(d))
+            || self.mod_root.as_deref().is_some_and(|r| self.is_hub_mod(r))
+        {
+            self.status = "This mod is in the game or Mod Hub folder, which the editor never writes to. Copy it somewhere editable first.".into();
+            return;
+        }
+        crashlog::action(format!("{op:?} window: {}", file.display()));
+        let model = self.model.as_ref().map(|m| m.file.clone());
+        match FileOpWindow::new(&self.ws, op, file, model) {
+            Ok(w) => self.file_op = Some(w),
+            Err(e) => self.status = format!("Can't do that: {e}."),
+        }
+    }
+
+    fn file_op_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.file_op.as_mut() else {
+            return;
+        };
+        match w.show(ctx, &self.ws) {
+            FileOpEvent::None => {}
+            FileOpEvent::Close => self.file_op = None,
+            FileOpEvent::Apply(plan) => {
+                crashlog::action(format!(
+                    "{:?} {} -> {}",
+                    plan.op, plan.from.content_path, plan.to.content_path
+                ));
+                match fileops::apply(&plan, &config::backup_dir(), self.cfg.protected_dirs()) {
+                    Ok(done) => {
+                        self.file_op = None;
+                        self.status = done.message.clone();
+                        self.last_file_op = Some(done);
+                        self.after_file_change(Some(&plan));
+                    }
+                    Err(e) => self.status = format!("Couldn't do it: {e}"),
+                }
+            }
+        }
+    }
+
+    /// Pick up files changed by a copy, rename or undo: the models list, the open
+    /// model (following it if it was renamed or copied) and the selected material.
+    fn after_file_change(&mut self, plan: Option<&fileops::Plan>) {
+        let status = self.status.clone();
+        self.mod_models = None;
+        self.material_detail = None;
+        self.tex_browser = None;
+        self.last_swap = None;
+        let open = self.model.as_ref().map(|m| m.file.clone());
+        let selected = match &self.selection {
+            Selection::Material(p) => self.material_file(p),
+            _ => None,
+        };
+        let is_mdl = plan.is_some_and(|p| p.to.content_path.to_ascii_lowercase().ends_with(".mdl"));
+        let next = match (plan, &open) {
+            // A model copy opens the copy; a renamed model is followed.
+            (Some(p), _) if is_mdl && (p.op == Op::Copy || open.as_ref() == Some(&p.from_file)) => {
+                Some(p.to_file.clone())
+            }
+            (_, Some(f)) if f.is_file() => Some(f.clone()),
+            _ => None,
+        };
+        match &next {
+            Some(f) => self.open_path(f),
+            None => {
+                self.model = None;
+                self.viewport.clear();
+                self.view = PanelView::Models;
+                self.refresh_workspace();
+                self.validate();
+            }
+        }
+        // Select the material again, under its new name if it has one.
+        let want = match (plan, selected) {
+            (Some(p), Some(s)) if s == p.from_file && !is_mdl => {
+                let moved =
+                    p.op == Op::Rename || p.edits.iter().any(|e| Some(&e.file) == next.as_ref());
+                Some(if moved { p.to_file.clone() } else { s })
+            }
+            (_, s) => s,
+        };
+        if let (Some(want), Some(Ok(mdl))) = (want, self.model.as_ref().map(|m| &m.mdl)) {
+            let refs: Vec<String> = mdl.material_refs().into_iter().map(|r| r.path).collect();
+            if let Some(p) = refs
+                .into_iter()
+                .find(|p| self.material_file(p).as_ref() == Some(&want))
+            {
+                self.selection = Selection::Material(p);
+            }
+        }
+        self.status = status;
+    }
+
+    fn undo_file_op(&mut self) {
+        let Some(done) = self.last_file_op.take() else {
+            return;
+        };
+        match fileops::undo(&done, &config::backup_dir(), self.cfg.protected_dirs()) {
+            Ok(_) => {
+                self.status = format!("Undone: {}", done.message);
+                self.after_file_change(None);
+                self.status = format!("Undone: {}", done.message);
+            }
+            Err(e) => self.status = format!("Couldn't undo: {e}"),
+        }
+    }
+
     /// Why icons can't be written beside the model at `file`, if they can't.
     fn icons_read_only(&self, file: &Path) -> Option<String> {
         let protected = self
@@ -1849,6 +2108,17 @@ impl App {
                             .size(12.0)
                             .color(theme::p().muted),
                     );
+                    let showing = self
+                        .last_file_op
+                        .as_ref()
+                        .is_some_and(|d| d.message == self.status);
+                    if showing
+                        && theme::button(ui, "Undo")
+                            .on_hover_text("Put the files back the way they were before")
+                            .clicked()
+                    {
+                        self.undo_file_op();
+                    }
                 });
             });
     }
@@ -2130,6 +2400,7 @@ impl eframe::App for App {
         self.settings_window(&ctx);
         self.hub_window(&ctx);
         self.deps_window(&ctx);
+        self.file_op_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {

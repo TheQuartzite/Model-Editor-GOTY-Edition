@@ -120,6 +120,33 @@ pub struct ViewSettings {
     pub fov: f32,
     /// Background colour behind the model (sRGB).
     pub background: [u8; 3],
+    // Locators from the docs' list (axles, wheels, bogies, fake bogies, cargo).
+    pub axles: bool,
+    pub wheels: bool,
+    pub bogies: bool,
+    pub fake_bogies: bool,
+    pub cargo_bays: bool,
+    pub cargo_slots: bool,
+    /// A short line along each vertex tangent.
+    pub tangents: bool,
+    /// Pick the LOD by camera distance, as the game does.
+    pub auto_lod: bool,
+    /// Multiplies the camera distance when choosing the LOD automatically.
+    pub lod_scale: f32,
+    /// A 1.8 m person beside the model, to judge its size.
+    pub reference_figure: bool,
+    /// Show the colour blend (company colour) where the cblend mask says.
+    pub color_blend: bool,
+    pub color_blend_color: [u8; 3],
+    /// Dirt and rust age, 0 (new) to 1 (worst), on the cblend/dirt/rust map.
+    pub dirt: f32,
+    pub rust: f32,
+    /// How full the vehicle is (0 to 1), for the cargo bay and slot locators.
+    pub fill: f32,
+    /// Light the scene by the time of day instead of the sun you placed.
+    pub use_time_of_day: bool,
+    /// Hours, 0 to 24.
+    pub time_of_day: f32,
 }
 
 /// The preview's background before anyone changes it (theme viewport #0C1424).
@@ -132,9 +159,37 @@ pub const SUN_PITCH: f32 = 0.963;
 impl ViewSettings {
     /// Unit vector pointing at the sun.
     pub fn sun_dir(&self) -> [f32; 3] {
-        let (cp, sp) = (self.sun_pitch.cos(), self.sun_pitch.sin());
-        [cp * self.sun_yaw.cos(), cp * self.sun_yaw.sin(), sp]
+        let (yaw, pitch) = if self.use_time_of_day {
+            sun_at(self.time_of_day)
+        } else {
+            (self.sun_yaw, self.sun_pitch)
+        };
+        let (cp, sp) = (pitch.cos(), pitch.sin());
+        [cp * yaw.cos(), cp * yaw.sin(), sp]
     }
+
+    /// How bright the sun is: 1 by day, low at night (time of day only).
+    pub fn daylight(&self) -> f32 {
+        if !self.use_time_of_day {
+            return 1.0;
+        }
+        let (_, pitch) = sun_at(self.time_of_day);
+        (0.22 + 0.78 * (pitch.sin() / 0.35).clamp(0.0, 1.0)).clamp(0.22, 1.0)
+    }
+
+    /// Night by the clock (lights look their best).
+    pub fn is_night(&self) -> bool {
+        self.use_time_of_day && sun_at(self.time_of_day).1 < 0.0
+    }
+}
+
+/// Sun compass angle and height (radians) at `hours`: rises in the east at 6,
+/// highest at noon (60°), sets at 18.
+pub fn sun_at(hours: f32) -> (f32, f32) {
+    let day = (hours.rem_euclid(24.0) - 6.0) / 12.0; // 0 sunrise, 1 sunset
+    let pitch = (day * std::f32::consts::PI).sin() * 60f32.to_radians();
+    let yaw = std::f32::consts::FRAC_PI_2 - day * std::f32::consts::PI;
+    (yaw, pitch)
 }
 
 impl Default for ViewSettings {
@@ -166,6 +221,23 @@ impl Default for ViewSettings {
             anim_speed: 1.0,
             fov: 43.0,
             background: BACKGROUND,
+            axles: false,
+            wheels: false,
+            bogies: false,
+            fake_bogies: false,
+            cargo_bays: false,
+            cargo_slots: false,
+            tangents: false,
+            auto_lod: false,
+            lod_scale: 1.0,
+            reference_figure: false,
+            color_blend: false,
+            color_blend_color: [200, 40, 40],
+            dirt: 0.0,
+            rust: 0.0,
+            fill: 1.0,
+            use_time_of_day: false,
+            time_of_day: 12.0,
         }
     }
 }
@@ -245,10 +317,30 @@ pub fn options_window(
                 ui.checkbox(&mut v.particles, "Particle system locators");
                 ui.checkbox(&mut v.waterline, "Waterline")
                     .on_hover_text("waterVehicle waterLine (ships)");
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut v.axles, "Axles")
+                        .on_hover_text("config.axles: nodes that only roll (white circles)");
+                    ui.checkbox(&mut v.wheels, "Wheels")
+                        .on_hover_text("config.wheels: nodes that roll and steer (cyan circles)");
+                    ui.checkbox(&mut v.bogies, "Bogies")
+                        .on_hover_text("config.steeringParts / bogies: parts that turn (orange)");
+                    ui.checkbox(&mut v.fake_bogies, "Fake bogies")
+                        .on_hover_text("config.fakeBogies of this LOD: where the body meets the lane (magenta), and the pivot");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut v.cargo_bays, "Cargo bays")
+                        .on_hover_text("loadIndicator cargo bays (green boxes); the fill level is set in Config");
+                    ui.checkbox(&mut v.cargo_slots, "Cargo slots")
+                        .on_hover_text("loadIndicator slots; the filled ones are bright");
+                });
                 ui.add_space(6.0);
                 ui.strong("Vertex settings");
                 ui.checkbox(&mut v.normals, "Normals")
                     .on_hover_text("A short line along each vertex normal");
+                ui.checkbox(&mut v.tangents, "Tangents")
+                    .on_hover_text("A short line along each vertex tangent (orange), from the mesh's tangent data");
+                ui.checkbox(&mut v.reference_figure, "Reference figure")
+                    .on_hover_text("A 1.8 m person standing beside the model, to judge its size");
                 ui.add_space(6.0);
                 ui.strong("Model settings");
                 ui.checkbox(&mut v.labels, "Labels")
@@ -271,6 +363,35 @@ pub fn options_window(
                 if ui.button("Reset demo texts").clicked() {
                     v.label_texts = Default::default();
                 }
+                ui.add_space(6.0);
+                ui.strong("Paint and wear");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut v.color_blend, "Colour blend")
+                        .on_hover_text("Tint where the material's colour blend mask allows (red channel of map_cblend_dirt_rust), like a company colour");
+                    ui.color_edit_button_srgb(&mut v.color_blend_color);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Dirt");
+                    ui.add(egui::Slider::new(&mut v.dirt, 0.0..=1.0));
+                    ui.label("Rust");
+                    ui.add(egui::Slider::new(&mut v.rust, 0.0..=1.0));
+                });
+                ui.weak("Masks are read as R colour blend, G dirt, B rust (the TF2 layout); not confirmed for TF3.");
+                ui.add_space(6.0);
+                ui.strong("Load");
+                ui.horizontal(|ui| {
+                    ui.label("Passengers / cargo");
+                    ui.add(egui::Slider::new(&mut v.fill, 0.0..=1.0).custom_formatter(|x, _| format!("{:.0}%", x * 100.0)));
+                });
+                ui.weak("Shown on the cargo bay and slot locators.");
+                ui.add_space(6.0);
+                ui.strong("Level of detail");
+                ui.checkbox(&mut v.auto_lod, "Auto LOD")
+                    .on_hover_text("Switch LODs by camera distance, using each LOD's visibleFrom/visibleTo, as the game does");
+                ui.horizontal(|ui| {
+                    ui.label("LOD scale");
+                    ui.add(egui::Slider::new(&mut v.lod_scale, 0.25..=4.0).logarithmic(true).suffix("×"));
+                });
                 ui.add_space(6.0);
                 ui.strong("General");
                 ui.horizontal(|ui| {
@@ -302,7 +423,17 @@ pub fn options_window(
                 });
                 ui.add_space(6.0);
                 ui.strong("Sun");
-                ui.label("Ctrl + left-drag in the view moves the sun. Night (in the Lights bar, when the model has lights) darkens the scene.");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut v.use_time_of_day, "Time of day");
+                    ui.add_enabled(
+                        v.use_time_of_day,
+                        egui::Slider::new(&mut v.time_of_day, 0.0..=24.0).custom_formatter(|h, _| {
+                            let m = (h * 60.0).round() as i64;
+                            format!("{:02}:{:02}", (m / 60) % 24, m % 60)
+                        }),
+                    );
+                });
+                ui.label("With Time of day the sun follows the clock and it gets dark at night. Otherwise Ctrl + left-drag in the view moves the sun, and Night (in the Lights bar, when the model has lights) darkens the scene.");
             } else {
                 ui.strong("Graphics settings");
                 ui.checkbox(&mut v.ambient_occlusion, "Ambient occlusion").on_hover_text(
@@ -493,6 +624,117 @@ pub fn overlay_lines(v: &ViewSettings, sc: &Scene) -> Vec<f32> {
         for p in &o.particles {
             cross(&mut seg, &translate(*p), 0.25, true);
         }
+    }
+    let circle =
+        |seg: &mut dyn FnMut([f32; 3], [f32; 3], [f32; 3]), m: &[f32; 16], r: f32, c: [f32; 3]| {
+            // A wheel turns about its node's Y axis: the disc is in X/Z.
+            let n = 20;
+            for i in 0..n {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                let b = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+                seg(
+                    apply(m, [r * a.cos(), 0.0, r * a.sin()]),
+                    apply(m, [r * b.cos(), 0.0, r * b.sin()]),
+                    c,
+                );
+            }
+            seg(apply(m, [0.0, -0.15, 0.0]), apply(m, [0.0, 0.15, 0.0]), c);
+        };
+    if v.axles {
+        for (m, r) in &o.axles {
+            circle(&mut seg, m, *r, [0.95, 0.95, 0.95]);
+        }
+    }
+    if v.wheels {
+        for (m, r) in &o.wheels {
+            circle(&mut seg, m, *r, [0.3, 0.9, 1.0]);
+        }
+    }
+    if v.bogies {
+        for m in &o.bogies {
+            cross(&mut seg, m, 0.6, false);
+            boxed(
+                &mut seg,
+                m,
+                [-0.4, -0.4, -0.05],
+                [0.4, 0.4, 0.05],
+                [1.0, 0.6, 0.2],
+            );
+        }
+    }
+    if v.fake_bogies {
+        let c = [1.0, 0.35, 0.85];
+        for (p, pivot) in &o.fake_bogies {
+            seg(*p, [p[0], p[1], p[2] + 1.2], c);
+            seg([p[0] - 0.3, p[1], p[2]], [p[0] + 0.3, p[1], p[2]], c);
+            seg([p[0], p[1] - 0.3, p[2]], [p[0], p[1] + 0.3, p[2]], c);
+            if (pivot[0] - p[0]).abs() > 1e-4 {
+                seg(
+                    [p[0], p[1], p[2] + 0.6],
+                    [pivot[0], pivot[1], pivot[2] + 0.6],
+                    c,
+                );
+                seg(*pivot, [pivot[0], pivot[1], pivot[2] + 0.9], c);
+            }
+        }
+    }
+    if v.cargo_bays {
+        for (m, lo, hi, level) in &o.cargo_bays {
+            boxed(&mut seg, m, *lo, *hi, [0.35, 0.9, 0.4]);
+            let f = v.fill.clamp(0.0, 1.0);
+            if f > 0.0 {
+                let top = lo[2] + (hi[2] - lo[2]) * f;
+                let c = [0.75, 1.0, 0.45];
+                if *level {
+                    // A bulk load: the surface at its height, crossed.
+                    let at = |x: f32, y: f32| apply(m, [x, y, top]);
+                    seg(at(lo[0], lo[1]), at(hi[0], lo[1]), c);
+                    seg(at(hi[0], lo[1]), at(hi[0], hi[1]), c);
+                    seg(at(hi[0], hi[1]), at(lo[0], hi[1]), c);
+                    seg(at(lo[0], hi[1]), at(lo[0], lo[1]), c);
+                    seg(at(lo[0], lo[1]), at(hi[0], hi[1]), c);
+                    seg(at(hi[0], lo[1]), at(lo[0], hi[1]), c);
+                } else {
+                    boxed(&mut seg, m, *lo, [hi[0], hi[1], top], c);
+                }
+            }
+        }
+    }
+    if v.cargo_slots {
+        let n = o.cargo_slots.len();
+        let full = (v.fill.clamp(0.0, 1.0) * n as f32).round() as usize;
+        for (i, m) in o.cargo_slots.iter().enumerate() {
+            let c = if i < full {
+                [0.75, 1.0, 0.45]
+            } else {
+                [0.3, 0.45, 0.3]
+            };
+            boxed(&mut seg, m, [-0.25, -0.25, 0.0], [0.25, 0.25, 0.3], c);
+        }
+    }
+    if v.reference_figure {
+        // A 1.8 m stick person on the ground, beside the model's left side.
+        let x = (sc.bb_min[0] + sc.bb_max[0]) * 0.5;
+        let y = sc.bb_min[1] - 0.8;
+        let c = [0.95, 0.85, 0.6];
+        let p = |dx: f32, dz: f32| [x + dx, y, dz];
+        seg(p(-0.15, 0.0), p(0.0, 0.9), c);
+        seg(p(0.15, 0.0), p(0.0, 0.9), c);
+        seg(p(0.0, 0.9), p(0.0, 1.5), c);
+        seg(p(-0.3, 1.05), p(0.0, 1.42), c);
+        seg(p(0.3, 1.05), p(0.0, 1.42), c);
+        let n = 12;
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let b = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
+            seg(
+                p(0.12 * a.cos(), 1.65 + 0.15 * a.sin()),
+                p(0.12 * b.cos(), 1.65 + 0.15 * b.sin()),
+                c,
+            );
+        }
+        seg(p(0.5, 0.0), p(0.5, 1.8), [0.6, 0.6, 0.6]);
+        seg(p(0.4, 1.8), p(0.6, 1.8), [0.6, 0.6, 0.6]);
     }
     if v.waterline && o.waterline.len() > 1 {
         let n = o.waterline.len();

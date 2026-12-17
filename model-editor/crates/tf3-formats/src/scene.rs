@@ -75,6 +75,9 @@ pub struct SceneMaterial {
     pub interior: bool,
     /// `map_metal_gloss_ao`: R metal, G gloss, B ambient occlusion.
     pub mga: Option<PathBuf>,
+    /// `map_cblend_dirt_rust`: where the colour blend, dirt and rust go
+    /// (read as R colour blend, G dirt, B rust: from TF2, unconfirmed for TF3).
+    pub cblend: Option<PathBuf>,
 }
 
 /// Which switch a light part belongs to in the preview.
@@ -161,6 +164,8 @@ pub struct Part {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Model-space tangent directions (empty if the mesh has none).
+    pub tangents: Vec<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -270,6 +275,19 @@ pub struct Overlays {
     pub particles: Vec<[f32; 3]>,
     /// `waterVehicle.waterLine`: hull outline at water level (x, y).
     pub waterline: Vec<[f32; 2]>,
+    /// `<kind>Vehicle.config.axles`: node placement and wheel radius.
+    pub axles: Vec<([f32; 16], f32)>,
+    /// `<kind>Vehicle.config.wheels` (they roll and steer).
+    pub wheels: Vec<([f32; 16], f32)>,
+    /// `config.steeringParts` and `config.bogies`: parts that turn.
+    pub bogies: Vec<[f32; 16]>,
+    /// `config.fakeBogies` of this LOD: the point on the lane and the pivot.
+    pub fake_bogies: Vec<([f32; 3], [f32; 3])>,
+    /// `loadIndicator.configs.*.cargoBay`: node placement, bbMin, bbMax, and
+    /// whether it's a `LEVEL` bay (bulk surface) rather than `DISCRETE`.
+    pub cargo_bays: Vec<([f32; 16], [f32; 3], [f32; 3], bool)>,
+    /// `loadIndicator.slots`: where each cargo slot sits.
+    pub cargo_slots: Vec<[f32; 16]>,
 }
 
 fn nums(t: Option<&crate::lua::Table>) -> Option<Vec<f64>> {
@@ -286,7 +304,7 @@ fn f32m(m: &[f64; 16]) -> [f32; 16] {
 
 /// Read the overlay helpers from the `.mdl`, placing node-relative ones with the
 /// nodes' rest positions.
-fn read_overlays(mdl: &Mdl, nodes: &[SceneNode]) -> Overlays {
+fn read_overlays(mdl: &Mdl, nodes: &[SceneNode], lod: usize) -> Overlays {
     let t = mdl.table();
     let mut o = Overlays {
         bounding_box: mdl
@@ -381,6 +399,70 @@ fn read_overlays(mdl: &Mdl, nodes: &[SceneNode]) -> Overlays {
                 (w[r] * pos[0] + w[4 + r] * pos[1] + w[8 + r] * pos[2] + w[12 + r]) as f32
             });
             o.particles.push(p);
+        }
+    }
+    for block in ["roadVehicle", "railVehicle", "airVehicle", "waterVehicle"] {
+        let Some(cfg) = meta.get_table(block).and_then(|b| b.get_table("config")) else {
+            continue;
+        };
+        let names = |k: &str| -> Vec<String> {
+            cfg.get_table(k)
+                .map(|t| {
+                    t.array()
+                        .filter_map(|n| n.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let radii = |k: &str| nums(cfg.get_table(k)).unwrap_or_default();
+        let (ar, wr) = (radii("axleRadii"), radii("wheelRadii"));
+        for (i, n) in names("axles").iter().enumerate() {
+            let r = ar.get(i).copied().unwrap_or(0.5) as f32;
+            o.axles.push((f32m(&node_world(Some(n))), r));
+        }
+        for (i, n) in names("wheels").iter().enumerate() {
+            let r = wr.get(i).copied().unwrap_or(0.5) as f32;
+            o.wheels.push((f32m(&node_world(Some(n))), r));
+        }
+        for n in names("steeringParts").iter().chain(names("bogies").iter()) {
+            o.bogies.push(f32m(&node_world(Some(n))));
+        }
+        if let Some(list) = cfg
+            .get_table("fakeBogies")
+            .and_then(|f| f.array().nth(lod))
+            .and_then(|n| n.as_table())
+        {
+            for b in list.array().filter_map(|n| n.as_table()) {
+                let pos = b.get_number("position").unwrap_or(0.0) as f32;
+                let off = b.get_number("offset").unwrap_or(0.0) as f32;
+                o.fake_bogies.push(([pos, 0.0, 0.0], [pos + off, 0.0, 0.0]));
+            }
+        }
+    }
+    if let Some(li) = meta.get_table("loadIndicator") {
+        if let Some(cfgs) = li.get_table("configs") {
+            for (_, c) in cfgs.named() {
+                let Some(bay) = c.as_table().and_then(|c| c.get_table("cargoBay")) else {
+                    continue;
+                };
+                let v3 = |k: &str| {
+                    nums(bay.get_table(k))
+                        .filter(|v| v.len() == 3)
+                        .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+                };
+                if let (Some(lo), Some(hi)) = (v3("bbMin"), v3("bbMax")) {
+                    let w = node_world(bay.get_str("childId"));
+                    o.cargo_bays
+                        .push((f32m(&w), lo, hi, bay.get_str("type") == Some("LEVEL")));
+                }
+            }
+        }
+        if let Some(slots) = li.get_table("slots") {
+            for sl in slots.array().filter_map(|n| n.as_table()) {
+                let local = mat_of(sl.get_table("transf")).unwrap_or(IDENTITY);
+                o.cargo_slots
+                    .push(f32m(&mat_mul(&node_world(sl.get_str("group")), &local)));
+            }
         }
     }
     if let Some(wl) = meta
@@ -736,7 +818,7 @@ pub fn build_for_gpu(
     }
     let at = model.at.as_ref();
     load_nodes(ws, model, mdl, lod, &mut sc);
-    sc.overlays = read_overlays(mdl, &sc.nodes);
+    sc.overlays = read_overlays(mdl, &sc.nodes, lod);
     (sc.lights, sc.labels) = read_lights_labels(mdl, &sc.nodes);
     let mut meshes: BTreeMap<PathBuf, Result<MeshGeom, String>> = BTreeMap::new();
     let mut mat_index: BTreeMap<String, usize> = BTreeMap::new();
@@ -813,6 +895,15 @@ pub fn build_for_gpu(
                     })
                     .collect(),
                 uvs: sub.uvs,
+                tangents: sub
+                    .tangents
+                    .iter()
+                    .map(|n| {
+                        let v = transform(w, *n, 0.0);
+                        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+                        [v[0] / l, v[1] / l, v[2] / l]
+                    })
+                    .collect(),
             });
         }
     }
@@ -828,7 +919,7 @@ pub fn build_for_gpu(
         if let Some(f) = &m.file {
             sc.watched.push((f.clone(), mtime(f)));
         }
-        for t in [&m.mga, &m.albedo].into_iter().flatten() {
+        for t in [&m.mga, &m.albedo, &m.cblend].into_iter().flatten() {
             if !wanted.contains(t) {
                 wanted.push(t.clone());
             }
@@ -863,6 +954,15 @@ pub fn build_for_gpu(
                 Err(e) => sc
                     .problems
                     .push(format!("material \"{}\" metal/gloss/AO: {e}", m.path)),
+            }
+        }
+        if let Some(want) = m.cblend.take() {
+            match &loaded[&want] {
+                Ok(actual) => m.cblend = Some(actual.clone()),
+                Err(e) => sc.problems.push(format!(
+                    "material \"{}\" colour blend / dirt / rust: {e}",
+                    m.path
+                )),
             }
         }
         if let Some(want) = m.albedo.take() {
@@ -1045,6 +1145,11 @@ fn merge_scenes(
                     .map(|v| transform(p, *v, 1.0))
                     .collect(),
                 normals: part.normals.iter().map(|v| transform(p, *v, 0.0)).collect(),
+                tangents: part
+                    .tangents
+                    .iter()
+                    .map(|v| transform(p, *v, 0.0))
+                    .collect(),
                 ..part
             });
         }
@@ -1203,6 +1308,7 @@ fn load_material(
         emissive_color: [1.0; 3],
         interior: false,
         mga: None,
+        cblend: None,
     };
     let file = match find(ws, &model.file, at, written) {
         Ok(f) => f,
@@ -1305,6 +1411,14 @@ fn load_material(
         match find(ws, &file, mtl_at.as_ref(), &t.path) {
             Ok(p) => m.mga = Some(p),
             Err(e) => problems.push(format!("material \"{written}\" metal/gloss/AO {e}")),
+        }
+    }
+    if let Some(t) = textures
+        .iter()
+        .find(|t| t.map == "map_cblend_dirt_rust" || t.map == "map_cblend")
+    {
+        if let Ok(p) = find(ws, &file, mtl_at.as_ref(), &t.path) {
+            m.cblend = Some(p);
         }
     }
     m

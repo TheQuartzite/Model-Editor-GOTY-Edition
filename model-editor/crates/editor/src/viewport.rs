@@ -1833,7 +1833,14 @@ impl Renderer {
                 gl.polygon_mode(glow::FRONT_AND_BACK, glow::LINE);
             }
             gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
-            gl.uniform_1_f32(u("u_sun").as_ref(), if f.lights.night { 0.22 } else { 1.0 });
+            gl.uniform_1_f32(
+                u("u_sun").as_ref(),
+                if f.lights.night || f.view.is_night() {
+                    0.22
+                } else {
+                    f.view.daylight()
+                },
+            );
             let tex_of = |p: &GpuPart| {
                 p.texture
                     .as_ref()

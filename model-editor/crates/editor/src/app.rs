@@ -18,6 +18,7 @@ use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::desktop;
 use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::hub::{HubEvent, HubWindow};
+use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
@@ -87,6 +88,8 @@ pub struct App {
     last_swap: Option<(PathBuf, tex_browser::Swapped)>,
     /// The copy/rename window, when open.
     file_op: Option<FileOpWindow>,
+    /// The Edit model window (LODs, bounding box, nodes, materials, store group).
+    model_edit: Option<ModelEditWindow>,
     /// The last copy or rename, for Undo.
     last_file_op: Option<fileops::Done>,
     report: Option<Report>,
@@ -174,6 +177,7 @@ impl App {
             tex_browser: None,
             last_swap: None,
             file_op: None,
+            model_edit: None,
             last_file_op: None,
             report: None,
             validating: None,
@@ -1663,6 +1667,25 @@ impl App {
 
     fn model_summary_inner(&mut self, ui: &mut egui::Ui, pending: &mut Option<(Op, PathBuf)>) {
         let editable = self.editable_model();
+        let mut open_edit = false;
+        self.model_summary_head(ui, pending, editable, &mut open_edit);
+        if open_edit {
+            if let Some(m) = &self.model {
+                if let Ok(mdl) = &m.mdl {
+                    self.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
+                }
+            }
+        }
+        self.model_summary_body(ui, pending, editable);
+    }
+
+    fn model_summary_head(
+        &mut self,
+        ui: &mut egui::Ui,
+        pending: &mut Option<(Op, PathBuf)>,
+        editable: bool,
+        open_edit: &mut bool,
+    ) {
         let Some(m) = &self.model else { return };
         ui.horizontal(|ui| {
             ui.label(
@@ -1692,6 +1715,12 @@ impl App {
                     {
                         *pending = Some((Op::Copy, m.file.clone()));
                     }
+                    if theme::button(ui, "Edit…")
+                        .on_hover_text("LOD distances, bounding box, node transforms, material order and type, Vehicle Store group")
+                        .clicked()
+                    {
+                        *open_edit = true;
+                    }
                 });
             }
         });
@@ -1700,6 +1729,15 @@ impl App {
             ui.label(RichText::new(&at).small().color(theme::p().muted))
                 .on_hover_text(at);
         }
+    }
+
+    fn model_summary_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        pending: &mut Option<(Op, PathBuf)>,
+        editable: bool,
+    ) {
+        let Some(m) = &self.model else { return };
         let mdl = match &m.mdl {
             Ok(mdl) => mdl,
             Err(e) => {
@@ -2126,6 +2164,41 @@ impl App {
                     }
                     Err(e) => self.status = format!("Couldn't do it: {e}"),
                 }
+            }
+        }
+    }
+
+    fn model_edit_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.model_edit.as_mut() else {
+            return;
+        };
+        let Some(m) = self.model.as_ref().filter(|m| m.file == w.file) else {
+            self.model_edit = None;
+            return;
+        };
+        let Ok(mdl) = &m.mdl else {
+            self.model_edit = None;
+            return;
+        };
+        match w.show(
+            ctx,
+            &self.ws,
+            mdl,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            EditEvent::None => {}
+            EditEvent::Close => self.model_edit = None,
+            EditEvent::Written(status) => {
+                self.status = status;
+                self.after_file_change(None);
+                if let (Some(w), Some(Ok(mdl))) = (
+                    self.model_edit.as_mut(),
+                    self.model.as_ref().map(|m| &m.mdl),
+                ) {
+                    w.refresh(mdl);
+                }
+                self.validate();
             }
         }
     }
@@ -2606,6 +2679,7 @@ impl eframe::App for App {
         self.hub_window(&ctx);
         self.deps_window(&ctx);
         self.file_op_window(&ctx);
+        self.model_edit_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {

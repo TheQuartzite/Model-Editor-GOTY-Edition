@@ -38,6 +38,14 @@ pub fn submesh_count(src: &str) -> Option<usize> {
     t.get_table("subMeshes").map(|s| s.array().count())
 }
 
+/// Names of the vertex attributes a mesh has (`position`, `uv1`, `jointWeights`…).
+/// `None` means the index couldn't be read.
+pub fn vertex_attrs(src: &str) -> Option<Vec<String>> {
+    let f = LuaFile::parse(src).ok()?;
+    let t = f.table().get_table("vertexAttr")?;
+    Some(t.named().map(|(k, _)| k.to_string()).collect())
+}
+
 /// One part of a mesh, as a flat triangle list (every three corners make a triangle).
 #[derive(Debug, Clone, Default)]
 pub struct SubMeshGeom {
@@ -46,6 +54,8 @@ pub struct SubMeshGeom {
     pub normals: Vec<[f32; 3]>,
     /// Empty if the mesh has no `uv0`.
     pub uvs: Vec<[f32; 2]>,
+    /// Tangent direction (xyz of `tangent`); empty if the mesh has none.
+    pub tangents: Vec<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -134,6 +144,7 @@ pub fn load_geometry(msh_src: &str, blob: &[u8]) -> Result<MeshGeom, String> {
         ));
     }
     let nrm = attr(blob, attrs, "normal")?.filter(|a| a.num_comp == 3);
+    let tan = attr(blob, attrs, "tangent")?.filter(|a| a.num_comp >= 3);
     // `uv0` in every TF3 file seen; the others are a guess for converted meshes.
     let mut uv = None;
     for name in ["uv0", "uv", "texCoord0", "texcoord0", "uv1"] {
@@ -202,10 +213,13 @@ pub fn load_geometry(msh_src: &str, blob: &[u8]) -> Result<MeshGeom, String> {
             .into_iter()
             .map(|v| [v[0], v[1]])
             .collect();
+        // Tangents are only an overlay: a broken list doesn't stop the mesh.
+        let tangents = with(&tan, "tangent", 3).unwrap_or_default();
         out.submeshes.push(SubMeshGeom {
             positions,
             normals,
             uvs,
+            tangents,
         });
     }
     Ok(out)

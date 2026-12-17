@@ -173,26 +173,6 @@ pub fn display_name(root: &Path) -> String {
     folder
 }
 
-/// Where the staging area would be when none exists yet: `local/staging_area`
-/// under the first Steam account that has played TF3 (has a `3493540/local`
-/// folder). The folder is made when something is first saved there.
-pub fn guess_staging_dir(home: &Path) -> Option<PathBuf> {
-    for root in steam_roots(home) {
-        let Ok(accounts) = fs::read_dir(root.join("userdata")) else {
-            continue;
-        };
-        let mut accounts: Vec<PathBuf> = accounts.flatten().map(|e| e.path()).collect();
-        accounts.sort();
-        for acc in accounts {
-            let local = acc.join(STEAM_APP_ID).join("local");
-            if local.is_dir() {
-                return Some(local.join("staging_area"));
-            }
-        }
-    }
-    None
-}
-
 /// TF3's staging area for Steam players, where mods are put together before
 /// uploading: `<steam>/userdata/<account>/3493540/local/staging_area`. Only the
 /// ones that exist.
@@ -554,20 +534,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detect_staging_dirs(home.path()), vec![s]);
-    }
-
-    #[test]
-    fn guesses_the_staging_area_before_it_exists() {
-        let home = tempfile::tempdir().unwrap();
-        assert_eq!(guess_staging_dir(home.path()), None);
-        let local = home
-            .path()
-            .join(".local/share/Steam/userdata/123/3493540/local");
-        fs::create_dir_all(&local).unwrap();
-        assert_eq!(
-            guess_staging_dir(home.path()),
-            Some(local.join("staging_area"))
-        );
     }
 
     #[test]

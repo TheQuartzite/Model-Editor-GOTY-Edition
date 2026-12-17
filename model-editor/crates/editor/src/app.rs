@@ -92,6 +92,8 @@ pub struct App {
     material_detail: Option<(u64, MaterialDetail)>,
     model_filter: String,
     mod_filter: String,
+    /// Mods list groups folded shut, by [`ModGroup`] index.
+    mods_folded: [bool; 4],
     /// Mod folder → the name shown for it (modinfo.json name, else modId), read once.
     mod_names: std::cell::RefCell<std::collections::HashMap<PathBuf, String>>,
     view: PanelView,
@@ -126,6 +128,7 @@ struct SettingsForm {
     game_dir: String,
     mods_dirs: String,
     hub_dirs: String,
+    staging_dir: String,
     author: String,
     art_app: String,
     keys: Vec<(Cmd, String)>,
@@ -163,6 +166,7 @@ impl App {
             material_detail: None,
             model_filter: String::new(),
             mod_filter: String::new(),
+            mods_folded: [false; 4],
             mod_names: Default::default(),
             view: PanelView::Mods,
             validated_at: 0,
@@ -220,6 +224,9 @@ impl App {
         }
         for m in &cfg.mods_dirs {
             ws.add_mods_dir(m);
+        }
+        if let Some(s) = cfg.staging_area().filter(|s| !cfg.mods_dirs.contains(s)) {
+            ws.add_mods_dir(&s);
         }
         // Mod Hub mods only fill gaps, so they go in before the folders you located
         // by hand (which always win), but after your mods folders.
@@ -979,11 +986,22 @@ impl App {
                     mods.push(r.clone());
                 }
             }
+            let staging = self.cfg.staging_area();
+            let game = self.cfg.game_dir.clone();
             let mut rows: Vec<ModRow> = mods
                 .into_iter()
                 .map(|p| {
                     let name = self.mod_title(&p);
                     let hub = self.is_hub_mod(&p);
+                    let group = if hub {
+                        ModGroup::Hub
+                    } else if staging.as_ref().is_some_and(|s| p.starts_with(s)) {
+                        ModGroup::Staging
+                    } else if game.as_ref().is_some_and(|g| p.starts_with(g)) {
+                        ModGroup::Game
+                    } else {
+                        ModGroup::Folders
+                    };
                     let folder_lc = p
                         .file_name()
                         .map(|n| n.to_string_lossy().to_lowercase())
@@ -1004,10 +1022,11 @@ impl App {
                         folder_lc,
                         folder,
                         hub,
+                        group,
                     }
                 })
                 .collect();
-            rows.sort_by(|a, b| a.name_lc.cmp(&b.name_lc));
+            rows.sort_by(|a, b| (a.group, &a.name_lc).cmp(&(b.group, &b.name_lc)));
             self.mods_rows = Some((key, rows));
         }
         &self.mods_rows.as_ref().unwrap().1
@@ -1042,13 +1061,58 @@ impl App {
         let q = self.mod_filter.to_lowercase();
         let mod_root = self.mod_root.clone();
         let rows = &self.mods_rows.as_ref().unwrap().1;
-        let shown: Vec<&ModRow> = rows
+        let hits: Vec<&ModRow> = rows
             .iter()
             .filter(|r| q.is_empty() || r.name_lc.contains(&q) || r.folder_lc.contains(&q))
             .collect();
+        // Grouped: staging area, mods folders, Mod Hub, game & DLC, each under a
+        // header you can fold. While filtering, every group is open.
+        let mut shown: Vec<ModItem> = Vec::new();
+        for g in ModGroup::ALL {
+            let n = hits.iter().filter(|r| r.group == g).count();
+            if n == 0 {
+                continue;
+            }
+            shown.push(ModItem::Header(g, n));
+            if q.is_empty() && self.mods_folded[g as usize] {
+                continue;
+            }
+            shown.extend(
+                hits.iter()
+                    .filter(|r| r.group == g)
+                    .map(|r| ModItem::Row(r)),
+            );
+        }
+        let mut fold = None;
+        let folded = self.mods_folded;
         theme::visible_rows(ui, "mods", shown.len(), |ui, i| {
-            let m = shown[i];
+            let m = match shown[i] {
+                ModItem::Header(g, n) => {
+                    let open = !q.is_empty() || !folded[g as usize];
+                    ui.horizontal(|ui| {
+                        let (_, icon) =
+                            ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::click());
+                        egui::collapsing_header::paint_default_icon(
+                            ui,
+                            if open { 1.0 } else { 0.0 },
+                            &icon,
+                        );
+                        let r = ui
+                            .selectable_label(
+                                false,
+                                RichText::new(format!("{} ({n})", g.label())).strong(),
+                            )
+                            .on_hover_text(g.hover());
+                        if (r.clicked() || icon.clicked()) && q.is_empty() {
+                            fold = Some(g);
+                        }
+                    });
+                    return;
+                }
+                ModItem::Row(m) => m,
+            };
             ui.horizontal(|ui| {
+                ui.add_space(10.0);
                 let here = mod_root.as_ref() == Some(&m.path);
                 let r = ui.selectable_label(here, &m.name).on_hover_text(&m.hover);
                 if m.hub {
@@ -1069,9 +1133,14 @@ impl App {
                         Nav::Open(m.path.clone())
                     };
                 }
-                ui.label(RichText::new(&m.folder).small().color(theme::p().muted));
+                if m.group == ModGroup::Folders || m.group == ModGroup::Game {
+                    ui.label(RichText::new(&m.folder).small().color(theme::p().muted));
+                }
             });
         });
+        if let Some(g) = fold {
+            self.mods_folded[g as usize] ^= true;
+        }
     }
 
     /// The models in the open mod. Click one to open it.
@@ -1833,6 +1902,12 @@ impl App {
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
+            staging_dir: self
+                .cfg
+                .staging_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             author: self.cfg.author.clone(),
             art_app: self.cfg.art_app.clone(),
             keys: Cmd::ALL
@@ -1840,6 +1915,13 @@ impl App {
                 .map(|c| (*c, c.shortcut_text(&self.cfg.keybindings)))
                 .collect(),
         });
+        let staging_hint = {
+            let mut c = self.cfg.clone();
+            c.staging_dir = None;
+            c.staging_area()
+                .map(|p| format!("found: {}", p.display()))
+                .unwrap_or_else(|| "…/staging_area".into())
+        };
         let mut open = true;
         let mut save = false;
         egui::Window::new("Settings")
@@ -1899,6 +1981,21 @@ impl App {
                             }
                         });
                         ui.end_row();
+                        ui.label("Staging area")
+                            .on_hover_text("Where the mods you're working on live. New liveries and Mod Hub copies go here.");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.staging_dir)
+                                    .desired_width(300.0)
+                                    .hint_text(&staging_hint),
+                            );
+                            if theme::button(ui, "Browse…").clicked() {
+                                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                    form.staging_dir = d.display().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
                         ui.label("Your name");
                         ui.text_edit_singleline(&mut form.author);
                         ui.end_row();
@@ -1952,6 +2049,9 @@ impl App {
                 .filter(|l| !l.is_empty())
                 .map(PathBuf::from)
                 .collect();
+            self.cfg.staging_dir = Some(f.staging_dir.trim())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
             self.cfg.author = f.author.trim().to_string();
             self.cfg.art_app = f.art_app.trim().to_string();
             self.cfg.keybindings = f
@@ -2018,7 +2118,14 @@ impl eframe::App for App {
                     self.wizard = None;
                     self.mod_root = Some(mod_root);
                     self.open_path(&model);
-                    self.status = format!("Livery written. {}", self.status);
+                    self.status = format!(
+                        "Livery written to {}. {}",
+                        self.mod_root
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default(),
+                        self.status
+                    );
                 }
             }
             // Autosave the form every couple of seconds.
@@ -2116,6 +2223,46 @@ fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
     }
 }
 
+/// The Mods list's groups, in the order shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ModGroup {
+    Staging = 0,
+    Folders = 1,
+    Hub = 2,
+    Game = 3,
+}
+
+impl ModGroup {
+    const ALL: [ModGroup; 4] = [Self::Staging, Self::Folders, Self::Hub, Self::Game];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Staging => "Staging area",
+            Self::Folders => "Mods folders",
+            Self::Hub => "Mod Hub",
+            Self::Game => "Game & DLC",
+        }
+    }
+
+    fn hover(self) -> &'static str {
+        match self {
+            Self::Staging => {
+                "Mods you're working on, in the staging area set in Settings. Click to fold."
+            }
+            Self::Folders => "Mods in your other mods folders. Click to fold.",
+            Self::Hub => {
+                "Downloaded from the Mod Hub. Read only: copy one to edit it. Click to fold."
+            }
+            Self::Game => "Inside the game install. Read only. Click to fold.",
+        }
+    }
+}
+
+enum ModItem<'a> {
+    Header(ModGroup, usize),
+    Row(&'a ModRow),
+}
+
 /// One line of the Mods list, with what filtering and drawing need worked out once.
 struct ModRow {
     path: PathBuf,
@@ -2127,6 +2274,7 @@ struct ModRow {
     folder: String,
     hover: String,
     hub: bool,
+    group: ModGroup,
 }
 
 /// One line of the Models list.

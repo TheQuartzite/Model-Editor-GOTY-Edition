@@ -132,6 +132,7 @@ pub fn validate(ws: &Workspace) -> Report {
     for f in files.iter().filter(|f| f.ends_with(".mdl")) {
         cx.check_mdl(f);
     }
+    cx.check_mod_flags(&files);
     for f in files.iter().filter(|f| f.ends_with(".mtl")) {
         cx.check_mtl(f);
     }
@@ -510,6 +511,237 @@ impl Ctx<'_> {
             }
             self.check_ref(rel, &src, m.span, &m.path, "material");
         }
+        for f in crate::model_checks::check_model(&mdl, &src) {
+            self.report.issues.push(Issue {
+                severity: f.severity,
+                file: Some(display.clone()),
+                line: f.line,
+                message: f.message,
+                hint: f.hint,
+            });
+        }
+        self.check_mesh_attributes(rel, &src, &mdl);
+        self.check_animations(rel, &src, &mdl);
+    }
+
+    /// Find a file a reference points to without reporting anything.
+    fn find_quietly(&self, from: &str, written: &str) -> Option<std::path::PathBuf> {
+        let parsed = ResPath::parse(written).ok()?;
+        let resolved = parsed.resolve(from, &Scope::Current);
+        match self.ws.locate(&resolved) {
+            Location::Found(p) => Some(p),
+            _ => self
+                .ws
+                .locate_loosely(
+                    &resolved,
+                    (!parsed.absolute).then_some(parsed.path.as_str()),
+                )
+                .map(|(p, _)| p),
+        }
+    }
+
+    fn material_type_of(&self, from: &str, written: &str) -> Option<String> {
+        let p = self.find_quietly(from, written)?;
+        let mtl = Mtl::parse(fs::read_to_string(p).ok()?).ok()?;
+        mtl.material_type().map(str::to_string)
+    }
+
+    /// Material types that need vertex data the mesh lacks (`uv1`, joint
+    /// weights), and skinned meshes with unskinned materials.
+    fn check_mesh_attributes(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let display = format!("content/{rel}");
+        let mats = mdl.material_refs();
+        for m in mdl.mesh_refs() {
+            let Some(path) = self.find_quietly(rel, &m.path) else {
+                continue;
+            };
+            let Some(attrs) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| msh::vertex_attrs(&s))
+            else {
+                continue;
+            };
+            let has = |a: &str| attrs.iter().any(|x| x == a);
+            for mat in mats
+                .iter()
+                .filter(|r| r.lod == m.lod && r.node_path == m.node_path)
+            {
+                let Some(t) = self.material_type_of(rel, &mat.path) else {
+                    continue;
+                };
+                let need = if crate::mtl::type_needs_uv1(&t) && !has("uv1") {
+                    Some("uv1 (a second UV set)")
+                } else if crate::mtl::type_is_skinned(&t) && !has("jointWeights") {
+                    Some("jointWeights (skinning data)")
+                } else {
+                    None
+                };
+                if let Some(need) = need {
+                    let (line, _) = line_col(src, mat.span.start);
+                    self.report.push(
+                        Severity::Error,
+                        Some(&display),
+                        Some(line),
+                        format!(
+                            "node \"{}\" in LOD {}: material \"{}\" ({t}) requires missing mesh attribute {need}",
+                            m.node_path, m.lod, mat.path
+                        ),
+                        Some("pick a material type the mesh supports, or re-export the mesh with that data"),
+                    );
+                }
+            }
+        }
+        // Skinned nodes (`skin` + `skinMaterials`) need skinned materials.
+        let mut skinned: Vec<(usize, String, String, Span)> = Vec::new();
+        mdl.walk(|lod, path, node| {
+            if node.get("skin").is_some() {
+                for m in node
+                    .get_table("skinMaterials")
+                    .into_iter()
+                    .flat_map(|t| t.array())
+                {
+                    if let Some(s) = m.as_str() {
+                        skinned.push((lod, path.to_string(), s.to_string(), m.span));
+                    }
+                }
+            }
+        });
+        for (lod, path, mat, span) in skinned {
+            if let Some(t) = self.material_type_of(rel, &mat) {
+                if !crate::mtl::type_is_skinned(&t) {
+                    let (line, _) = line_col(src, span.start);
+                    self.report.push(
+                        Severity::Error,
+                        Some(&display),
+                        Some(line),
+                        format!("skinned node \"{path}\" in LOD {lod} uses unskinned material \"{mat}\" ({t})"),
+                        Some("skinned meshes need a SKINNING_* material type"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Animation keyframes: `.ani` files need as many times as transfs, at least
+    /// one keyframe, and the first at time 0. Inline keyframes likewise.
+    fn check_animations(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let display = format!("content/{rel}");
+        let mut found: Vec<(String, String, crate::lua::Node)> = Vec::new();
+        mdl.walk(|_, path, node| {
+            if let Some(anims) = node.get_table("animations") {
+                for (event, a) in anims.named() {
+                    found.push((path.to_string(), event.to_string(), a.clone()));
+                }
+            }
+        });
+        let mut ani_checked = BTreeSet::new();
+        for (path, event, a) in found {
+            let Some(t) = a.as_table() else { continue };
+            let (line, _) = line_col(src, a.span.start);
+            let at = format!("node \"{path}\", animation \"{event}\"");
+            let params = t.get_table("params");
+            match t.get_str("type").unwrap_or("") {
+                "FILE_REF" => {
+                    let Some(idn) = params.and_then(|p| p.get("id")) else {
+                        continue;
+                    };
+                    let Some(id) = idn.as_str() else { continue };
+                    let Some((_, file)) = self.check_ref(rel, src, idn.span, id, "animation")
+                    else {
+                        continue;
+                    };
+                    if !ani_checked.insert(file.clone()) {
+                        continue;
+                    }
+                    let shown = self
+                        .ws
+                        .current
+                        .content_dir()
+                        .canonicalize()
+                        .ok()
+                        .and_then(|c| {
+                            file.canonicalize()
+                                .ok()?
+                                .strip_prefix(c)
+                                .ok()
+                                .map(|p| format!("content/{}", p.to_string_lossy()))
+                        })
+                        .unwrap_or_else(|| display.clone());
+                    let line = if shown == display { Some(line) } else { None };
+                    if let Some(problem) =
+                        fs::read_to_string(&file).ok().and_then(|s| ani_problem(&s))
+                    {
+                        self.report
+                            .push(Severity::Error, Some(&shown), line, problem, None);
+                    }
+                }
+                "KEYFRAME" | "KEYFRAME_MATRIX" => {
+                    let times: Vec<Option<f64>> = params
+                        .and_then(|p| p.get_table("keyframes"))
+                        .map(|k| {
+                            k.array()
+                                .map(|f| f.as_table().and_then(|f| f.get_number("time")))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if times.is_empty() {
+                        self.report.push(
+                            Severity::Error,
+                            Some(&display),
+                            Some(line),
+                            format!("{at} has no keyframes"),
+                            None,
+                        );
+                    } else if let Some(Some(first)) = times.first() {
+                        if *first != 0.0 {
+                            self.report.push(
+                                Severity::Error,
+                                Some(&display),
+                                Some(line),
+                                format!("{at}: the first keyframe is at {first} ms, not 0"),
+                                Some("animations must start with a keyframe at time 0"),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `severityRemove` and `cosmetic` in mod.json (docs: Mod structure).
+    fn check_mod_flags(&mut self, files: &[String]) {
+        let Ok(text) = fs::read_to_string(self.ws.current.mod_json_path()) else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+            return;
+        };
+        let has_models = files.iter().any(|f| f.ends_with(".mdl"));
+        let has_scripts = files
+            .iter()
+            .any(|f| f.ends_with(".lua") && !f.to_ascii_lowercase().ends_with(".mu.lua"))
+            || self.ws.current.root.join("res").is_dir();
+        if has_models && v.get("severityRemove").and_then(Value::as_str) == Some("None") {
+            self.report.push(
+                Severity::Warning,
+                Some("mod.json"),
+                None,
+                "severityRemove is \"None\", but this mod adds models: removing it breaks savegames that use them",
+                Some("use \"Warning\" (the default when it's left out); the technical requirements ask for a correct severityRemove"),
+            );
+        }
+        // Only textures and materials (an override repaint): can't change the simulation.
+        let cosmetic = v.get("cosmetic").and_then(Value::as_bool) == Some(true);
+        if !has_models && !has_scripts && !files.is_empty() && !cosmetic {
+            self.report.push(
+                Severity::Info,
+                Some("mod.json"),
+                None,
+                "this mod only changes looks; with \"cosmetic\": true players keep achievements while it's on",
+                None,
+            );
+        }
     }
 
     /// A multiple unit: every car must be a model that exists.
@@ -589,6 +821,33 @@ impl Ctx<'_> {
             let what = format!("texture ({})", crate::mtl::friendly_map_name(&t.map));
             self.check_ref(rel, &src, t.span, &t.path, &what);
         }
+    }
+}
+
+/// What's wrong with an `.ani` file's keyframes, if anything.
+pub(crate) fn ani_problem(src: &str) -> Option<String> {
+    let f = crate::lua::LuaFile::parse(src).ok()?;
+    let t = f.table();
+    let times: Vec<Option<f64>> = t
+        .get_table("times")?
+        .array()
+        .map(crate::lua::Node::as_number)
+        .collect();
+    let transfs = t.get_table("transfs").map_or(0, |x| x.array().count());
+    if times.is_empty() {
+        return Some("the animation has no keyframes (`times` is empty)".into());
+    }
+    if times.len() != transfs {
+        return Some(format!(
+            "the animation has {} times but {transfs} transfs; they must match",
+            times.len()
+        ));
+    }
+    match times[0] {
+        Some(first) if first != 0.0 => Some(format!(
+            "the animation's first keyframe is at {first} ms; it must be at 0"
+        )),
+        _ => None,
     }
 }
 

@@ -38,6 +38,14 @@ pub fn submesh_count(src: &str) -> Option<usize> {
     t.get_table("subMeshes").map(|s| s.array().count())
 }
 
+/// Names of the vertex attributes a mesh has (`position`, `uv1`, `jointWeights`…).
+/// `None` means the index couldn't be read.
+pub fn vertex_attrs(src: &str) -> Option<Vec<String>> {
+    let f = LuaFile::parse(src).ok()?;
+    let t = f.table().get_table("vertexAttr")?;
+    Some(t.named().map(|(k, _)| k.to_string()).collect())
+}
+
 /// One part of a mesh, as a flat triangle list (every three corners make a triangle).
 #[derive(Debug, Clone, Default)]
 pub struct SubMeshGeom {

@@ -405,6 +405,25 @@ exists.
 
 ![A multiple unit: the whole train in the preview, its cars on the left](docs/screenshots/multiple-unit.png)
 
+### What Validate checks (from the official TF3 docs)
+
+Besides missing files and paths, **Validate** runs the rules in the official
+[TF3 modding docs](https://tf3-docs.transportfever.net/en/guides/model-editor.html):
+
+- `fakeBogies` has one list per LOD (empty lists allowed) or is empty;
+- seats, cargo bays, load indicator slots and labels name nodes that exist, and
+  node names are unique within each LOD;
+- every compartment has `loadConfigs`, capacities aren't negative, and each
+  cargo entry's load indicator and seats exist;
+- `_UV1_` materials sit on meshes with `uv1`, `SKINNING_*` materials on meshes
+  with joint weights, and skinned nodes use skinned materials;
+- animations (`.ani` files and inline keyframes) have as many times as matrices,
+  at least one keyframe, and start at 0;
+- the bounding box encloses the lights;
+- label fonts are Lato or Noto (others crash the game);
+- `mod.json` doesn't set `severityRemove` to `"None"` for a mod that adds models,
+  and a texture-only mod is told about `"cosmetic": true`.
+
 **Ctrl+K** opens the command menu: type part of any command's name. Every shortcut
 can be changed in Settings → Keyboard shortcuts.
 

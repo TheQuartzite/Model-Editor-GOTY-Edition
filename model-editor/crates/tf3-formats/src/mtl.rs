@@ -18,22 +18,66 @@ pub struct TextureRef {
     pub span: Span,
 }
 
-/// Material types listed on the TF3 wiki. The game knows more than these, so an
-/// unknown type is only worth a note, not an error.
+/// Material types listed in the official TF3 docs (Models and assets → material
+/// types). The game knows more than these, so an unknown type is only worth a
+/// note, not an error.
 pub const KNOWN_TYPES: &[&str] = &[
     "PHYSICAL",
+    "PHYSICAL_OP",
     "PHYSICAL_NRML_MAP",
     "PHYSICAL_NRML_MAP_CBLEND",
     "PHYSICAL_NRML_MAP_CBLEND_DIRT",
+    "PHYSICAL_NRML_MAP_OP",
+    "PHYSICAL_NRML_MAP_CBLEND_OP",
+    "PHYSICAL_NRML_MAP_UV1_AO",
+    "PHYSICAL_NRML_MAP_OP_UV1_AO",
+    "PHYSICAL_NRML_MAP_OP_UV1_AO_MASK",
+    "PHYSICAL_NRML_MAP_OP_DIRT_UV1_AO_MASK_DIRT_MASK",
     "PHYS_TRANSPARENT",
+    "PHYS_TRANSPARENT_OP",
+    "PHYS_TRANSPARENT_UV1_OP",
     "PHYS_TRANSPARENT_NRML_MAP",
+    "PHYS_TRANSPARENT_NRML_MAP_OP",
+    "PHYS_TRANSPARENT_NRML_MAP_SMOOTH_LOD",
+    "PHYS_TRANSPARENT_NRML_MAP_UV1_OP",
+    "PHYS_TRANSPARENT_NRML_MAP_UV1_OP_SMOOTH_LOD",
     "PHYS_TRANSPARENT_NRML_MAP_CBLEND",
     "PHYS_TRANSPARENT_NRML_MAP_CBLEND_DIRT",
+    "PHYSICAL_NRML_MAP_LIGHT",
+    "PHYSICAL_NRML_MAP_OP_LIGHT",
+    "PHYSICAL_NRML_MAP_OP_UV1_AO_LIGHT",
+    "PHYSICAL_NRML_MAP_OP_UV1_AO_MASK_LIGHT",
+    "PHYSICAL_NRML_MAP_OP_UV1_LIGHT",
+    "PHYS_TRANSPARENT_NRML_MAP_LIGHT",
+    "PHYS_TRANSPARENT_NRML_MAP_OP_UV1_AO_MASK_LIGHT",
     "SKINNING_TEXTURED",
     "SKINNING_EMISSIVE",
+    "SKINNING_PHYS_CBLEND4",
+    "SKINNING_PHYS_NRML_MAP",
+    "SKINNING_PHYS_NRML_MAP_OP",
+    "SKINNING_PHYS_NRML_MAP_CBLEND4",
+    "SKINNING_PHYS_NRML_MAP_CBLEND_DIRT",
+    "SKINNING_PHYS_TRANSPARENT_NRML_MAP",
+    "SKINNING_PHYS_TRANSPARENT_NRML_MAP_OP",
+    "SKINNING_PHYS_TRANSPARENT_NRML_MAP_CBLEND4",
+    "SKINNING_PHYS_TRANSPARENT_NRML_MAP_CBLEND_DIRT",
     "EMISSIVE",
     "BILLBOARD",
+    "BILLBOARD_MULTI",
+    "LEAF_CARD",
+    "PHYSICAL_GLOSS_ONLY",
+    "PHYSICAL_OP_GLOSS_ONLY",
 ];
+
+/// Skinned material types (`SKINNING_*`) need a mesh with joint weights.
+pub fn type_is_skinned(t: &str) -> bool {
+    t.starts_with("SKINNING")
+}
+
+/// `_UV1_` material types need a mesh with a second UV set (`uv1`).
+pub fn type_needs_uv1(t: &str) -> bool {
+    t.split('_').any(|p| p == "UV1")
+}
 
 /// The four maps a repaint normally changes, per the TF3 repaint guide.
 pub const REPAINT_MAPS: &[&str] = &[

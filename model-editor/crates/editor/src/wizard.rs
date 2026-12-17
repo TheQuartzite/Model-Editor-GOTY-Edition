@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 use tf3_formats::livery::{self, LiveryPlan, LiverySpec, Source, TextureChoice};
-use tf3_formats::modio;
 use tf3_formats::modjson::suggest_mod_id;
 use tf3_formats::mtl::{friendly_map_name, Mtl, REPAINT_MAPS};
 use tf3_formats::path::{ResPath, Resolved, Scope};
@@ -243,14 +242,7 @@ type Materials = Result<Vec<(Resolved, Option<Mtl>)>, String>;
 /// you're working on live), then your own mods folders and the folders you used
 /// last. Never the game install or the Mod Hub folder, which are read only.
 pub fn mod_parents(cfg: &Config) -> Vec<(&'static str, PathBuf)> {
-    let mut out = crate::hub::quick_picks(cfg);
-    if !out.iter().any(|(what, _)| *what == "staging area") {
-        let guess = std::env::var_os("HOME").and_then(|h| modio::guess_staging_dir(Path::new(&h)));
-        if let Some(g) = guess {
-            out.insert(0, ("staging area, made on save", g));
-        }
-    }
-    out
+    crate::hub::quick_picks(cfg)
 }
 
 /// The folder a mod at `mod_root` would get inside `parent`: the same folder name
@@ -744,6 +736,14 @@ impl Wizard {
             }
             None => return None,
         };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Saving to");
+            ui.label(
+                RichText::new(self.draft.mod_root.trim())
+                    .monospace()
+                    .strong(),
+            );
+        });
         ui.label("These files will be written. Nothing has been written yet.");
         let changes = plan.plan.preview();
         egui::Grid::new("changes")
@@ -795,7 +795,10 @@ impl Wizard {
                 Ok(r) => {
                     let root = PathBuf::from(self.draft.mod_root.trim());
                     let model = ModFolder::new(&root).content_dir().join(&plan.new_model);
-                    self.message = Some((true, format!("Wrote {} file(s).", r.written.len())));
+                    self.message = Some((
+                        true,
+                        format!("Wrote {} file(s) to {}.", r.written.len(), root.display()),
+                    ));
                     event = Some(WizardEvent::Written {
                         mod_root: root,
                         model,

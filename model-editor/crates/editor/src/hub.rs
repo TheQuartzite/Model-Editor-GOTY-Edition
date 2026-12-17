@@ -48,13 +48,19 @@ pub struct HubWindow {
 /// The staging area(s), your mods folders and the folders you used last, without
 /// repeats, for the quick-pick menu.
 pub(crate) fn quick_picks(cfg: &Config) -> Vec<(&'static str, PathBuf)> {
-    let staging = std::env::var_os("HOME")
+    let steam_staging = std::env::var_os("HOME")
         .map(|h| modio::detect_staging_dirs(Path::new(&h)))
         .unwrap_or_default();
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
-    let all = staging
-        .into_iter()
+    let all = cfg
+        .staging_area()
         .map(|d| ("staging area", d))
+        .into_iter()
+        .chain(
+            steam_staging
+                .into_iter()
+                .map(|d| ("Steam's staging area", d)),
+        )
         .chain(cfg.mods_dirs.iter().cloned().map(|d| ("mods folder", d)))
         .chain(cfg.port_dir.iter().cloned().map(|d| ("used last", d)))
         .chain(cfg.export_dir.iter().cloned().map(|d| ("export folder", d)));

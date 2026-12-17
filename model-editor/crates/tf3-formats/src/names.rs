@@ -13,7 +13,7 @@ pub fn is_valid_mod_id(id: &str) -> bool {
 
 /// Problems with a file or folder path below `content/`, in plain words.
 /// File and folder names should be lowercase `a-z`, `0-9`, `_`, `-` (plus `.` before
-/// the extension), with no spaces, and the whole path under 100 characters.
+/// the extension, and the `@2x` of double-size icons), with no spaces, and the whole path under 100 characters.
 pub fn content_path_problems(path: &str) -> Vec<String> {
     let mut out = Vec::new();
     if path.len() >= MAX_PATH_LEN {
@@ -28,7 +28,9 @@ pub fn content_path_problems(path: &str) -> Vec<String> {
     if path.chars().any(|c| c.is_uppercase()) {
         out.push("contains capital letters; TF3 expects lowercase names".to_string());
     }
-    let odd: String = path
+    // The base game stores double-size UI pictures as `name@2x.tga`.
+    let without_hidpi = path.replace("@2x.", ".");
+    let odd: String = without_hidpi
         .chars()
         .filter(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ' ')))
         .collect();
@@ -61,6 +63,8 @@ mod tests {
     fn content_paths() {
         assert!(content_path_problems("vehicle/train/br218/mat/body_alb.dds").is_empty());
         assert!(content_path_problems("model/body.msh.blob").is_empty());
+        assert!(content_path_problems("vehicle/bus/x/icons/x_icon20@2x.tga").is_empty());
+        assert!(!content_path_problems("vehicle/bus/x/icons/x@home.tga").is_empty());
         assert_eq!(content_path_problems("Vehicle/my file.dds").len(), 2);
         assert!(content_path_problems("a/b(1).dds")[0].contains("'(' ')'"));
         assert!(!content_path_problems(&"a".repeat(120)).is_empty());

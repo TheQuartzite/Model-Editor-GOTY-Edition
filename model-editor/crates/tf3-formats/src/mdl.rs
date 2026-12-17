@@ -166,7 +166,7 @@ impl Mdl {
     }
 
     /// Visit every node in every LOD: (lod index, node path, node table).
-    fn walk<'a>(&'a self, mut f: impl FnMut(usize, &str, &'a Table)) {
+    pub(crate) fn walk<'a>(&'a self, mut f: impl FnMut(usize, &str, &'a Table)) {
         fn visit<'a>(
             lod: usize,
             prefix: &str,

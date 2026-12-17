@@ -639,6 +639,17 @@ pub fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
+/// Find `written` (a path inside the file `from_file`) on disk, the way the
+/// preview does.
+pub fn find_ref(
+    ws: &Workspace,
+    from_file: &Path,
+    from_at: Option<&Resolved>,
+    written: &str,
+) -> Result<PathBuf, String> {
+    find(ws, from_file, from_at, written)
+}
+
 /// Find `written` (a path inside a file at `from`) on disk.
 fn find(
     ws: &Workspace,
@@ -931,6 +942,186 @@ pub fn build_for_gpu(
     sc.bb_max = hi;
     sc.triangles = sc.parts.iter().map(|p| p.positions.len() / 3).sum();
     sc
+}
+
+/// One car of a multiple unit, for [`build_consist`].
+#[derive(Debug, Clone)]
+pub struct ConsistCar {
+    /// Shown in problems, e.g. `2: ice1_coach.mdl`.
+    pub label: String,
+    pub model: ModelLocation,
+    pub mdl: Mdl,
+    /// `false`: turned round.
+    pub forward: bool,
+}
+
+/// A whole train: every car's scene, placed one behind the other (front car
+/// first, facing +x, cars touching at the ends of their geometry, the whole
+/// train centred on the origin), as one scene.
+/// Animations of the same name play on every car at once.
+pub fn build_consist(ws: &Workspace, cars: &[ConsistCar], lod: usize, gpu: GpuFormats) -> Scene {
+    let built: Vec<Scene> = std::thread::scope(|s| {
+        let handles: Vec<_> = cars
+            .iter()
+            .map(|c| {
+                s.spawn(move || {
+                    let l = lod.min(c.mdl.lods().len().saturating_sub(1));
+                    build_for_gpu(ws, &c.model, &c.mdl, l, gpu)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    let lengths: Vec<Option<(f64, f64)>> = built
+        .iter()
+        .map(|sc| {
+            (!sc.parts.is_empty() && sc.bb_min[0] < sc.bb_max[0])
+                .then(|| (sc.bb_min[0] as f64, sc.bb_max[0] as f64))
+        })
+        .collect();
+    let forward: Vec<bool> = cars.iter().map(|c| c.forward).collect();
+    let mut offsets = crate::mu::layout(&lengths, &forward, 0.0, 10.0);
+    // Centre the train on the origin, where the ground grid is.
+    let back = lengths
+        .iter()
+        .zip(&forward)
+        .zip(&offsets)
+        .map(|((l, f), o)| {
+            let (min_x, max_x) = l.unwrap_or((-5.0, 5.0));
+            o + if *f { min_x } else { -max_x }
+        })
+        .fold(0.0f64, f64::min);
+    offsets.iter_mut().for_each(|o| *o -= back / 2.0);
+    let placements: Vec<[f64; 16]> = offsets
+        .iter()
+        .zip(&forward)
+        .map(|(o, f)| crate::mu::placement(*o, *f))
+        .collect();
+    merge_scenes(cars, &placements, built, lod)
+}
+
+fn merge_scenes(
+    cars: &[ConsistCar],
+    placements: &[[f64; 16]],
+    built: Vec<Scene>,
+    lod: usize,
+) -> Scene {
+    let mut out = Scene {
+        lod,
+        ..Default::default()
+    };
+    for ((car, sc), p) in cars.iter().zip(built).zip(placements) {
+        let pf = f32m(p);
+        let node0 = out.nodes.len();
+        let mat0 = out.materials.len();
+        out.lod_count = out.lod_count.max(sc.lod_count);
+        out.problems.extend(
+            sc.problems
+                .into_iter()
+                .map(|e| format!("car {}: {e}", car.label)),
+        );
+        out.watched.extend(sc.watched);
+        out.textures.extend(sc.textures);
+        out.gpu_textures.extend(sc.gpu_textures);
+        out.materials.extend(sc.materials);
+        for n in sc.nodes {
+            out.nodes.push(SceneNode {
+                path: n.path,
+                parent: n.parent.map(|i| i + node0),
+                local: if n.parent.is_none() {
+                    mat_mul(p, &n.local)
+                } else {
+                    n.local
+                },
+                rest_world: mat_mul(p, &n.rest_world),
+            });
+        }
+        for part in sc.parts {
+            out.parts.push(Part {
+                node: part.node + node0,
+                material: part.material.map(|m| m + mat0),
+                positions: part
+                    .positions
+                    .iter()
+                    .map(|v| transform(p, *v, 1.0))
+                    .collect(),
+                normals: part.normals.iter().map(|v| transform(p, *v, 0.0)).collect(),
+                ..part
+            });
+        }
+        for (event, tracks) in sc.animations {
+            out.animations
+                .entry(event)
+                .or_default()
+                .extend(tracks.into_iter().map(|(n, t)| (n + node0, t)));
+        }
+        let place_m = |m: [f32; 16]| -> [f32; 16] { mul32(&pf, &m) };
+        let place_v = |v: [f32; 3]| -> [f32; 3] { transform(p, v, 1.0) };
+        for l in sc.lights {
+            out.lights.push(LightSource {
+                node: l.node.map(|n| n + node0),
+                transf: place_m(l.transf),
+                ..l
+            });
+        }
+        for l in sc.labels {
+            out.labels.push(Label {
+                node: l.node.map(|n| n + node0),
+                transf: place_m(l.transf),
+                ..l
+            });
+        }
+        let o = sc.overlays;
+        if let Some((m, h)) = o.collider {
+            out.overlays.collider.get_or_insert((place_m(m), h));
+        }
+        if out.overlays.collider_other.is_none() {
+            out.overlays.collider_other = o.collider_other;
+        }
+        out.overlays
+            .seats
+            .extend(o.seats.into_iter().map(|(m, crew)| (place_m(m), crew)));
+        out.overlays.entrances.extend(
+            o.entrances
+                .into_iter()
+                .map(|path| path.into_iter().map(place_v).collect()),
+        );
+        out.overlays
+            .light_sources
+            .extend(o.light_sources.into_iter().map(place_m));
+        out.overlays
+            .particles
+            .extend(o.particles.into_iter().map(place_v));
+    }
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for v in out.parts.iter().flat_map(|p| &p.positions) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    if lo[0] > hi[0] {
+        (lo, hi) = ([-1.0; 3], [1.0; 3]);
+    }
+    out.bb_min = lo;
+    out.bb_max = hi;
+    out.overlays.bounding_box = Some((lo, hi));
+    out.triangles = out.parts.iter().map(|p| p.positions.len() / 3).sum();
+    out
+}
+
+fn mul32(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut o = [0.0f32; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
 }
 
 /// The node tree and every animation on it, with `.ani` files read.

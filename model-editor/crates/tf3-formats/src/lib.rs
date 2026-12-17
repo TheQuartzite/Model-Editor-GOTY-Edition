@@ -13,6 +13,7 @@
 //! - [`archive`]: files packed in the `.zip` archives the game ships `content/` in.
 //! - [`deps`]: the mods a mod needs, found on this machine (and what they need).
 //! - [`export`]: a clean copy of a mod without the files it borrowed from them.
+//! - [`mu`]: multiple units (`.mu.lua`), fixed train sets sold as one vehicle.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
@@ -31,6 +32,7 @@ pub mod modio;
 pub mod modjson;
 pub mod msh;
 pub mod mtl;
+pub mod mu;
 pub mod names;
 pub mod path;
 pub mod scene;

@@ -23,6 +23,9 @@ pub struct Config {
     /// Copies made from the Mod Hub: copy's folder → the original's folder, so an
     /// export can leave out what the copy still shares with the original.
     pub copied_from: BTreeMap<PathBuf, PathBuf>,
+    /// The staging area: where the mods you're working on live. New mods (Livery
+    /// Wizard, Mod Hub copies) go here first. Empty: see [`Config::staging_area`].
+    pub staging_dir: Option<PathBuf>,
     /// Where exported mods go, e.g. the staging area.
     pub export_dir: Option<PathBuf>,
     /// Your name, credited as creator in new mods.
@@ -89,6 +92,7 @@ impl Config {
                 }
             }
         }
+        cfg.adopt_staging_from_mods_dirs();
         if cfg.hub_dirs.is_empty() {
             if let Some(h) = &home {
                 cfg.hub_dirs = tf3_formats::modio::detect_dirs(h);
@@ -107,6 +111,45 @@ impl Config {
     }
 
     /// Folders nothing may ever be written into: the game install and the Mod Hub.
+    /// The staging area: the one set in Settings; else a mods folder named like
+    /// one (e.g. `~/Documents/tpf3/staging_area`); else Steam's
+    /// `userdata/<account>/3493540/local/staging_area`, if it exists. Never a
+    /// folder that doesn't exist, and never one inside the game or Mod Hub folder.
+    pub fn staging_area(&self) -> Option<PathBuf> {
+        let protected = self.protected_dirs();
+        let ok = |d: &PathBuf| !protected.iter().any(|p| d.starts_with(p));
+        if let Some(d) = self.staging_dir.as_ref().filter(|d| ok(d)) {
+            return Some(d.clone());
+        }
+        let named = self.mods_dirs.iter().find(|d| {
+            ok(d)
+                && d.file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_lowercase().contains("staging"))
+        });
+        if let Some(d) = named {
+            return Some(d.clone());
+        }
+        let home = std::env::var_os("HOME")?;
+        tf3_formats::modio::detect_staging_dirs(Path::new(&home))
+            .into_iter()
+            .find(ok)
+    }
+
+    /// Before the staging area had its own setting, people added it as a mods
+    /// folder. Move such a folder (named like `staging_area`) into the setting.
+    pub fn adopt_staging_from_mods_dirs(&mut self) {
+        if self.staging_dir.is_some() {
+            return;
+        }
+        let i = self.mods_dirs.iter().position(|d| {
+            d.file_name()
+                .is_some_and(|n| n.to_string_lossy().to_lowercase().contains("staging"))
+        });
+        if let Some(i) = i {
+            self.staging_dir = Some(self.mods_dirs.remove(i));
+        }
+    }
+
     pub fn protected_dirs(&self) -> Vec<PathBuf> {
         self.game_dir
             .iter()
@@ -158,5 +201,42 @@ mod tests {
         let back = Config::load_from(&path);
         assert_eq!(back.author, "Quarter");
         assert_eq!(back.recent, c.recent);
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+
+    #[test]
+    fn staging_folder_moves_out_of_mods_folders() {
+        let mut c = Config {
+            game_dir: Some("/g/Transport Fever 3".into()),
+            mods_dirs: vec![
+                "/g/Transport Fever 3/mods".into(),
+                "/home/q/Documents/tpf3/staging_area".into(),
+            ],
+            ..Default::default()
+        };
+        c.adopt_staging_from_mods_dirs();
+        assert_eq!(
+            c.staging_dir,
+            Some(PathBuf::from("/home/q/Documents/tpf3/staging_area"))
+        );
+        assert_eq!(
+            c.mods_dirs,
+            vec![PathBuf::from("/g/Transport Fever 3/mods")]
+        );
+        assert_eq!(c.staging_area(), c.staging_dir);
+    }
+
+    #[test]
+    fn staging_area_is_never_in_the_game() {
+        let c = Config {
+            game_dir: Some("/g/TF3".into()),
+            staging_dir: Some("/g/TF3/mods".into()),
+            ..Default::default()
+        };
+        assert_ne!(c.staging_area(), Some(PathBuf::from("/g/TF3/mods")));
     }
 }

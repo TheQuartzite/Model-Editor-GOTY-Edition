@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "malen"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "blueprint",
  "bytemuck",
@@ -2212,6 +2212,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "tempfile",
  "tf3-formats",
  "updater",
  "zip 9.8.2",

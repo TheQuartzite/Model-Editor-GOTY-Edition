@@ -727,6 +727,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Middle / Space+drag", "Pan with any tool"),
     ("Ctrl+N  O  S", "New, open, save"),
     ("Ctrl+Shift+S", "Save as (choose format and DDS options)"),
+    ("Ctrl+Shift+M", "Show / hide the Mods list"),
+    ("Ctrl+Shift+W", "Show / hide the wrapped view"),
     ("Ctrl+Z  Y", "Undo, redo"),
     ("Ctrl+A  D  I", "Select all, deselect, invert selection"),
     ("Delete  Backspace", "Erase selection, fill selection"),

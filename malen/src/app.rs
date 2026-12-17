@@ -43,6 +43,8 @@ pub struct MalenApp {
     /// Shift is held (constrains shapes).
     pub shift: bool,
     pub updates: updater::ui::Updates,
+    /// The Mods list: switch between mods and their textures.
+    pub mods: crate::mods::ModsPanel,
 }
 
 impl MalenApp {
@@ -76,9 +78,11 @@ impl MalenApp {
             menu_banner: false,
             wrap: Default::default(),
             wrap_full: true,
+            mods: Default::default(),
         };
         app.wrap.open = app.settings.wrap_open;
         app.wrap.flip_v = app.settings.wrap_flip_v;
+        app.mods.selected = app.settings.mods_selected.clone();
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             crate::wrap::gpu::Gpu::install(rs);
         }
@@ -213,6 +217,17 @@ impl MalenApp {
         let Some(doc) = self.docs.get(idx) else {
             return;
         };
+        // Never write into the game or Mod Hub folders: the game owns them, and
+        // an update would undo the change. Ask where to put a copy instead.
+        let protected = doc
+            .path
+            .as_deref()
+            .is_some_and(|p| self.mods.cfg().is_protected(p));
+        if protected && !save_as {
+            self.notify("This texture is in the game or Mod Hub folder, which Malen never writes to. Choose where to save a copy (e.g. your staging area).");
+        }
+        let doc = &self.docs[idx];
+        let save_as = save_as || protected;
         let target = match (&doc.path, doc.kind, save_as) {
             (Some(p), Some(k), false) => Some((p.clone(), k, false)),
             _ => {
@@ -234,10 +249,15 @@ impl MalenApp {
                 for k in FileKind::ALL.into_iter().filter(|k| *k != default_kind) {
                     d = d.add_filter(k.name(), k.extensions());
                 }
-                if let Some(dir) = doc
-                    .path
+                let start = if protected {
+                    self.mods.cfg().staging_area()
+                } else {
+                    None
+                };
+                let doc = &self.docs[idx];
+                if let Some(dir) = start
                     .as_deref()
-                    .and_then(Path::parent)
+                    .or(doc.path.as_deref().and_then(Path::parent))
                     .or(self.settings.last_folder.as_deref())
                 {
                     d = d.set_directory(dir);
@@ -730,6 +750,9 @@ impl MalenApp {
         if k(cs, Key::W) {
             self.toggle_wrap();
         }
+        if k(cs, Key::M) {
+            self.settings.mods_open ^= true;
+        }
         if k(cmd, Key::W) && !self.docs.is_empty() {
             self.close_doc(self.current, false);
         }
@@ -1029,6 +1052,15 @@ impl MalenApp {
         }
     }
 
+    pub fn mods_panel(&mut self, ui: &mut egui::Ui) {
+        let open: Vec<PathBuf> = self.docs.iter().filter_map(|d| d.path.clone()).collect();
+        let current = self.doc().and_then(|d| d.path.clone());
+        if let Some(crate::mods::ModsAction::Open(p)) = self.mods.ui(ui, &open, current.as_deref())
+        {
+            self.open_path(&p);
+        }
+    }
+
     fn window_title(&self) -> String {
         match self.doc() {
             Some(d) => format!("{} - Malen.org", d.title()),
@@ -1063,6 +1095,14 @@ impl eframe::App for MalenApp {
         egui::Panel::bottom("status")
             .frame(theme::chrome_frame())
             .show(ui, |ui| self.status_bar(ui));
+        if self.settings.mods_open {
+            egui::Panel::left("mods")
+                .resizable(true)
+                .default_size(250.0)
+                .min_size(180.0)
+                .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(8, 8)))
+                .show(ui, |ui| self.mods_panel(ui));
+        }
         egui::Panel::left("tools")
             .resizable(false)
             .exact_size(84.0)
@@ -1093,6 +1133,7 @@ impl eframe::App for MalenApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.settings.wrap_open = self.wrap.open;
         self.settings.wrap_flip_v = self.wrap.flip_v;
+        self.settings.mods_selected = self.mods.selected.clone();
         eframe::set_value(storage, "settings", &self.settings);
     }
 }

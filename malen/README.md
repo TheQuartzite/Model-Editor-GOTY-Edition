@@ -45,6 +45,19 @@ under `/run/media`, so mod folders and the Steam library just work.
 
 Help > Keyboard Shortcuts lists every shortcut.
 
+## Mods list (0.5.1)
+
+The **Mods** list on the left (toolbar **Mods**, View > Mods List, Ctrl+Shift+M)
+lists every mod the model editor knows about, grouped the same way as the
+editor's Mods list: Staging area, Mods folders, Mod Hub, Game & DLC. Click a
+mod to list its textures underneath (grouped by folder, with a filter), and
+click a texture to open it in a tab, or switch to its tab if it's already
+open. Switching tabs moves the list to that texture's mod.
+
+The folders come from the model editor's Settings, so both apps list the same
+mods; Refresh reads them again. Textures in the game or Mod Hub folders are
+read only: Save asks where to put a copy, starting in your staging area.
+
 ## Wrapped view (0.3.0)
 
 Click **Wrapped View** in the toolbar (or View > Wrapped View, Ctrl+Shift+W)

@@ -243,18 +243,15 @@ fn check_load_indicator(
         keys.insert(key.to_string());
         let Some(cfg) = cfg.as_table() else { continue };
         if let Some(bay) = cfg.get_table("cargoBay") {
-            match bay.get("childId") {
-                Some(c) => {
-                    if let Some(name) = c.as_str().filter(|n| !names.contains(*n)) {
-                        out.push(
-                            Severity::Error,
-                            Some(c.span),
-                            format!("loadIndicator \"{key}\": the cargo bay's node \"{name}\" doesn't exist"),
-                            Some("cargoBay.childId must name a node of the model"),
-                        );
-                    }
+            if let Some(c) = bay.get("childId") {
+                if let Some(name) = c.as_str().filter(|n| !names.contains(*n)) {
+                    out.push(
+                        Severity::Error,
+                        Some(c.span),
+                        format!("loadIndicator \"{key}\": the cargo bay's node \"{name}\" doesn't exist"),
+                        Some("cargoBay.childId must name a node of the model"),
+                    );
                 }
-                None => {}
             }
             let read = |k: &str| -> Option<Vec<f64>> {
                 bay.get_table(k)?.array().map(Node::as_number).collect()

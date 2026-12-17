@@ -92,6 +92,8 @@ struct Prepared {
     verts: Vec<f32>,
     /// The Normals overlay lines, in the same layout.
     normal_lines: Vec<f32>,
+    /// The Tangents overlay lines, in the same layout.
+    tangent_lines: Vec<f32>,
     centre: [f32; 3],
 }
 
@@ -307,6 +309,30 @@ impl Viewport {
         self.job = Some(Job { rx, keep_camera });
     }
 
+    /// Auto LOD: pick the LOD whose visibleFrom..visibleTo holds the camera
+    /// distance (times the LOD scale), as the game does.
+    fn auto_lod(&mut self) {
+        if !self.view.auto_lod || self.job.is_some() {
+            return;
+        }
+        let (Some(Source::Model(_, _, mdl)), Some(cam)) = (&self.source, &self.camera) else {
+            return;
+        };
+        let d = (cam.distance * self.view.lod_scale) as f64;
+        let lods = mdl.lods();
+        let want = lods
+            .iter()
+            .position(|l| {
+                d >= l.visible_from.unwrap_or(0.0).max(0.0)
+                    && (l.visible_to.is_none_or(|t| t <= 0.0 || d < t))
+            })
+            .or_else(|| (!lods.is_empty()).then(|| lods.len() - 1));
+        if let Some(want) = want.filter(|w| *w != self.lod) {
+            self.lod = want;
+            self.start_load(true);
+        }
+    }
+
     /// Read every file again now, e.g. after the editor changed a material.
     pub fn refresh(&mut self) {
         self.reload();
@@ -443,6 +469,7 @@ impl Viewport {
         let ctx = ui.ctx().clone();
         self.poll_job(&ctx);
         self.poll_files(&ctx);
+        self.auto_lod();
 
         // Toolbar.
         ui.horizontal(|ui| {
@@ -450,13 +477,22 @@ impl Viewport {
             if let Some(l) = &self.loaded {
                 let mut lod = self.lod;
                 egui::ComboBox::from_id_salt("lod")
-                    .selected_text(format!("LOD {lod}"))
+                    .selected_text(if self.view.auto_lod {
+                        format!("LOD {lod} (auto)")
+                    } else {
+                        format!("LOD {lod}")
+                    })
                     .show_ui(ui, |ui| {
                         for i in 0..l.lod_count {
                             ui.selectable_value(&mut lod, i, format!("LOD {i}"));
                         }
                     });
                 if lod != self.lod {
+                    // Picking a LOD by hand turns Auto LOD off.
+                    if self.view.auto_lod {
+                        self.view.auto_lod = false;
+                        self.view.save();
+                    }
                     self.lod = lod;
                     self.start_load(true);
                 }
@@ -1209,6 +1245,10 @@ struct GpuPart {
     mga: Option<PathBuf>,
     /// Short lines along the vertex normals, for the Normals overlay.
     normal_lines: Option<(glow::VertexArray, glow::Buffer, i32)>,
+    /// Short lines along the vertex tangents, for the Tangents overlay.
+    tangent_lines: Option<(glow::VertexArray, glow::Buffer, i32)>,
+    /// `map_cblend_dirt_rust`, for the colour blend / dirt / rust preview.
+    cblend: Option<PathBuf>,
     mesh_path: String,
     material_path: Option<String>,
     /// Centre, for sorting see-through parts back to front.
@@ -1272,6 +1312,10 @@ in vec3 v_pos;
 uniform sampler2D u_tex;
 uniform sampler2D u_mga;
 uniform float u_has_mga;
+uniform sampler2D u_cbl;
+uniform float u_has_cbl;
+uniform vec3 u_cb_color;
+uniform vec3 u_wear;
 uniform float u_ao;
 uniform int u_mode;
 uniform float u_vcol;
@@ -1347,6 +1391,13 @@ void main() {
     if (u_mode == 6) { out_color = vec4(vec3(mga.g), 1.0); return; }
     if (u_mode == 7) { out_color = vec4(vec3(mga.b), 1.0); return; }
     if (u_mode == 1 && u_lit > 0.5) rgb = vec3(0.72);
+    // Colour blend, dirt and rust (R, G, B of map_cblend_dirt_rust; TF2 layout).
+    if (u_has_cbl > 0.5 && u_mode == 0) {
+        vec3 m = texture(u_cbl, v_uv).rgb;
+        rgb = mix(rgb, rgb * u_cb_color * 1.6, m.r * u_wear.x);
+        rgb = mix(rgb, vec3(0.32, 0.27, 0.21), m.g * u_wear.y);
+        rgb = mix(rgb, vec3(0.42, 0.20, 0.08), m.b * u_wear.z);
+    }
     if (u_lit > 0.5 && u_mode != 3) {
         float d = max(dot(n, u_sun_dir), 0.0);
         float sky = 0.5 + 0.5 * n.z;
@@ -1536,7 +1587,7 @@ impl Renderer {
             for p in self.parts.drain(..) {
                 gl.delete_vertex_array(p.vao);
                 gl.delete_buffer(p.vbo);
-                if let Some((vao, vbo, _)) = p.normal_lines {
+                for (vao, vbo, _) in [p.normal_lines, p.tangent_lines].into_iter().flatten() {
                     gl.delete_vertex_array(vao);
                     gl.delete_buffer(vbo);
                 }
@@ -1609,6 +1660,13 @@ impl Renderer {
                 let (a, b) = unsafe { make_vao(gl, &nl)? };
                 Some((a, b, (nl.len() / 8) as i32))
             };
+            let tl = prep.tangent_lines;
+            let tangent_lines = if tl.is_empty() {
+                None
+            } else {
+                let (a, b) = unsafe { make_vao(gl, &tl)? };
+                Some((a, b, (tl.len() / 8) as i32))
+            };
             let mat = p.material.map(|i| &sc.materials[i]);
             self.parts.push(GpuPart {
                 vao,
@@ -1623,6 +1681,8 @@ impl Renderer {
                 interior: mat.is_some_and(|m| m.interior),
                 mga: mat.and_then(|m| m.mga.clone()),
                 normal_lines,
+                tangent_lines,
+                cblend: mat.and_then(|m| m.cblend.clone()),
                 mesh_path: p.mesh_path.clone(),
                 material_path: mat.map(|m| m.path.clone()),
                 centre,
@@ -1649,6 +1709,16 @@ impl Renderer {
             gl.uniform_3_f32(u("u_eye").as_ref(), f.eye[0], f.eye[1], f.eye[2]);
             gl.uniform_1_i32(u("u_tex").as_ref(), 0);
             gl.uniform_1_i32(u("u_mga").as_ref(), 1);
+            gl.uniform_1_i32(u("u_cbl").as_ref(), 2);
+            gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
+            let cb = f.view.color_blend_color.map(|c| c as f32 / 255.0);
+            gl.uniform_3_f32(u("u_cb_color").as_ref(), cb[0], cb[1], cb[2]);
+            gl.uniform_3_f32(
+                u("u_wear").as_ref(),
+                if f.view.color_blend { 1.0 } else { 0.0 },
+                f.view.dirt,
+                f.view.rust,
+            );
             gl.uniform_1_i32(u("u_mode").as_ref(), 0);
             gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
             gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
@@ -1891,6 +1961,17 @@ impl Renderer {
                 );
                 gl.active_texture(glow::TEXTURE1);
                 gl.bind_texture(glow::TEXTURE_2D, Some(mga.unwrap_or(self.white)));
+                let cbl = p
+                    .cblend
+                    .as_ref()
+                    .and_then(|t| self.textures.get(t))
+                    .copied();
+                gl.uniform_1_f32(
+                    u("u_has_cbl").as_ref(),
+                    if cbl.is_some() { 1.0 } else { 0.0 },
+                );
+                gl.active_texture(glow::TEXTURE2);
+                gl.bind_texture(glow::TEXTURE_2D, Some(cbl.unwrap_or(self.white)));
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
                 gl.uniform_1_f32(u("u_glow").as_ref(), if lit_up { pulse } else { 0.0 });
@@ -1977,6 +2058,7 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
                 gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
                 gl.uniform_1_f32(u("u_alpha_min").as_ref(), 0.004);
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
@@ -2028,6 +2110,15 @@ impl Renderer {
             // Overlays: vertex normals (with depth), then guides on top of everything.
             clip_off(None);
             gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
+            if f.view.tangents {
+                for p in self.parts.iter().filter(|p| shown(p)) {
+                    if let Some((vao, _, n)) = &p.tangent_lines {
+                        gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose_of(p));
+                        gl.bind_vertex_array(Some(*vao));
+                        gl.draw_arrays(glow::LINES, 0, *n);
+                    }
+                }
+            }
             if f.view.normals {
                 for p in self.parts.iter().filter(|p| shown(p)) {
                     if let Some((vao, _, n)) = &p.normal_lines {
@@ -2114,6 +2205,7 @@ fn prepare(sc: &Scene) -> Vec<Prepared> {
                 return Prepared {
                     verts: Vec::new(),
                     normal_lines: Vec::new(),
+                    tangent_lines: Vec::new(),
                     centre: [0.0; 3],
                 };
             }
@@ -2145,8 +2237,20 @@ fn prepare(sc: &Scene) -> Vec<Prepared> {
                     nl.extend_from_slice(&[b[0], b[1], b[2], 0.3, 0.6, 1.0, 0.0, 0.0]);
                 }
             }
+            let mut tl: Vec<f32> = Vec::new();
+            if p.tangents.len() == n {
+                let len = size * 0.012;
+                for i in (0..n).step_by(step) {
+                    let a = p.positions[i];
+                    let d = p.tangents[i];
+                    let b = [a[0] + d[0] * len, a[1] + d[1] * len, a[2] + d[2] * len];
+                    tl.extend_from_slice(&[a[0], a[1], a[2], 1.0, 0.55, 0.15, 0.0, 0.0]);
+                    tl.extend_from_slice(&[b[0], b[1], b[2], 1.0, 0.55, 0.15, 0.0, 0.0]);
+                }
+            }
             Prepared {
                 verts: v,
+                tangent_lines: tl,
                 normal_lines: nl,
                 centre,
             }

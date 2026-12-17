@@ -66,7 +66,7 @@ pub fn remove_field(edits: &mut Edits, src: &str, table: &Node, key: &str) {
     };
     let key_end = eq.trim_end().len();
     let start = src[..key_end]
-        .rfind(|c: char| c == '{' || c == ',' || c == ';')
+        .rfind(['{', ',', ';'])
         .map_or(key_end, |i| i + 1);
     let mut end = old.span.end;
     let rest = &src[end..];

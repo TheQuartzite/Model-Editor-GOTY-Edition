@@ -377,6 +377,15 @@ impl App {
                 }
             }
             Cmd::Validate => self.validate_now(),
+            Cmd::MakeIcons => {
+                if self.model.is_some() {
+                    self.viewport.open_icons();
+                } else {
+                    self.status =
+                        "Open a vehicle model first, then press Screenshot to make its icons."
+                            .into();
+                }
+            }
             Cmd::ToggleProblems => self.show_problems = !self.show_problems,
             Cmd::OpenInArtApp => self.open_in_art_app(),
             Cmd::Settings => {
@@ -441,6 +450,7 @@ impl App {
             path.to_path_buf(),
             mdl.as_ref().ok().cloned(),
         );
+        self.viewport.icons_read_only = self.icons_read_only(path);
         self.model = Some(OpenModel {
             file: path.to_path_buf(),
             at,
@@ -651,6 +661,7 @@ impl App {
                     item(ui, Cmd::Dependencies, &mut cmd);
                     item(ui, Cmd::ExportMod, &mut cmd);
                     item(ui, Cmd::Validate, &mut cmd);
+                    item(ui, Cmd::MakeIcons, &mut cmd);
                     item(ui, Cmd::OpenInArtApp, &mut cmd);
                     ui.separator();
                     item(ui, Cmd::Settings, &mut cmd);
@@ -690,8 +701,12 @@ impl App {
                 });
                 // TF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    theme::button_ex(ui, "Screenshot", theme::Kind::Normal, false)
-                        .on_hover_text("Automatic icons come in a later phase. For now, use the official editor's SCREENSHOT button.");
+                    if theme::button(ui, "Screenshot")
+                        .on_hover_text("Make the open vehicle's in-game icons: store picture, small icon, list icon and their recolour masks")
+                        .clicked()
+                    {
+                        cmd = Some(Cmd::MakeIcons);
+                    }
                     if theme::button(ui, "Validate").clicked() {
                         cmd = Some(Cmd::Validate);
                     }
@@ -2274,6 +2289,21 @@ impl App {
             }
             Err(e) => self.status = format!("Couldn't undo: {e}"),
         }
+    }
+
+    /// Why icons can't be written beside the model at `file`, if they can't.
+    fn icons_read_only(&self, file: &Path) -> Option<String> {
+        let protected = self
+            .cfg
+            .protected_dirs()
+            .iter()
+            .any(|d| file.starts_with(d))
+            || file.starts_with(tf3_formats::archive::cache_dir())
+            || self.mod_root.as_deref().is_some_and(|r| self.is_hub_mod(r));
+        protected.then(|| {
+            "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then make its icons there."
+                .into()
+        })
     }
 
     /// Why the material at `at` can't be changed here, if it can't.

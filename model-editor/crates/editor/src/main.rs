@@ -13,6 +13,7 @@ mod labels;
 mod model_tree;
 mod tex_browser;
 mod theme;
+mod unit_panel;
 mod view;
 mod viewport;
 mod wizard;

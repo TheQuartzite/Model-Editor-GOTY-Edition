@@ -40,18 +40,19 @@ fn insert_field(edits: &mut Edits, src: &str, table_span: Span, key: &str, value
     let close = table_span.end.saturating_sub(1);
     let before = src[table_span.start..close].trim_end();
     let last = before.chars().last().unwrap_or('{');
-    let text = if last == '{' || last == ',' || last == ';' {
-        format!(" {key} = {value}, ")
+    if last == '{' || last == ',' || last == ';' {
+        edits.replace(
+            Span {
+                start: close,
+                end: close,
+            },
+            format!(" {key} = {value}, "),
+        );
     } else {
-        format!(", {key} = {value} ")
-    };
-    edits.replace(
-        Span {
-            start: close,
-            end: close,
-        },
-        text,
-    );
+        // Straight after the last value, so the comma sits where it belongs.
+        let at = table_span.start + before.len();
+        edits.replace(Span { start: at, end: at }, format!(", {key} = {value}"));
+    }
 }
 
 /// Remove `key = value` (and a comma after it) from the table at `table`.

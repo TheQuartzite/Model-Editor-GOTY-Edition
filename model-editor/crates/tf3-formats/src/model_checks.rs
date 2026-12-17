@@ -475,11 +475,15 @@ fn check_lights_in_box(mdl: &Mdl, meta: &Table, out: &mut Out) {
         .filter(|p| (0..3).any(|i| p[i] < lo[i] - 0.01 || p[i] > hi[i] + 0.01))
         .count();
     if outside > 0 {
-        let s = if outside == 1 { "" } else { "s" };
+        let (s, verb) = if outside == 1 {
+            ("", "sits")
+        } else {
+            ("s", "sit")
+        };
         out.push(
             Severity::Warning,
             meta.get("lightSourceList").map(|n| n.span),
-            format!("{outside} light{s} sit outside the bounding box"),
+            format!("{outside} light{s} {verb} outside the bounding box"),
             Some("the box should enclose the lights or they pop in at the screen edge; use Recalculate bounding box"),
         );
     }

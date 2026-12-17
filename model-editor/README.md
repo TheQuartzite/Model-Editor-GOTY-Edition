@@ -405,6 +405,32 @@ exists.
 
 ![A multiple unit: the whole train in the preview, its cars on the left](docs/screenshots/multiple-unit.png)
 
+### Edit model window
+
+**Edit…** (next to Copy/Rename above the open model) opens the editing tools of the
+official Model Editor that a reskin needs:
+
+- **LODs**: `visibleFrom` / `visibleTo` per LOD and the texture LOD flag
+  (`textureLodBase`); gaps between LODs are pointed out;
+- **Bounding box**: the `boundingInfo` numbers, and **Recalculate**, which measures
+  every mesh of every LOD (and, ticked by default, the lights);
+- **Nodes**: a node's transform as move / rotate / scale;
+- **Materials**: draw `order` and the material type (listing the maps the new
+  type probably won't use);
+- **Store group**: `groupFileName`, and **Make a menu model for a new group**, which
+  copies the model to `<name>_group.mdl`, sets the copy to never be sold
+  (`multipleUnitOnly = true`, no `groupFileName`) and points this model at it.
+
+Every save backs the old file up first. Material templates (dirt/rust,
+interior/exterior) aren't in yet: the docs don't say what they set.
+
+Options → Rendering also has **axle, wheel, bogie, fake bogie, cargo bay and cargo
+slot** locators, **Tangents** and a 1.8 m **Reference figure**; Config has **colour
+blend** colour, **dirt** and **rust** sliders, the **passenger/cargo** fill level and
+**Auto LOD** (with a LOD scale); Environment has **Time of day**.
+
+![The Edit model window over the preview, with the new locators on](docs/screenshots/edit-model.png)
+
 ### What Validate checks (from the official TF3 docs)
 
 Besides missing files and paths, **Validate** runs the rules in the official

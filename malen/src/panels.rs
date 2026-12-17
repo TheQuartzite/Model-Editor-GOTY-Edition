@@ -134,6 +134,12 @@ impl MalenApp {
                 {
                     self.toggle_wrap();
                 }
+                if ui
+                    .add(egui::Button::selectable(self.settings.mods_open, "Mods List").shortcut_text("Ctrl+Shift+M"))
+                    .clicked()
+                {
+                    self.settings.mods_open ^= true;
+                }
                 ui.separator();
                 ui.label(RichText::new("Channels").weak());
                 for (n, v) in ChannelView::ALL.into_iter().enumerate() {
@@ -410,6 +416,21 @@ impl MalenApp {
                 self.deselect();
             }
             ui.separator();
+            let kind = if self.settings.mods_open {
+                theme::Kind::Primary
+            } else {
+                theme::Kind::Normal
+            };
+            if ui
+                .scope(|ui| theme::button_ex(ui, "Mods", kind, true))
+                .inner
+                .on_hover_text(
+                    "Switch between mods and their textures without a file browser (Ctrl+Shift+M)",
+                )
+                .clicked()
+            {
+                self.settings.mods_open ^= true;
+            }
             let kind = if self.wrap.open {
                 theme::Kind::Primary
             } else {

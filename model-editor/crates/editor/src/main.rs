@@ -8,6 +8,7 @@ mod config;
 mod deps_window;
 mod desktop;
 mod hub;
+mod icons;
 mod labels;
 mod model_tree;
 mod tex_browser;

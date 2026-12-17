@@ -12,7 +12,7 @@ installed alongside; nothing here replaces or touches it.
 | 1 | Read/write `.mdl`, `.mtl`, `mod.json`; validator that lists every problem | done |
 | 2 | Livery Wizard, path picker, safe save with preview + confirm, TF2-style window, Flatpak | done |
 | 3 | 3D preview of the whole model, textured, with live reload | done (age/colour sliders still to come) |
-| 4 | Automatic icons (`_store`, `_small_icon`, `_icon20`) | next |
+| 4 | Automatic icons (`_store`, `_icon_small`, `_icon20` and recolour masks) | done (sizes from the base game's icons; check in game) |
 | 5 | TF2 comforts (overlays, reference model, templates, batch edits) | |
 | 6 | Optional: FBX import, animations | |
 
@@ -90,8 +90,8 @@ It writes:
 - `_metadata/modinfo.json` crediting you as creator and the original author as
   `BASED_ON` (only for a new mod).
 
-Afterwards the new model opens and the mod is validated. Icons still come from the
-official editor's SCREENSHOT button for now (phase 4 automates them).
+Afterwards the new model opens and the mod is validated. Press **Screenshot** to make
+its in-game icons (see [In-game icons](#in-game-icons)).
 
 The wizard's form is autosaved every few seconds. If the editor closes or crashes,
 the next start offers to resume it. `tf3-model-editor --wizard` opens it directly.
@@ -322,6 +322,36 @@ and long lists (mods, models, a model's meshes, the Mod Hub window) only draw th
 rows you can see. `cargo run --release -p tf3-formats --example bench_load` times
 loading on a made-up heavy model.
 
+## In-game icons
+
+**Screenshot** (top right, Ctrl+Shift+I, or Tools › Make in-game icons) opens a
+window that renders the open vehicle's icons from the 3D preview and saves them in
+`icons/` beside the `.mdl`, named as the base game names them (eCitaro:
+`icons/ecitaro_store@2x.tga` and so on). The game finds them there without any
+change to the model.
+
+| File | Where the game shows it | Drawn as |
+|---|---|---|
+| `<name>_store@2x.tga` | Vehicle Store details | three-quarter view from the front, 512 × 288 (an existing file keeps its size) |
+| `<name>_icon_small@2x.tga` | Vehicle Store compact list | side view, front on the left, 16 px per metre, 112 px high (trams 96) |
+| `<name>_icon_small_cblend@2x.tga` | colours the small icon in the company colour | the same view, grey where `map_cblend_dirt_rust` allows recolouring |
+| `<name>_icon20@2x.tga`, `..._icon20_cblend@2x.tga` | line and vehicle windows, other lists | the side view at 40 px high |
+
+Every picture has a see-through background, the model at rest with its lights
+off, and no grid, shadow or labels. Meshes hidden in the model tree are left out.
+If the model's `description` points `icon3d`, `iconSmall` or `icon20` at other
+files (a copied model often points at the original's icons), the window says so,
+since the game would keep showing those. Game and Mod Hub files are never
+written: copy the model to your staging area first.
+
+Where the sizes come from: the base game's small icons are 112 px high for rail
+vehicles and 96 for trams, with the width growing by about 16 px a metre (never
+past 1024). The store picture's size and the official editor's track or road
+"stage" under the vehicle aren't documented, so the store size is a guess and the
+side views have no track under them.
+
+![In-game icons window](docs/screenshots/icons.png)
+
 ## The window
 
 Laid out like TF2's model editor: menus and the big **LIVERY WIZARD / VALIDATE /
@@ -451,8 +481,9 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   change meshes. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.
-- Icon sizes and folders aren't documented in the pages read so far; phase 4 will pin
-  them down from the official editor's output.
+- Icons: the store picture's size (512 × 288) and the camera angles are guesses,
+  and side views have no track or road under them. Buses, trucks, ships and planes
+  use the rail height (112 px) until a base game icon of theirs is checked.
 - The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
   fails, the error output is what's needed to fix it.
 - The 3D preview has been checked against a real shipped TF3 model (an asset, not a

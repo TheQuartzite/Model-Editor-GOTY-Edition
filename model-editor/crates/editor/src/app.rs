@@ -226,6 +226,12 @@ impl App {
                     ..Default::default()
                 });
                 app.wizard = Some(Wizard::new(d, &app.ws));
+            } else if arg == "--edit-model" {
+                if let Some(m) = &app.model {
+                    if let Ok(mdl) = &m.mdl {
+                        app.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
+                    }
+                }
             } else if arg == "--hub" {
                 app.hub = Some(HubWindow::new(&app.cfg));
             } else if arg == "--deps" || arg == "--export" {

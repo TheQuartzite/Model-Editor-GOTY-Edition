@@ -380,6 +380,31 @@ first (Livery Wizard). Esc closes the browser.
 
 ![Swapping a texture](docs/screenshots/texture-swap.png)
 
+### Copying and renaming models and materials
+
+Right-click a model in the Models list, or a material of the open model, and pick
+**Copy…** or **Rename…** (the open model also has **Copy…** / **Rename…** buttons
+next to its name; Ctrl+D and F2 work on the selected material, else the open
+model). Type a new name to keep it in the same folder, or a path below `content/`
+(`vehicle/bus/red/body`) to put it somewhere else; the extension is added for you.
+Before anything is written the window lists every change:
+
+- **Rename** updates every path to the file in the whole mod (other models,
+  materials, construction scripts), in the style each was written: relative stays
+  relative, `/…` stays `/…`, `my_mod::/…` keeps the mod id.
+- **Copy** leaves other files alone. Copying a material can also point the open
+  model at the copy ("Use the copy in …", on by default), which is the quick way
+  to give one vehicle its own material without touching others that share it.
+- When the file lands in another folder, the relative paths **inside it** (a
+  material's `tex/…`, a model's `mat/…`) are rewritten so they still find the same
+  files.
+
+Files that change are backed up first, a renamed file's old copy too, and
+**Undo** in the status bar puts everything back. Only loose files of a mod you can
+edit are offered, never the game or Mod Hub folders.
+
+![Renaming a material](docs/screenshots/rename-material.png)
+
 **Ctrl+K** opens the command menu: type part of any command's name. Every shortcut
 can be changed in Settings → Keyboard shortcuts.
 
@@ -387,6 +412,7 @@ can be changed in Settings → Keyboard shortcuts.
 |---|---|
 | Command menu | Ctrl+K |
 | Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
+| Copy / rename model or material | Ctrl+D / F2 |
 | Mod Hub mods | Ctrl+Shift+M |
 | Livery Wizard | Ctrl+L |
 | Validate | F5 |

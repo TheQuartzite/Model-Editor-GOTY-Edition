@@ -28,6 +28,7 @@ use tf3_formats::scene::{self, LightKind, LightShape, ModelLocation, Scene};
 use tf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tf3_formats::workspace::Workspace;
 
+use crate::icons::{self, Family, IconKind};
 use crate::view::{self, ViewMode, ViewSettings};
 
 /// What the tree has selected, so matching parts can be lit up.
@@ -134,6 +135,33 @@ pub struct Viewport {
     pub hidden: std::collections::HashSet<String>,
     /// The demo texts the labels on the GPU were drawn with (None: redraw).
     labels_drawn: Option<crate::labels::LabelTexts>,
+    /// The in-game icons window.
+    icons: IconsUi,
+    /// Why icons can't be saved beside this model (game or Mod Hub files), if so.
+    pub icons_read_only: Option<String>,
+}
+
+/// Pictures to draw off screen on the next paint, for the icons.
+struct IconRequest {
+    shots: Vec<(IconKind, u32, u32, Frame)>,
+    /// Recolour masks to put on the GPU first.
+    textures: Vec<(PathBuf, Rgba)>,
+}
+
+type IconSlot = Arc<Mutex<Option<Result<Vec<(IconKind, Rgba)>, String>>>>;
+
+/// State of the Icons window.
+struct IconsUi {
+    open: bool,
+    /// Indexed like [`IconKind::ALL`].
+    want: [bool; 5],
+    /// Waiting for the GPU to draw them.
+    request: Option<IconRequest>,
+    pending: Option<IconSlot>,
+    /// What the last run wrote: thumbnail, file, size.
+    written: Vec<(IconKind, egui::TextureHandle, PathBuf, [u32; 2])>,
+    notes: Vec<String>,
+    error: Option<String>,
 }
 
 /// Seconds the load animation takes: wireframe sweep, then surface sweep.
@@ -208,6 +236,16 @@ impl Viewport {
             sun_drag: false,
             hidden: Default::default(),
             labels_drawn: None,
+            icons: IconsUi {
+                open: false,
+                want: [true; 5],
+                request: None,
+                pending: None,
+                written: Vec::new(),
+                notes: Vec::new(),
+                error: None,
+            },
+            icons_read_only: None,
         }
     }
 
@@ -223,6 +261,10 @@ impl Viewport {
     }
 
     pub fn clear(&mut self) {
+        self.icons.written.clear();
+        self.icons.notes.clear();
+        self.icons.error = None;
+        self.icons.request = None;
         self.source = None;
         self.loaded = None;
         self.anim_scene = None;
@@ -667,6 +709,8 @@ impl Viewport {
                 grid: self.show_grid,
                 highlight: highlight.clone(),
                 time: ui.input(|i| i.time) as f32,
+                see_through: false,
+                mask: false,
             };
             if highlight != &Highlight::None {
                 // The selection's glow pulses slowly: 30 frames a second is plenty,
@@ -695,6 +739,43 @@ impl Viewport {
                     r.lock().unwrap().paint(painter.gl(), &frame);
                 })),
             });
+            if let Some(req) = self.icons.request.take() {
+                let slot: IconSlot = Arc::new(Mutex::new(None));
+                self.icons.pending = Some(slot.clone());
+                let req = Mutex::new(Some(req));
+                let r = self.renderer.clone().expect("drawing needs the renderer");
+                ui.painter().add(egui::PaintCallback {
+                    rect,
+                    callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+                        let Some(req) = req.lock().unwrap().take() else {
+                            return;
+                        };
+                        let gl = painter.gl();
+                        let mut r = r.lock().unwrap();
+                        r.add_textures(gl, &req.textures);
+                        let mut out = Vec::new();
+                        let mut err = None;
+                        for (kind, w, h, f) in &req.shots {
+                            match r.render_offscreen(gl, f, *w, *h, 4) {
+                                Ok(img) => out.push((*kind, img)),
+                                Err(e) => {
+                                    err = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        // Back to where egui draws (it restores the rest itself).
+                        unsafe {
+                            gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
+                        }
+                        *slot.lock().unwrap() = Some(match err {
+                            Some(e) => Err(e),
+                            None => Ok(out),
+                        });
+                    })),
+                });
+                ctx.request_repaint();
+            }
             // Drawn after the 3D view so they sit on top of it.
             if self.view.node_names {
                 if let Some(sc) = &self.anim_scene {
@@ -722,6 +803,8 @@ impl Viewport {
         }
 
         self.overlay(ui, rect);
+        self.poll_icons(&ctx);
+        self.icons_window(&ctx);
     }
 
     /// View mode buttons and the Options window button.
@@ -1063,6 +1146,373 @@ impl Viewport {
             r.lock().unwrap().destroy(gl);
         }
     }
+
+    /// Show the In-game icons window (the Screenshot button).
+    pub fn open_icons(&mut self) {
+        crashlog::action("icons: window opened");
+        self.icons.open = true;
+    }
+
+    /// A frame for an icon: the model at rest, lights off, no grid, shadow,
+    /// labels or overlays, a fixed sun from the front and above, on a
+    /// see-through background.
+    fn icon_frame(&self, view_proj: [f32; 16], eye: [f32; 3], mask: bool) -> Frame {
+        let view = ViewSettings {
+            mode: ViewMode::Lit,
+            ambient_occlusion: self.view.ambient_occlusion,
+            shadow: false,
+            normals: false,
+            labels: false,
+            ..ViewSettings::default()
+        };
+        let sun = {
+            let v = [0.35f32, 0.55, 0.76];
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|x| x / l)
+        };
+        Frame {
+            sun,
+            lamps: Arc::new(Vec::new()),
+            ground: None,
+            reveal: None,
+            view_proj,
+            eye,
+            flip_v: self.flip_v,
+            grid: false,
+            highlight: Highlight::None,
+            time: 0.0,
+            pose: None,
+            lights: LightSwitches {
+                night: false,
+                on: [false; 6],
+                blink_lit: false,
+            },
+            view,
+            lines: Arc::new(Vec::new()),
+            hidden: Arc::new(self.hidden.clone()),
+            label_pose: None,
+            see_through: true,
+            mask,
+        }
+    }
+
+    /// Plan the pictures and ask the next paint to draw them.
+    fn request_icons(&mut self) {
+        self.icons.error = None;
+        self.icons.notes.clear();
+        let (Some(sc), Some((_, loc, _))) = (&self.anim_scene, &self.source) else {
+            self.icons.error = Some("Open a model first.".into());
+            return;
+        };
+        let file = loc.file.clone();
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let family = Family::guess(&file, &text);
+        let stem = icons::stem(&file);
+        let dir = icons::icons_dir(&file);
+        let (lo, hi) = (sc.bb_min, sc.bb_max);
+        let mut shots = Vec::new();
+        for (i, kind) in IconKind::ALL.iter().enumerate() {
+            if !self.icons.want[i] {
+                continue;
+            }
+            let (w, h, vp, eye) = match kind {
+                IconKind::Store => {
+                    let (w, h) = icons::tga_size(&dir.join(kind.file_name(&stem)))
+                        .unwrap_or(icons::STORE_DEFAULT);
+                    let (vp, eye) = store_camera(lo, hi, w as f32 / h as f32);
+                    (w, h, vp, eye)
+                }
+                IconKind::Small | IconKind::SmallCblend => {
+                    let v = icons::small_view(lo, hi, family);
+                    let (vp, eye) = side_camera(&v, lo, hi);
+                    (v.width, v.height, vp, eye)
+                }
+                IconKind::Icon20 | IconKind::Icon20Cblend => {
+                    let v = icons::icon20_view(lo, hi, family);
+                    let (vp, eye) = side_camera(&v, lo, hi);
+                    (v.width, v.height, vp, eye)
+                }
+            };
+            shots.push((*kind, w, h, self.icon_frame(vp, eye, kind.is_mask())));
+        }
+        if shots.is_empty() {
+            self.icons.error = Some("Tick at least one icon to make.".into());
+            return;
+        }
+        // Recolour masks: read the materials' cblend maps now (the preview skips them).
+        let mut textures = Vec::new();
+        if shots.iter().any(|s| s.0.is_mask()) {
+            let mut seen = std::collections::HashSet::new();
+            for m in &sc.materials {
+                let Some(p) = &m.cblend else { continue };
+                if !seen.insert(p.clone()) {
+                    continue;
+                }
+                match tf3_formats::texture::load(p) {
+                    Ok((img, _)) => textures.push((p.clone(), img)),
+                    Err(e) => self
+                        .icons
+                        .notes
+                        .push(format!("Recolour mask of \"{}\" skipped: {e}", m.path)),
+                }
+            }
+            if textures.is_empty() {
+                self.icons.notes.push(
+                    "No material has a recolour map (map_cblend_dirt_rust), so the masks are empty: players can't recolour this vehicle.".into(),
+                );
+            }
+        }
+        if self.lod != 0 {
+            self.icons.notes.push(format!(
+                "Drawn from LOD {}, as the preview shows it.",
+                self.lod
+            ));
+        }
+        if !self.hidden.is_empty() {
+            self.icons.notes.push(format!(
+                "{} mesh{} hidden in the model tree {} left out.",
+                self.hidden.len(),
+                if self.hidden.len() == 1 { "" } else { "es" },
+                if self.hidden.len() == 1 { "is" } else { "are" }
+            ));
+        }
+        crashlog::action(format!(
+            "icons: drawing {} pictures for {}",
+            shots.len(),
+            file.display()
+        ));
+        self.icons.request = Some(IconRequest { shots, textures });
+    }
+
+    /// Save the pictures once the GPU has drawn them.
+    fn poll_icons(&mut self, ctx: &egui::Context) {
+        let Some(slot) = &self.icons.pending else {
+            return;
+        };
+        let Some(res) = slot.lock().unwrap().take() else {
+            ctx.request_repaint();
+            return;
+        };
+        self.icons.pending = None;
+        let pics = match res {
+            Ok(p) => p,
+            Err(e) => {
+                crashlog::action(format!("icons: {e}"));
+                self.icons.error = Some(format!("Couldn't draw the icons: {e}"));
+                return;
+            }
+        };
+        let Some((_, loc, _)) = &self.source else {
+            return;
+        };
+        let file = loc.file.clone();
+        let stem = icons::stem(&file);
+        let dir = icons::icons_dir(&file);
+        self.icons.written.clear();
+        for (kind, img) in pics {
+            let path = dir.join(kind.file_name(&stem));
+            if let Err(e) = icons::save(&path, &img) {
+                crashlog::action(format!("icons: {e}"));
+                self.icons.error = Some(e);
+                continue;
+            }
+            crashlog::action(format!(
+                "icons: wrote {} ({} × {})",
+                path.display(),
+                img.width,
+                img.height
+            ));
+            let tex = ctx.load_texture(
+                format!("icon-{kind:?}"),
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [img.width as usize, img.height as usize],
+                    &img.pixels,
+                ),
+                egui::TextureOptions::LINEAR,
+            );
+            self.icons
+                .written
+                .push((kind, tex, path, [img.width, img.height]));
+        }
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for (k, value) in icons::overridden_fields(&text, &stem) {
+            self.icons.notes.push(format!(
+                "The model sets {} = \"{value}\", so the game shows that file, not the new {}. Remove the line to use the new one.",
+                k.description_field(),
+                k.label().to_lowercase()
+            ));
+        }
+    }
+
+    fn icons_window(&mut self, ctx: &egui::Context) {
+        if !self.icons.open {
+            return;
+        }
+        let mut open = true;
+        let mut go = false;
+        let file = self.source.as_ref().map(|(_, l, _)| l.file.clone());
+        egui::Window::new("In-game icons")
+            .open(&mut open)
+            .resizable(true)
+            .default_size([560.0, 720.0])
+            .show(ctx, |ui| {
+                let Some(file) = file else {
+                    ui.label("Open a model to make its icons.");
+                    return;
+                };
+                let stem = icons::stem(&file);
+                let dir = icons::icons_dir(&file);
+                ui.label(format!("Saved as {}/{}_…@2x.tga", dir.display(), stem));
+                ui.weak("Side views are 16 px per metre like the base game's (112 px high, trams 96); the list icon is 40 px high. A store picture that's already there keeps its size; a new one is 512 × 288.");
+                ui.add_space(4.0);
+                for (i, k) in IconKind::ALL.iter().enumerate() {
+                    let exists = dir.join(k.file_name(&stem)).is_file();
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.icons.want[i], k.label())
+                            .on_hover_text(k.hint());
+                        if exists {
+                            ui.weak("(replaces the one there)");
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                let busy = self.icons.request.is_some() || self.icons.pending.is_some();
+                match &self.icons_read_only {
+                    Some(why) => {
+                        ui.colored_label(theme::p().warn, why);
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Make icons"))
+                                .clicked()
+                            {
+                                go = true;
+                            }
+                            if busy {
+                                ui.spinner();
+                            }
+                        });
+                    }
+                }
+                if let Some(e) = &self.icons.error {
+                    ui.colored_label(theme::p().err, e);
+                }
+                for n in &self.icons.notes {
+                    ui.colored_label(theme::p().warn, n);
+                }
+                if !self.icons.written.is_empty() {
+                    ui.separator();
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        for (k, tex, path, [w, h]) in &self.icons.written {
+                            ui.label(format!(
+                                "{} · {} × {} · {}",
+                                k.label(),
+                                w,
+                                h,
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            ));
+                            // Checkerboard-ish backing so see-through areas show.
+                            let size = egui::vec2(*w as f32, *h as f32);
+                            // Big pictures at reduced size so the small ones fit beside them.
+                            let scale = (ui.available_width() / size.x)
+                                .min(if size.x > 400.0 { 0.6 } else { 1.0 });
+                            let (rect, _) =
+                                ui.allocate_exact_size(size * scale, egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(rect, 0.0, Color32::from_rgb(70, 74, 80));
+                            ui.painter().image(
+                                tex.id(),
+                                rect,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                            ui.add_space(6.0);
+                        }
+                    });
+                }
+            });
+        self.icons.open = open;
+        if go {
+            self.request_icons();
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// An orthographic side view from the right-hand side (+Y), the front (+X)
+/// on the left like the base game's icons.
+fn side_camera(v: &icons::SideView, lo: [f32; 3], hi: [f32; 3]) -> ([f32; 16], [f32; 3]) {
+    let depth = (hi[1] - lo[1]).max(1.0);
+    let eye = [v.centre_x, hi[1] + 50.0, v.centre_z];
+    let view = look_at(eye, [v.centre_x, hi[1] + 49.0, v.centre_z], [0.0, 0.0, 1.0]);
+    let (hw, hh) = (
+        v.width as f32 * 0.5 * v.m_per_px,
+        v.height as f32 * 0.5 * v.m_per_px,
+    );
+    let proj = ortho(-hw, hw, -hh, hh, 1.0, 50.0 + depth + 50.0);
+    (mul(&proj, &view), eye)
+}
+
+/// A three-quarter perspective view from the front-right, with the model
+/// filling the picture.
+fn store_camera(lo: [f32; 3], hi: [f32; 3], aspect: f32) -> ([f32; 16], [f32; 3]) {
+    let (yaw, pitch, fov) = (0.7f32, 0.25f32, 30f32.to_radians());
+    let dir = [
+        pitch.cos() * yaw.cos(),
+        pitch.cos() * yaw.sin(),
+        pitch.sin(),
+    ];
+    let mut target = [0, 1, 2].map(|k| (lo[k] + hi[k]) * 0.5);
+    let radius = (0..3)
+        .map(|k| (hi[k] - lo[k]).powi(2))
+        .sum::<f32>()
+        .sqrt()
+        .max(0.5)
+        * 0.5;
+    let mut dist = radius / (fov * 0.5).sin();
+    let corners: Vec<[f32; 3]> = (0..8)
+        .map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] }))
+        .collect();
+    let make = |target: [f32; 3], dist: f32| {
+        let eye = [0, 1, 2].map(|k| target[k] + dir[k] * dist);
+        let near = (dist - radius * 1.5).max(dist * 0.01).max(0.01);
+        let vp = mul(
+            &perspective(fov, aspect, near, dist + radius * 2.0 + 10.0),
+            &look_at(eye, target, [0.0, 0.0, 1.0]),
+        );
+        (vp, eye)
+    };
+    // Centre the box on screen and zoom until it nearly fills the picture.
+    for _ in 0..6 {
+        let (vp, _) = make(target, dist);
+        let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for c in &corners {
+            let p: [f32; 4] = std::array::from_fn(|r| {
+                vp[r] * c[0] + vp[4 + r] * c[1] + vp[8 + r] * c[2] + vp[12 + r]
+            });
+            let (x, y) = (p[0] / p[3], p[1] / p[3]);
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        // Move the target by the off-centre amount, in world units at its distance.
+        let half_h = dist * (fov * 0.5).tan();
+        let (cx, cy) = ((x0 + x1) * 0.5 * half_h * aspect, (y0 + y1) * 0.5 * half_h);
+        let right = [-yaw.sin(), yaw.cos(), 0.0];
+        let up = [
+            -pitch.sin() * yaw.cos(),
+            -pitch.sin() * yaw.sin(),
+            pitch.cos(),
+        ];
+        for k in 0..3 {
+            target[k] += right[k] * cx + up[k] * cy;
+        }
+        let fill = ((x1 - x0) * 0.5).max((y1 - y0) * 0.5);
+        dist *= (fill / 0.86).clamp(0.3, 3.0);
+    }
+    make(target, dist)
 }
 
 fn centered_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
@@ -1127,6 +1577,10 @@ struct Frame {
     hidden: Arc<std::collections::HashSet<String>>,
     /// Per label: where the playing animation has moved it. None hides labels.
     label_pose: Option<Arc<Vec<[f32; 16]>>>,
+    /// Icons: clear to fully see-through instead of the background colour.
+    see_through: bool,
+    /// Icons: draw the recolour mask instead of the model's colours.
+    mask: bool,
 }
 
 /// The preview's light switches.
@@ -1159,6 +1613,9 @@ struct GpuPart {
     emissive_color: [f32; 3],
     interior: bool,
     mga: Option<PathBuf>,
+    /// `map_cblend_dirt_rust` as the material names it; only uploaded when
+    /// icons are made (see [`Renderer::add_textures`]).
+    cblend: Option<PathBuf>,
     /// Short lines along the vertex normals, for the Normals overlay.
     normal_lines: Option<(glow::VertexArray, glow::Buffer, i32)>,
     mesh_path: String,
@@ -1224,6 +1681,8 @@ in vec3 v_pos;
 uniform sampler2D u_tex;
 uniform sampler2D u_mga;
 uniform float u_has_mga;
+uniform sampler2D u_cbl;
+uniform float u_has_cbl;
 uniform float u_ao;
 uniform int u_mode;
 uniform float u_vcol;
@@ -1298,6 +1757,12 @@ void main() {
     if (u_mode == 5) { out_color = vec4(vec3(mga.r), 1.0); return; }
     if (u_mode == 6) { out_color = vec4(vec3(mga.g), 1.0); return; }
     if (u_mode == 7) { out_color = vec4(vec3(mga.b), 1.0); return; }
+    // 8: recolour mask for icons, the red channel of map_cblend_dirt_rust.
+    if (u_mode == 8) {
+        float m = u_has_cbl > 0.5 ? texture(u_cbl, v_uv).r : 0.0;
+        out_color = vec4(vec3(m), u_opaque > 0.5 ? 1.0 : c.a);
+        return;
+    }
     if (u_mode == 1 && u_lit > 0.5) rgb = vec3(0.72);
     if (u_lit > 0.5 && u_mode != 3) {
         float d = max(dot(n, u_sun_dir), 0.0);
@@ -1574,6 +2039,7 @@ impl Renderer {
                 emissive_color: mat.map_or([1.0; 3], |m| m.emissive_color),
                 interior: mat.is_some_and(|m| m.interior),
                 mga: mat.and_then(|m| m.mga.clone()),
+                cblend: mat.and_then(|m| m.cblend.clone()),
                 normal_lines,
                 mesh_path: p.mesh_path.clone(),
                 material_path: mat.map(|m| m.path.clone()),
@@ -1583,11 +2049,103 @@ impl Renderer {
         Ok(())
     }
 
+    /// Put extra textures on the GPU (the recolour masks the icons need),
+    /// under the paths the parts know them by. Ones already there are skipped.
+    fn add_textures(&mut self, gl: &glow::Context, textures: &[(PathBuf, Rgba)]) {
+        for (path, img) in textures {
+            if self.textures.contains_key(path) {
+                continue;
+            }
+            match unsafe { upload_texture(gl, img) } {
+                Ok(t) => {
+                    self.textures.insert(path.clone(), t);
+                }
+                Err(e) => crashlog::action(format!("icons: {}: {e}", path.display())),
+            }
+        }
+    }
+
+    /// Draw `f` into a picture of its own, `w` × `h` pixels: drawn `ss` times
+    /// bigger and shrunk, for smooth edges. Leaves the framebuffer unbound.
+    fn render_offscreen(
+        &self,
+        gl: &glow::Context,
+        f: &Frame,
+        w: u32,
+        h: u32,
+        ss: u32,
+    ) -> Result<Rgba, String> {
+        unsafe {
+            let max = gl
+                .get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE)
+                .min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE))
+                .max(1024) as u32;
+            let mut ss = ss.max(1);
+            while ss > 1 && (w * ss > max || h * ss > max) {
+                ss -= 1;
+            }
+            let (fw, fh) = ((w * ss) as i32, (h * ss) as i32);
+            let fbo = gl.create_framebuffer()?;
+            let color = gl.create_renderbuffer()?;
+            let depth = gl.create_renderbuffer()?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, fw, fh);
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, fw, fh);
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(color),
+            );
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::DEPTH_STENCIL_ATTACHMENT,
+                glow::RENDERBUFFER,
+                Some(depth),
+            );
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            let result = if status != glow::FRAMEBUFFER_COMPLETE {
+                Err(format!(
+                    "the graphics driver refused a {fw} × {fh} picture (status {status:#x})"
+                ))
+            } else {
+                gl.disable(glow::SCISSOR_TEST);
+                gl.viewport(0, 0, fw, fh);
+                gl.color_mask(true, true, true, true);
+                self.paint(gl, f);
+                let mut buf = vec![0u8; (fw * fh * 4) as usize];
+                gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+                gl.read_pixels(
+                    0,
+                    0,
+                    fw,
+                    fh,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut buf)),
+                );
+                Ok(crate::icons::downsample(&buf, fw as u32, fh as u32, ss))
+            };
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.delete_framebuffer(fbo);
+            gl.delete_renderbuffer(color);
+            gl.delete_renderbuffer(depth);
+            result
+        }
+    }
+
     fn paint(&self, gl: &glow::Context, f: &Frame) {
         unsafe {
             // Options › Environment › Background (theme::p().viewport by default).
             let bg = f.view.background.map(|c| c as f32 / 255.0);
-            gl.clear_color(bg[0], bg[1], bg[2], 1.0);
+            if f.see_through {
+                gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            } else {
+                gl.clear_color(bg[0], bg[1], bg[2], 1.0);
+            }
             gl.clear_depth_f32(1.0);
             gl.depth_mask(true);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
@@ -1601,6 +2159,8 @@ impl Renderer {
             gl.uniform_3_f32(u("u_eye").as_ref(), f.eye[0], f.eye[1], f.eye[2]);
             gl.uniform_1_i32(u("u_tex").as_ref(), 0);
             gl.uniform_1_i32(u("u_mga").as_ref(), 1);
+            gl.uniform_1_i32(u("u_cbl").as_ref(), 2);
+            gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
             gl.uniform_1_i32(u("u_mode").as_ref(), 0);
             gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
             gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
@@ -1779,7 +2339,8 @@ impl Renderer {
                 gl.disable(glow::BLEND);
             }
 
-            gl.uniform_1_i32(u("u_mode").as_ref(), f.view.mode.code());
+            let mode = if f.mask { 8 } else { f.view.mode.code() };
+            gl.uniform_1_i32(u("u_mode").as_ref(), mode);
             let wire = f.view.mode == ViewMode::Wire && !self.is_es;
             if wire {
                 gl.polygon_mode(glow::FRONT_AND_BACK, glow::LINE);
@@ -1836,6 +2397,19 @@ impl Renderer {
                 );
                 gl.active_texture(glow::TEXTURE1);
                 gl.bind_texture(glow::TEXTURE_2D, Some(mga.unwrap_or(self.white)));
+                if f.mask {
+                    let cbl = p
+                        .cblend
+                        .as_ref()
+                        .and_then(|t| self.textures.get(t))
+                        .copied();
+                    gl.uniform_1_f32(
+                        u("u_has_cbl").as_ref(),
+                        if cbl.is_some() { 1.0 } else { 0.0 },
+                    );
+                    gl.active_texture(glow::TEXTURE2);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(cbl.unwrap_or(self.white)));
+                }
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
                 gl.uniform_1_f32(u("u_glow").as_ref(), if lit_up { pulse } else { 0.0 });
@@ -1882,7 +2456,7 @@ impl Renderer {
                     gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
                 }
                 gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
-                gl.uniform_1_i32(u("u_mode").as_ref(), f.view.mode.code());
+                gl.uniform_1_i32(u("u_mode").as_ref(), mode);
                 clip_off(Some(r.solid));
             }
             gl.disable(glow::BLEND);
@@ -1942,7 +2516,7 @@ impl Renderer {
                 gl.disable(glow::POLYGON_OFFSET_FILL);
                 gl.depth_mask(true);
                 gl.disable(glow::BLEND);
-                gl.uniform_1_i32(u("u_mode").as_ref(), f.view.mode.code());
+                gl.uniform_1_i32(u("u_mode").as_ref(), mode);
                 gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
             }
 
@@ -2271,6 +2845,18 @@ fn mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
         }
     }
     o
+}
+
+fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> [f32; 16] {
+    let mut m = [0.0; 16];
+    m[0] = 2.0 / (r - l);
+    m[5] = 2.0 / (t - b);
+    m[10] = -2.0 / (f - n);
+    m[12] = -(r + l) / (r - l);
+    m[13] = -(t + b) / (t - b);
+    m[14] = -(f + n) / (f - n);
+    m[15] = 1.0;
+    m
 }
 
 fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {

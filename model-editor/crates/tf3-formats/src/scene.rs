@@ -75,6 +75,10 @@ pub struct SceneMaterial {
     pub interior: bool,
     /// `map_metal_gloss_ao`: R metal, G gloss, B ambient occlusion.
     pub mga: Option<PathBuf>,
+    /// `map_cblend_dirt_rust` (or `map_cblend`): R is where the player can recolour.
+    /// Only the icon maker's colour-blend masks use it, so it's found but not
+    /// loaded with the preview (that would slow every model down for a rare job).
+    pub cblend: Option<PathBuf>,
 }
 
 /// Which switch a light part belongs to in the preview.
@@ -1012,6 +1016,7 @@ fn load_material(
         emissive_color: [1.0; 3],
         interior: false,
         mga: None,
+        cblend: None,
     };
     let file = match find(ws, &model.file, at, written) {
         Ok(f) => f,
@@ -1114,6 +1119,15 @@ fn load_material(
         match find(ws, &file, mtl_at.as_ref(), &t.path) {
             Ok(p) => m.mga = Some(p),
             Err(e) => problems.push(format!("material \"{written}\" metal/gloss/AO {e}")),
+        }
+    }
+    if let Some(t) = ["map_cblend_dirt_rust", "map_cblend"]
+        .iter()
+        .find_map(|name| textures.iter().find(|t| t.map == *name))
+    {
+        match find(ws, &file, mtl_at.as_ref(), &t.path) {
+            Ok(p) => m.cblend = Some(p),
+            Err(e) => problems.push(format!("material \"{written}\" recolour mask {e}")),
         }
     }
     m

@@ -405,6 +405,36 @@ edit are offered, never the game or Mod Hub folders.
 
 ![Renaming a material](docs/screenshots/rename-material.png)
 
+### Multiple units (train sets)
+
+A multiple unit is a fixed train sold as one vehicle: a `.mu.lua` file next to its
+cars' models (TF3 modding docs, *Vehicles*). The Models list shows the open mod's
+units under **Multiple units**; click one (or open a `.mu.lua` with Ctrl+O) and:
+
+- the **3D preview shows the whole train**, front car first, every car placed
+  right behind the one before, turned cars facing backwards;
+- the left panel lists the **cars, front first**. **Forward / Turned** turns a car
+  round (`forward = false`, like the ICE 1's rear power car), **Up / Down**
+  reorder, **Copy** adds the same car again behind it, **Remove** drops it and
+  **Open** opens that car's model. **Add a car** lists the mod's models (those in
+  the unit's own folder first) or **Browse…** for any `.mdl`; cars are written
+  relative to the `.mu.lua`, the way the docs show;
+- **Name**, **Description**, **Filter tags** and **Store group file**
+  (`groupFileName`) are the store fields;
+- each car says whether it's **sold only in units** (`multipleUnitOnly` in its
+  `.mdl`) with a button to switch it, and whether it's **reversible**; the panel
+  says if the first and last car allow the train to drive both ways;
+- **Save** rewrites only what changed: comments and anything else in the file
+  stay, and the old file is backed up. If the file changed on disk meanwhile you
+  get **Save anyway** or **Reload from disk**.
+
+**New multiple unit…** (under the list) asks where to save a new `.mu.lua`;
+right-click a model → **New multiple unit from this car…** starts one beside it
+with that car at the front. **Validate** (F5) checks that every car of every unit
+exists.
+
+![A multiple unit: the whole train in the preview, its cars on the left](docs/screenshots/multiple-unit.png)
+
 **Ctrl+K** opens the command menu: type part of any command's name. Every shortcut
 can be changed in Settings → Keyboard shortcuts.
 

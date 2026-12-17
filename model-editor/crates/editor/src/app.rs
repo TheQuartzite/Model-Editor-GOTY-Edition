@@ -21,6 +21,7 @@ use crate::hub::{HubEvent, HubWindow};
 use crate::model_tree;
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
+use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, Viewport};
 use crate::wizard::{Draft, Wizard, WizardEvent};
 
@@ -44,6 +45,8 @@ enum PanelView {
     Mods,
     Models,
     Model,
+    /// The open multiple unit (`.mu.lua`).
+    Unit,
 }
 
 /// Something picked in the left panel, done once the panel is drawn.
@@ -57,6 +60,8 @@ enum Nav {
     CopyHubMod(PathBuf),
     /// Copy or rename this model or material.
     FileOp(Op, PathBuf),
+    /// Start a new multiple unit, beside this car (or, with `None`, ask where).
+    NewUnit(Option<PathBuf>),
 }
 
 struct Palette {
@@ -69,6 +74,10 @@ pub struct App {
     ws: Workspace,
     mod_root: Option<PathBuf>,
     model: Option<OpenModel>,
+    /// The open multiple unit, if one is open.
+    unit: Option<UnitEditor>,
+    /// The open mod's .mu.lua files, scanned with its models.
+    mod_units: Vec<PathBuf>,
     selection: Selection,
     /// Texture chosen in the details panel, for "open in art app".
     selected_texture: Option<PathBuf>,
@@ -158,6 +167,8 @@ impl App {
             ws,
             mod_root: None,
             model: None,
+            unit: None,
+            mod_units: Vec::new(),
             selection: Selection::None,
             selected_texture: None,
             tex_browser: None,
@@ -288,7 +299,7 @@ impl App {
             }
             Cmd::OpenModel => {
                 if let Some(f) = rfd::FileDialog::new()
-                    .add_filter("TF3 model", &["mdl"])
+                    .add_filter("TF3 model or multiple unit", &["mdl", "lua"])
                     .pick_file()
                 {
                     self.open_path(&f);
@@ -392,6 +403,10 @@ impl App {
             self.view = PanelView::Models;
             self.status = format!("Opened mod {}", path.display());
             crashlog::set_open_files(vec![path.to_path_buf()]);
+            return;
+        }
+        if tf3_formats::mu::is_mu_file(path) {
+            self.open_unit(path);
             return;
         }
         let mod_root = path
@@ -885,6 +900,7 @@ impl App {
         if let Some(root) = &self.mod_root {
             if self.mod_models.as_ref().map(|(r, _)| r) != Some(root) {
                 let rows = model_rows(root, scan_models(root));
+                self.mod_units = unit_panel::scan_units(root);
                 self.model_tree =
                     model_tree::build(rows.iter().map(|m| (m.folder.as_str(), m.stem.as_str())));
                 // Start folded, with the way to the open model shown, and a mod
@@ -903,9 +919,12 @@ impl App {
             }
         } else {
             self.mod_models = None;
+            self.mod_units.clear();
         }
         // Nothing to show at a level that has nothing in it: step up.
-        if self.view == PanelView::Model && self.model.is_none() {
+        if (self.view == PanelView::Model && self.model.is_none())
+            || (self.view == PanelView::Unit && self.unit.is_none())
+        {
             self.view = PanelView::Models;
         }
         if self.view == PanelView::Models && self.mod_root.is_none() {
@@ -933,6 +952,7 @@ impl App {
                         PanelView::Mods => self.mods_list(ui, &mut nav),
                         PanelView::Models => self.models_list(ui, &mut nav),
                         PanelView::Model => self.model_summary(ui),
+                        PanelView::Unit => self.unit_ui(ui, &mut nav),
                     });
             });
         match nav {
@@ -948,6 +968,10 @@ impl App {
             Nav::Cmd(c) => Some(c),
             Nav::FileOp(op, f) => {
                 self.start_file_op(op, &f);
+                None
+            }
+            Nav::NewUnit(car) => {
+                self.new_unit(car.as_deref());
                 None
             }
             Nav::CopyHubMod(root) => {
@@ -974,17 +998,18 @@ impl App {
     fn breadcrumb(&self, ui: &mut egui::Ui, nav: &mut Nav) {
         let c = theme::p();
         let mod_name = self.mod_root.as_deref().map(|r| self.mod_title(r));
-        let model_name = self
-            .model
-            .as_ref()
-            .and_then(|m| m.file.file_name())
-            .map(|n| n.to_string_lossy().into_owned());
+        let model_name = if self.view == PanelView::Unit {
+            self.unit.as_ref().and_then(|u| u.file.file_name())
+        } else {
+            self.model.as_ref().and_then(|m| m.file.file_name())
+        }
+        .map(|n| n.to_string_lossy().into_owned());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let up = match self.view {
                 PanelView::Mods => None,
                 PanelView::Models => Some(PanelView::Mods),
-                PanelView::Model => Some(PanelView::Models),
+                PanelView::Model | PanelView::Unit => Some(PanelView::Models),
             };
             if theme::button_ex(ui, "‹", theme::Kind::Normal, up.is_some())
                 .on_hover_text("Back up one level")
@@ -1016,8 +1041,9 @@ impl App {
             }
             if let Some(m) = &model_name {
                 ui.label(RichText::new("›").color(c.muted));
-                if crumb(ui, m, self.view == PanelView::Model) {
-                    *nav = Nav::To(PanelView::Model);
+                let here = matches!(self.view, PanelView::Model | PanelView::Unit);
+                if crumb(ui, m, here) {
+                    *nav = Nav::To(self.view);
                 }
             }
         });
@@ -1225,6 +1251,43 @@ impl App {
             });
             ui.add_space(4.0);
         }
+        let open_unit = self.unit.as_ref().map(|u| (u.file.clone(), u.is_dirty()));
+        if !self.mod_units.is_empty() || !read_only {
+            theme::section_label(ui, &format!("Multiple units ({})", self.mod_units.len()))
+                .on_hover_text("Fixed train sets sold as one vehicle (.mu.lua files)");
+            let content = root.join("content");
+            for u in &self.mod_units {
+                let name = u
+                    .file_name()
+                    .map(|n| n.to_string_lossy().trim_end_matches(".mu.lua").to_string())
+                    .unwrap_or_default();
+                let this = open_unit.as_ref().filter(|(f, _)| f == u);
+                let here = this.is_some() && self.view == PanelView::Unit;
+                let label = if this.is_some_and(|(_, dirty)| *dirty) {
+                    format!("{name} (unsaved changes)")
+                } else {
+                    name
+                };
+                let rel = u.strip_prefix(&content).unwrap_or(u).display().to_string();
+                if ui
+                    .selectable_label(here, label)
+                    .on_hover_text(rel)
+                    .clicked()
+                {
+                    *nav = Nav::Open(u.clone());
+                }
+            }
+            if !read_only
+                && theme::button(ui, "New multiple unit…")
+                    .on_hover_text(
+                        "Make a new .mu.lua (right-click a model for one that starts with it)",
+                    )
+                    .clicked()
+            {
+                *nav = Nav::NewUnit(None);
+            }
+            ui.add_space(6.0);
+        }
         theme::section_label(ui, &format!("Models ({})", models.len()));
         if models.is_empty() {
             ui.weak("No .mdl files under content/.");
@@ -1322,6 +1385,16 @@ impl App {
                     }
                     if ui.button("Rename…").clicked() {
                         *nav = Nav::FileOp(Op::Rename, m.path.clone());
+                        ui.close();
+                    }
+                    if ui
+                        .button("New multiple unit from this car…")
+                        .on_hover_text(
+                            "Start a .mu.lua beside this model, with it as the front car",
+                        )
+                        .clicked()
+                    {
+                        *nav = Nav::NewUnit(Some(m.path.clone()));
                         ui.close();
                     }
                 }
@@ -1433,6 +1506,168 @@ impl App {
 
     /// The open model, compact: its name, the materials a repaint touches, and the
     /// individual meshes folded away until asked for.
+    /// Open a `.mu.lua`: its panel on the left, the whole train in the preview.
+    fn open_unit(&mut self, path: &Path) {
+        if self.unit.as_ref().is_some_and(|u| u.file == path) {
+            // Already open (maybe with changes): just show it again.
+            self.model = None;
+            self.selection = Selection::None;
+            self.view = PanelView::Unit;
+            self.show_unit(false);
+            return;
+        }
+        if let Some(u) = self.unit.as_ref().filter(|u| u.is_dirty()) {
+            self.status = format!(
+                "{} has unsaved changes: open it and Save or Revert first.",
+                u.file.file_name().unwrap_or_default().to_string_lossy()
+            );
+            return;
+        }
+        if self
+            .mod_root
+            .as_deref()
+            .is_none_or(|r| !path.starts_with(r))
+        {
+            self.mod_root = tf3_formats::scene::mod_root_of(path);
+            self.refresh_workspace();
+        }
+        match UnitEditor::open(&self.ws, path, self.unit_read_only(path)) {
+            Ok(u) => {
+                self.unit = Some(u);
+                self.model = None;
+                self.selection = Selection::None;
+                self.view = PanelView::Unit;
+                self.cfg.add_recent(path);
+                self.save_config();
+                crashlog::set_open_files(vec![path.to_path_buf()]);
+                self.show_unit(false);
+                self.status = format!("Opened multiple unit {}", path.display());
+            }
+            Err(e) => self.status = format!("Couldn't open {}: {e}", path.display()),
+        }
+    }
+
+    /// Why the editor won't write this unit, if it won't.
+    fn unit_read_only(&self, path: &Path) -> Option<String> {
+        let protected = self
+            .cfg
+            .protected_dirs()
+            .iter()
+            .any(|d| path.starts_with(d))
+            || self.mod_root.as_deref().is_some_and(|r| self.is_hub_mod(r));
+        protected.then(|| {
+            "This is in the game or Mod Hub folder, which the editor never writes to. Copy the mod somewhere editable to change it.".to_string()
+        })
+    }
+
+    /// Start a new unit beside `car` (as its front car), or ask where.
+    fn new_unit(&mut self, car: Option<&Path>) {
+        let file = match car {
+            Some(c) => {
+                let stem = c
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "unit".into());
+                unit_panel::new_unit_path(c.parent().unwrap_or(Path::new(".")), &stem)
+            }
+            None => {
+                let start = self
+                    .mod_root
+                    .as_ref()
+                    .map(|r| r.join("content"))
+                    .unwrap_or_default();
+                let Some(mut f) = rfd::FileDialog::new()
+                    .set_directory(&start)
+                    .set_file_name("new_unit.mu.lua")
+                    .add_filter("Multiple unit", &["lua"])
+                    .save_file()
+                else {
+                    return;
+                };
+                if !tf3_formats::mu::is_mu_file(&f) {
+                    let name = f
+                        .file_name()
+                        .map(|n| n.to_string_lossy().trim_end_matches(".lua").to_string())
+                        .unwrap_or_else(|| "unit".into());
+                    f.set_file_name(format!("{name}.mu.lua"));
+                }
+                f
+            }
+        };
+        if let Some(why) = self.unit_read_only(&file) {
+            self.status = why;
+            return;
+        }
+        if let Some(u) = self.unit.as_ref().filter(|u| u.is_dirty()) {
+            self.status = format!(
+                "{} has unsaved changes: open it and Save or Revert first.",
+                u.file.file_name().unwrap_or_default().to_string_lossy()
+            );
+            return;
+        }
+        crashlog::action(format!("new multiple unit {}", file.display()));
+        self.unit = Some(UnitEditor::new(&self.ws, &file, car));
+        self.model = None;
+        self.selection = Selection::None;
+        self.view = PanelView::Unit;
+        self.show_unit(false);
+        self.status = format!("New multiple unit {}. Add cars, then Save.", file.display());
+    }
+
+    /// Put the open unit's train in the 3D preview.
+    fn show_unit(&mut self, keep_camera: bool) {
+        if let Some(u) = &self.unit {
+            let cars = u.consist(&self.ws);
+            self.viewport
+                .set_consist(self.ws.clone(), cars, keep_camera);
+        }
+    }
+
+    fn unit_ui(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
+        let models: Vec<(PathBuf, String)> = self
+            .mod_models
+            .as_ref()
+            .map(|(_, rows)| {
+                rows.iter()
+                    .map(|r| (r.path.clone(), r.rel.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let protected = self.cfg.protected_dirs();
+        let Some(u) = self.unit.as_mut() else { return };
+        match u.show(
+            ui,
+            &self.ws,
+            &models,
+            protected.clone(),
+            config::backup_dir(),
+        ) {
+            UnitEvent::None => {}
+            UnitEvent::Changed => self.show_unit(true),
+            UnitEvent::OpenModel(p) => *nav = Nav::Open(p),
+            UnitEvent::Status(s) => {
+                self.status = s;
+                // A first save makes a new file: list it.
+                if !self.mod_units.contains(&u.file) && u.file.is_file() {
+                    self.mod_units.push(u.file.clone());
+                    self.mod_units.sort();
+                }
+                self.show_unit(true);
+            }
+            UnitEvent::Discard => {
+                self.status = format!("Discarded the new unit {}", u.file.display());
+                self.unit = None;
+                self.viewport.clear();
+                *nav = Nav::To(PanelView::Models);
+            }
+            UnitEvent::ModelWritten => {
+                u.reload_cars(&self.ws, &protected);
+                self.status = "Changed the car's .mdl (the old one is backed up).".into();
+                self.viewport.refresh();
+            }
+        }
+    }
+
     fn model_summary(&mut self, ui: &mut egui::Ui) {
         let mut pending: Option<(Op, PathBuf)> = None;
         self.model_summary_inner(ui, &mut pending);
@@ -1667,7 +1902,7 @@ impl App {
     /// The 3D preview fills the middle of the window.
     fn preview_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            if self.model.is_none() {
+            if self.model.is_none() && self.unit.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
                     ui.heading("TF3 Model Editor");

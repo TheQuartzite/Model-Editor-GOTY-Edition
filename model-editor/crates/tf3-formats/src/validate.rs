@@ -135,6 +135,12 @@ pub fn validate(ws: &Workspace) -> Report {
     for f in files.iter().filter(|f| f.ends_with(".mtl")) {
         cx.check_mtl(f);
     }
+    for f in files
+        .iter()
+        .filter(|f| f.to_ascii_lowercase().ends_with(".mu.lua"))
+    {
+        cx.check_mu(f);
+    }
 
     // Materials and meshes nothing points to.
     for f in files
@@ -503,6 +509,50 @@ impl Ctx<'_> {
                 );
             }
             self.check_ref(rel, &src, m.span, &m.path, "material");
+        }
+    }
+
+    /// A multiple unit: every car must be a model that exists.
+    fn check_mu(&mut self, rel: &str) {
+        let display = format!("content/{rel}");
+        let Some(src) = self.read_lua(rel) else {
+            return;
+        };
+        let file = match crate::lua::LuaFile::parse(src.clone()) {
+            Ok(f) => f,
+            Err(e) => return self.parse_failed(rel, &src, &e),
+        };
+        let cars: Vec<(String, Span)> = file
+            .table()
+            .get_table("vehicles")
+            .map(|v| {
+                v.array()
+                    .filter_map(|n| n.as_table()?.get("name"))
+                    .filter_map(|n| Some((n.as_str()?.to_string(), n.span)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if cars.is_empty() {
+            self.report.push(
+                Severity::Error,
+                Some(&display),
+                None,
+                "this multiple unit has no cars (vehicles = { { name = \"car.mdl\", forward = true }, ... })",
+                None,
+            );
+        }
+        for (name, span) in cars {
+            if !name.to_ascii_lowercase().ends_with(".mdl") {
+                let (line, _) = line_col(&src, span.start);
+                self.report.push(
+                    Severity::Warning,
+                    Some(&display),
+                    Some(line),
+                    format!("car \"{name}\" doesn't end in .mdl"),
+                    None,
+                );
+            }
+            self.check_ref(rel, &src, span, &name, "car");
         }
     }
 

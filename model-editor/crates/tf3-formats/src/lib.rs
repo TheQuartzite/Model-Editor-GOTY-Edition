@@ -28,6 +28,7 @@ pub mod fileops;
 pub mod livery;
 pub mod lua;
 pub mod mdl;
+pub mod model_checks;
 pub mod modio;
 pub mod modjson;
 pub mod msh;

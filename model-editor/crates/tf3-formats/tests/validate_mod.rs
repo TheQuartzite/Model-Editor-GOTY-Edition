@@ -211,3 +211,76 @@ fn a_repaint_must_declare_its_dependency_and_can_be_checked_against_it() {
         .iter()
         .any(|i| i.severity == Severity::Info && i.message.contains("not checked")));
 }
+
+#[test]
+fn docs_checks_mesh_attributes_animations_and_mod_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    base_mod(root, "someone_bus");
+    write(
+        root,
+        "mod.json",
+        r#"{ "modId": "someone_bus", "revision": 1, "severityRemove": "None" }"#,
+    );
+    // A UV1 material on a mesh without uv1, and a node animation with bad keyframes.
+    write(
+        root,
+        "content/vehicle/bus/mat/glass.mtl",
+        r#"function data() return { params = {}, type = "PHYS_TRANSPARENT_UV1_OP" } end"#,
+    );
+    write(
+        root,
+        "content/vehicle/bus/msh/body_lod0.msh",
+        "function data() return { subMeshes = { {}, {} }, vertexAttr = { position = {}, uv0 = {} } } end",
+    );
+    write(
+        root,
+        "content/vehicle/bus/bus.mdl",
+        &MDL.replace(
+            "materials = { \"mat/body.mtl\", \"mat/glass.mtl\" } }",
+            "materials = { \"mat/body.mtl\", \"mat/glass.mtl\" }, animations = {
+                open = { type = \"FILE_REF\", params = { id = \"ani/open.ani\" } },
+                wave = { type = \"KEYFRAME\", params = { keyframes = { { time = 100 } } } } } }",
+        ),
+    );
+    write(
+        root,
+        "content/vehicle/bus/ani/open.ani",
+        "function data() return { times = { 0, 500 }, transfs = { { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 } } } end",
+    );
+    let r = validate(&Workspace::new(root));
+    let msgs: Vec<String> = r
+        .issues
+        .iter()
+        .map(|i| format!("{:?} {}", i.file, i.message))
+        .collect();
+    let has = |needle: &str| {
+        assert!(
+            msgs.iter().any(|m| m.contains(needle)),
+            "missing {needle:?} in {msgs:#?}"
+        )
+    };
+    has("requires missing mesh attribute uv1");
+    has("2 times but 1 transfs");
+    has("first keyframe is at 100 ms");
+    has("severityRemove is \"None\"");
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("ani/open.ani") && m.contains("transfs")),
+        "{msgs:#?}"
+    );
+}
+
+#[test]
+fn a_texture_only_mod_is_told_about_cosmetic() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    base_mod(root, "someone_paint");
+    fs::remove_file(root.join("content/vehicle/bus/bus.mdl")).unwrap();
+    let r = validate(&Workspace::new(root));
+    assert!(
+        r.issues.iter().any(|i| i.message.contains("cosmetic")),
+        "{:#?}",
+        r.issues
+    );
+}

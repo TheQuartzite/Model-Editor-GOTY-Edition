@@ -21,7 +21,6 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec
 use eframe::egui_wgpu;
 use tf3_formats::mdl::Mdl;
 use tf3_formats::scene::{self, ModelLocation, Scene};
-use tf3_formats::workspace::Workspace;
 
 use gpu::{
     Batch, CANVAS, CUTOUT, CanvasUpload, GREY, MeshData, TexSlot, Uniforms, Vertex, WrapCallback,
@@ -888,75 +887,12 @@ pub fn find_models(texture: &Path) -> Vec<PathBuf> {
 
 // ------------------------------------------------------------ loading
 
-/// The model editor's folder settings (game install, mods folders, Mod Hub),
-/// so the materials and textures the model borrows from elsewhere are found.
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct EditorConfig {
-    game_dir: Option<PathBuf>,
-    mods_dirs: Vec<PathBuf>,
-    hub_dirs: Vec<PathBuf>,
-    extra_mods: Vec<PathBuf>,
-}
-
-fn editor_config() -> EditorConfig {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let mut places = Vec::new();
-    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        places.push(x.join("tf3-model-editor/config.json"));
-    }
-    places.push(home.join(".config/tf3-model-editor/config.json"));
-    places.push(home.join(
-        ".var/app/io.github.thequartzite.TF3ModelEditor/config/tf3-model-editor/config.json",
-    ));
-    let mut cfg: EditorConfig = places
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
-    if cfg.game_dir.is_none() {
-        cfg.game_dir = tf3_formats::modio::steam_roots(&home)
-            .into_iter()
-            .flat_map(|r| {
-                ["Transport Fever 3", "TransportFever3"].map(|n| r.join("steamapps/common").join(n))
-            })
-            .find(|d| d.join("base/content").is_dir());
-    }
-    if cfg.mods_dirs.is_empty() {
-        cfg.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(&home);
-        if let Some(g) = &cfg.game_dir {
-            cfg.mods_dirs.push(g.join("mods"));
-        }
-    }
-    if cfg.hub_dirs.is_empty() {
-        cfg.hub_dirs = tf3_formats::modio::detect_dirs(&home);
-    }
-    cfg
-}
-
 fn load_model(file: &Path) -> Result<Loaded, String> {
     let text =
         std::fs::read_to_string(file).map_err(|e| format!("can't read {}: {e}", file.display()))?;
     let mdl = Mdl::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let cfg = editor_config();
-    let mut ws = Workspace::new(scene::mod_root_of(file).unwrap_or_default());
-    if let Some(g) = &cfg.game_dir {
-        ws.set_game_dir(g);
-    }
-    for m in &cfg.mods_dirs {
-        ws.add_mods_dir(m);
-    }
-    for h in &cfg.hub_dirs {
-        ws.add_hub_dir(h);
-    }
-    for r in &cfg.extra_mods {
-        ws.add_mod_root(r);
-    }
+    let cfg = crate::mods::EditorConfig::load();
+    let ws = cfg.workspace(scene::mod_root_of(file).as_deref());
     let loc = ModelLocation::find(&ws, file);
     let sc: Scene = scene::build(&ws, &loc, &mdl, 0);
     if sc.parts.is_empty() {

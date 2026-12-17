@@ -188,6 +188,10 @@ pub struct Settings {
     pub wrap_models: std::collections::BTreeMap<PathBuf, PathBuf>,
     pub wrap_flip_v: bool,
     pub wrap_open: bool,
+    /// The Mods list (left side) is showing.
+    pub mods_open: bool,
+    /// The mod whose textures the Mods list shows.
+    pub mods_selected: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -206,6 +210,8 @@ impl Default for Settings {
             wrap_models: Default::default(),
             wrap_flip_v: false,
             wrap_open: false,
+            mods_open: true,
+            mods_selected: None,
         }
     }
 }

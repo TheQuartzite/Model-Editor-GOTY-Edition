@@ -75,8 +75,10 @@ pub struct SceneMaterial {
     pub interior: bool,
     /// `map_metal_gloss_ao`: R metal, G gloss, B ambient occlusion.
     pub mga: Option<PathBuf>,
-    /// `map_cblend_dirt_rust`: where the colour blend, dirt and rust go
-    /// (read as R colour blend, G dirt, B rust: from TF2, unconfirmed for TF3).
+    /// `map_cblend_dirt_rust` (or `map_cblend`): R colour blend (where the player
+    /// can recolour), G dirt, B rust (the TF2 layout; unconfirmed for TF3). Used by
+    /// the icon maker's masks and, when asked for, the colour blend / dirt / rust
+    /// preview.
     pub cblend: Option<PathBuf>,
 }
 
@@ -922,7 +924,7 @@ pub fn build_for_gpu(
         if let Some(f) = &m.file {
             sc.watched.push((f.clone(), mtime(f)));
         }
-        for t in [&m.mga, &m.albedo, &m.cblend].into_iter().flatten() {
+        for t in [&m.mga, &m.albedo].into_iter().flatten() {
             if !wanted.contains(t) {
                 wanted.push(t.clone());
             }
@@ -957,15 +959,6 @@ pub fn build_for_gpu(
                 Err(e) => sc
                     .problems
                     .push(format!("material \"{}\" metal/gloss/AO: {e}", m.path)),
-            }
-        }
-        if let Some(want) = m.cblend.take() {
-            match &loaded[&want] {
-                Ok(actual) => m.cblend = Some(actual.clone()),
-                Err(e) => sc.problems.push(format!(
-                    "material \"{}\" colour blend / dirt / rust: {e}",
-                    m.path
-                )),
             }
         }
         if let Some(want) = m.albedo.take() {
@@ -1416,12 +1409,13 @@ fn load_material(
             Err(e) => problems.push(format!("material \"{written}\" metal/gloss/AO {e}")),
         }
     }
-    if let Some(t) = textures
+    if let Some(t) = ["map_cblend_dirt_rust", "map_cblend"]
         .iter()
-        .find(|t| t.map == "map_cblend_dirt_rust" || t.map == "map_cblend")
+        .find_map(|name| textures.iter().find(|t| t.map == *name))
     {
-        if let Ok(p) = find(ws, &file, mtl_at.as_ref(), &t.path) {
-            m.cblend = Some(p);
+        match find(ws, &file, mtl_at.as_ref(), &t.path) {
+            Ok(p) => m.cblend = Some(p),
+            Err(e) => problems.push(format!("material \"{written}\" recolour mask {e}")),
         }
     }
     m

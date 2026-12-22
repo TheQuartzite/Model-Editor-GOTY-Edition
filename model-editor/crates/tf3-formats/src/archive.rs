@@ -26,10 +26,7 @@ pub fn cache_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("TF3ME_UNPACK_DIR") {
         return PathBuf::from(d);
     }
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+    platform::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("tf3-model-editor")
         .join("unpacked")

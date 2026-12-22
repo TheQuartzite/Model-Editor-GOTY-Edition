@@ -1,5 +1,8 @@
-//! Malen.org: a Paint.NET-style image editor for Linux, tuned for making
+//! Malen.org: a Paint.NET-style image editor for Linux and Windows, tuned for making
 //! Transport Fever 3 textures.
+
+// No console window behind the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod adjust;
 mod app;
@@ -28,12 +31,9 @@ use std::path::PathBuf;
 pub const APP_ID: &str = "io.github.thequartzite.Malen";
 
 /// Where crash logs go: $XDG_STATE_HOME/malen (inside the Flatpak this is
-/// ~/.var/app/io.github.thequartzite.Malen/.local/state/malen).
+/// ~/.var/app/io.github.thequartzite.Malen/.local/state/malen), or %LOCALAPPDATA%\malen on Windows.
 pub fn crash_log_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(std::env::temp_dir);
+    let base = platform::state_dir().unwrap_or_else(std::env::temp_dir);
     base.join("malen")
 }
 
@@ -92,7 +92,16 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(app::MalenApp::new(cc, files)))),
     );
-    // "Restart now" after an update: start the new AppImage.
+    // "Restart now" after an update: start the new version.
     updater::relaunch_if_requested();
+    // There's no console to print the reason on when Windows can't open the window.
+    #[cfg(windows)]
+    if let Err(e) = &r {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Malen.org couldn't start")
+            .set_description(format!("{e}\n\nUpdating the graphics driver often helps."))
+            .show();
+    }
     r
 }

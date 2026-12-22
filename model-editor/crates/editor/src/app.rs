@@ -407,7 +407,7 @@ impl App {
             Cmd::OpenCrashLogs => {
                 let dir = crashlog::default_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                open_with_system(&dir);
+                platform::open(&dir);
             }
             Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -567,7 +567,8 @@ impl App {
             self.status = "Set the art app command in Settings first.".into();
             return;
         }
-        let mut parts: Vec<&str> = cmd.split_whitespace().collect();
+        let words = command_words(&cmd);
+        let mut parts: Vec<&str> = words.iter().map(String::as_str).collect();
         // Inside the Flatpak sandbox, start the art app on the host.
         if std::env::var_os("FLATPAK_ID").is_some() {
             parts.splice(0..0, ["flatpak-spawn", "--host"]);
@@ -794,7 +795,7 @@ impl App {
                         );
                         ui.monospace(log.display().to_string());
                         if theme::button(ui, "Open log").clicked() {
-                            open_with_system(&log);
+                            platform::open(&log);
                         }
                         if theme::button(ui, "Dismiss").clicked() {
                             self.cfg.last_seen_crash = Some(log.clone());
@@ -1318,7 +1319,11 @@ impl App {
                 } else {
                     name
                 };
-                let rel = u.strip_prefix(&content).unwrap_or(u).display().to_string();
+                let rel = u
+                    .strip_prefix(&content)
+                    .unwrap_or(u)
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 if ui
                     .selectable_label(here, label)
                     .on_hover_text(rel)
@@ -2662,7 +2667,11 @@ impl App {
                                 egui::TextEdit::multiline(&mut form.hub_dirs)
                                     .desired_rows(2)
                                     .desired_width(300.0)
-                                    .hint_text("~/mod.io/common/10640/mods"),
+                                    .hint_text(if cfg!(windows) {
+                                        r"C:\Users\Public\mod.io\10640\mods"
+                                    } else {
+                                        "~/mod.io/common/10640/mods"
+                                    }),
                             );
                             if ui.button("Add folder…").clicked() {
                                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
@@ -2693,10 +2702,21 @@ impl App {
                         ui.text_edit_singleline(&mut form.author);
                         ui.end_row();
                         ui.label("Art app command");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut form.art_app)
-                                .hint_text("e.g. flatpak run org.example.ArtApp"),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut form.art_app).hint_text(
+                                if cfg!(windows) {
+                                    r"e.g. C:\Tools\Malen.org.exe"
+                                } else {
+                                    "e.g. flatpak run org.example.ArtApp"
+                                },
+                            ));
+                            if cfg!(windows) && theme::button(ui, "Browse…").clicked() {
+                                let pick = rfd::FileDialog::new().add_filter("Programs", &["exe"]);
+                                if let Some(f) = pick.pick_file() {
+                                    form.art_app = f.display().to_string();
+                                }
+                            }
+                        });
                         ui.end_row();
                     });
                 ui.add_space(6.0);
@@ -2989,7 +3009,7 @@ fn model_rows(root: &Path, models: Vec<PathBuf>) -> Vec<ModelRow> {
         .into_iter()
         .map(|m| {
             let rel = m.strip_prefix(&content).unwrap_or(&m).to_path_buf();
-            let rel_s = rel.to_string_lossy().into_owned();
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
             ModelRow {
                 stem: m
                     .file_stem()
@@ -3203,6 +3223,31 @@ fn w_root_changed(w: &DepsWindow, ws: &Workspace) -> bool {
     w.mod_root() != ws.current.root.as_path()
 }
 
+/// Splits the art app command into the program and its arguments. Quotes keep
+/// words together, and a path to an existing program may have spaces without
+/// them, e.g. `C:\Program Files\paint.net\paintdotnet.exe`.
+fn command_words(cmd: &str) -> Vec<String> {
+    if Path::new(cmd).is_file() {
+        return vec![cmd.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for c in cmd.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => out.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(word);
+    out.retain(|w| !w.is_empty());
+    out
+}
+
 fn describe_path(p: &str) -> String {
     match ResPath::parse(p) {
         Ok(r) => format!(
@@ -3218,7 +3263,21 @@ fn describe_path(p: &str) -> String {
     }
 }
 
-/// Open a file or folder with the desktop's default app (works inside Flatpak).
-fn open_with_system(p: &Path) {
-    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+#[cfg(test)]
+mod tests {
+    use super::command_words;
+
+    #[test]
+    fn art_app_commands_split_into_words() {
+        assert_eq!(command_words("flatpak run a.b"), ["flatpak", "run", "a.b"]);
+        assert_eq!(
+            command_words(r#""C:\Program Files\Malen.exe"  --new"#),
+            [r"C:\Program Files\Malen.exe", "--new"]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("my paint app.exe");
+        std::fs::write(&app, "").unwrap();
+        let app = app.display().to_string();
+        assert_eq!(command_words(&app), [app.as_str()]);
+    }
 }

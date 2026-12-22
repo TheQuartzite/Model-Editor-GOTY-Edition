@@ -26,6 +26,8 @@ pub struct MalenApp {
     pub dialog: Option<Dialog>,
     pub drag: Option<Drag>,
     pub clipboard: Option<RgbaImage>,
+    /// The V key was seen going down (see `paste_pressed`).
+    v_seen: bool,
     pub status: Option<(String, f64)>,
     pub checker: Option<egui::TextureHandle>,
     pub quit_confirmed: bool,
@@ -74,6 +76,7 @@ impl MalenApp {
             font_samples: Default::default(),
             shift: false,
             clipboard: None,
+            v_seen: false,
             status: None,
             checker: None,
             quit_confirmed: false,
@@ -760,7 +763,37 @@ impl MalenApp {
 
     // ------------------------------------------------------------ frame
 
+    /// Whether Ctrl+V was pressed. egui turns the plain copy, cut and paste
+    /// keys into events of their own, and sends nothing at all for a paste
+    /// when the system clipboard has nothing it can read. Malen's copied
+    /// pixels aren't on that clipboard, so a V that is let go without having
+    /// been seen going down counts as well.
+    fn paste_pressed(&mut self, ctx: &egui::Context) -> bool {
+        let mut paste = false;
+        ctx.input(|i| {
+            for e in &i.events {
+                match e {
+                    egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
+                        paste = true;
+                        self.v_seen = true;
+                    }
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed,
+                        ..
+                    } => {
+                        paste |= !pressed && !self.v_seen;
+                        self.v_seen = *pressed;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        paste
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        let paste = self.paste_pressed(ctx);
         if self.dialog.is_some() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.cancel_dialog();
@@ -774,6 +807,7 @@ impl MalenApp {
         // Exact modifier match (from the key event itself), so Ctrl+N and
         // Ctrl+Shift+N are different shortcuts.
         let k = |m: Modifiers, key: Key| ctx.input_mut(|i| take_key(i, m, key));
+        let happened = |e: egui::Event| ctx.input(|i| i.events.contains(&e));
 
         // Most specific first so Ctrl+Shift+S isn't taken as Ctrl+S.
         if k(cs, Key::S) {
@@ -810,17 +844,17 @@ impl MalenApp {
         }
         if k(cs, Key::C) {
             self.copy(true);
-        } else if k(cmd, Key::C) {
+        } else if !in_box && happened(egui::Event::Copy) {
             self.copy(false);
         }
-        if k(cmd, Key::X) && self.copy(false) {
+        if !in_box && happened(egui::Event::Cut) && self.copy(false) {
             self.erase_selection();
         }
         if k(cs, Key::V) {
             self.paste_new_layer();
         } else if k(cmd | Modifiers::ALT, Key::V) {
             self.paste_new_image();
-        } else if k(cmd, Key::V) {
+        } else if paste && !in_box && self.clipboard.is_some() {
             self.paste_new_layer();
         }
         if !in_box && k(cmd, Key::A) {

@@ -398,6 +398,10 @@ Before anything is written the window lists every change:
 - When the file lands in another folder, the relative paths **inside it** (a
   material's `tex/…`, a model's `mat/…`) are rewritten so they still find the same
   files.
+- **A name that already exists** isn't refused or overwritten: the window offers
+  **Use existing**, which points the same paths at that file instead (a rename
+  repoints every user of the old file, a material copy only the open model). The
+  old file stays unless you tick **Also delete …**.
 
 Files that change are backed up first, a renamed file's old copy too, and
 **Undo** in the status bar puts everything back. Only loose files of a mod you can

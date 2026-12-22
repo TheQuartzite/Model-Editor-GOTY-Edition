@@ -701,7 +701,7 @@ impl ModelEditWindow {
             Some((dir, _)) => format!("{dir}/{name}"),
             None => name.clone(),
         };
-        let mut plan = match fileops::plan(ws, Op::Copy, &self.file, &to, &[], &[]) {
+        let mut plan = match fileops::plan(ws, Op::Copy, &self.file, &to, &[], &[], false) {
             Ok(p) => p,
             Err(e) => {
                 self.message = Some((false, format!("Couldn't make the copy: {e}")));

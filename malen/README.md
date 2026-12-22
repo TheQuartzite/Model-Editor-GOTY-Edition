@@ -76,8 +76,11 @@ you paint.
 - **Hover the model** and a crosshair shows that spot on the canvas. **Hover
   the canvas** and dots show where that pixel ends up on the model (hollow
   dots are on the far side).
+- Each material in the list has two boxes: the left one shows or hides its
+  parts, the right one puts the open image on them. **Only this image** hides
+  everything that doesn't show the open image; **Show all** brings it back.
 - Drag to turn, right-drag to move, scroll to zoom, double-click to frame.
-- **Flip V** reads the texture upside down, in case the image is flipped
+- **Flip V** reads the open image upside down (the model's other textures are never flipped), in case the image is flipped
   compared with the game.
 - Models are read with the model editor's own code, and the editor's folder
   settings (game install, mods folders, Mod Hub) are used to find textures

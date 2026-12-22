@@ -29,6 +29,13 @@ pub struct Vertex {
     pub flags: u32,
 }
 
+const EMPTY_VERTEX: Vertex = Vertex {
+    pos: [0.0; 3],
+    nrm: [0.0; 3],
+    uv: [0.0; 2],
+    flags: 0,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TexSlot {
     Canvas,
@@ -152,7 +159,8 @@ struct VOut {
 
 fn shade(i: VOut, front: bool) -> vec4<f32> {
     var uv = i.uv;
-    if (u.params.x > 0.5) { uv.y = 1.0 - uv.y; }
+    // Flip V is for the open image only; the model's own textures are read from disk as the game reads them.
+    if (u.params.x > 0.5 && (i.flags & 4u) != 0u) { uv.y = 1.0 - uv.y; }
     let s = textureSample(tex, samp, uv);
     var c = s;
     let canvas = (i.flags & 4u) != 0u;
@@ -602,7 +610,12 @@ impl CallbackTrait for WrapCallback {
             Some(m) if gpu.mesh.as_ref().is_none_or(|g| g.id != m.id) => {
                 let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("wrap vertices"),
-                    contents: bytemuck::cast_slice(&m.vertices),
+                    // Never empty: wgpu refuses empty buffers (everything may be hidden).
+                    contents: if m.vertices.is_empty() {
+                        bytemuck::bytes_of(&EMPTY_VERTEX)
+                    } else {
+                        bytemuck::cast_slice(&m.vertices)
+                    },
                     usage: wgpu::BufferUsages::VERTEX,
                 });
                 let textures = m
@@ -690,7 +703,7 @@ impl CallbackTrait for WrapCallback {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let Some(mesh) = &gpu.mesh {
+        if let Some(mesh) = gpu.mesh.as_ref().filter(|m| !m.batches.is_empty()) {
             pass.set_bind_group(0, &gpu.uniform_bind, &[]);
             pass.set_vertex_buffer(0, mesh.vbuf.slice(..));
             for transparent in [false, true] {

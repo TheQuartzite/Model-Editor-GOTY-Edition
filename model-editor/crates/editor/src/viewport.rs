@@ -179,6 +179,9 @@ struct IconsUi {
 const INTRO_WIRE: f64 = 0.7;
 const INTRO_SOLID_START: f64 = 0.45;
 const INTRO_SOLID: f64 = 0.85;
+/// How much brighter icons are lit than the preview, to match the official
+/// editor's pictures.
+const ICON_EXPOSURE: f32 = 1.35;
 /// Most lights the shader takes at once.
 const MAX_LAMPS: usize = 16;
 
@@ -820,6 +823,7 @@ impl Viewport {
                 highlight: highlight.clone(),
                 time: ui.input(|i| i.time) as f32,
                 see_through: false,
+                exposure: 1.0,
                 mask: false,
             };
             if highlight != &Highlight::None {
@@ -1275,8 +1279,10 @@ impl Viewport {
             labels: false,
             ..ViewSettings::default()
         };
+        // From the front, on the camera's side, and high: the side the icons
+        // show is fully lit.
         let sun = {
-            let v = [0.35f32, 0.55, 0.76];
+            let v = [0.35f32, -0.55, 0.76];
             let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
             v.map(|x| x / l)
         };
@@ -1303,6 +1309,7 @@ impl Viewport {
             label_pose: None,
             see_through: true,
             mask,
+            exposure: ICON_EXPOSURE,
         }
     }
 
@@ -1418,8 +1425,19 @@ impl Viewport {
         let file = loc.file.clone();
         let stem = icons::stem(&file);
         let dir = icons::icons_dir(&file);
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let family = Family::guess(&file, &text);
         self.icons.written.clear();
-        for (kind, img) in pics {
+        for (kind, mut img) in pics {
+            // Rail vehicles stand on a strip of track, as in the official icons.
+            if family.has_track() && kind != IconKind::Store {
+                let scale = img.height as f32 / icons::small_height(family) as f32;
+                icons::add_track(
+                    &mut img,
+                    icons::ground_px(family, scale) as u32,
+                    kind.is_mask(),
+                );
+            }
             let path = dir.join(kind.file_name(&stem));
             if let Err(e) = icons::save(&path, &img) {
                 crashlog::action(format!("icons: {e}"));
@@ -1444,7 +1462,6 @@ impl Viewport {
                 .written
                 .push((kind, tex, path, [img.width, img.height]));
         }
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
         for (k, value) in icons::overridden_fields(&text, &stem) {
             self.icons.notes.push(format!(
                 "The model sets {} = \"{value}\", so the game shows that file, not the new {}. Remove the line to use the new one.",
@@ -1553,12 +1570,12 @@ impl Viewport {
     }
 }
 
-/// An orthographic side view from the right-hand side (+Y), the front (+X)
-/// on the left like the base game's icons.
+/// An orthographic side view from the -Y side, the front (+X) on the right,
+/// the side the official editor's icons show.
 fn side_camera(v: &icons::SideView, lo: [f32; 3], hi: [f32; 3]) -> ([f32; 16], [f32; 3]) {
     let depth = (hi[1] - lo[1]).max(1.0);
-    let eye = [v.centre_x, hi[1] + 50.0, v.centre_z];
-    let view = look_at(eye, [v.centre_x, hi[1] + 49.0, v.centre_z], [0.0, 0.0, 1.0]);
+    let eye = [v.centre_x, lo[1] - 50.0, v.centre_z];
+    let view = look_at(eye, [v.centre_x, lo[1] - 49.0, v.centre_z], [0.0, 0.0, 1.0]);
     let (hw, hh) = (
         v.width as f32 * 0.5 * v.m_per_px,
         v.height as f32 * 0.5 * v.m_per_px,
@@ -1567,65 +1584,58 @@ fn side_camera(v: &icons::SideView, lo: [f32; 3], hi: [f32; 3]) -> ([f32; 16], [
     (mul(&proj, &view), eye)
 }
 
-/// A three-quarter perspective view from the front-right, with the model
-/// filling the picture.
+/// A three-quarter perspective view like the official editor's store picture:
+/// the front (+X) on the right, the -Y side receding to the left, from a little
+/// above the roof line and close enough that the model fills the picture.
 fn store_camera(lo: [f32; 3], hi: [f32; 3], aspect: f32) -> ([f32; 16], [f32; 3]) {
-    let (yaw, pitch, fov) = (0.7f32, 0.25f32, 30f32.to_radians());
+    let (yaw, pitch, fov) = (-0.45f32, 0.05f32, 40f32.to_radians());
     let dir = [
         pitch.cos() * yaw.cos(),
         pitch.cos() * yaw.sin(),
         pitch.sin(),
     ];
-    let mut target = [0, 1, 2].map(|k| (lo[k] + hi[k]) * 0.5);
+    let target = [0, 1, 2].map(|k| (lo[k] + hi[k]) * 0.5);
     let radius = (0..3)
         .map(|k| (hi[k] - lo[k]).powi(2))
         .sum::<f32>()
         .sqrt()
         .max(0.5)
         * 0.5;
-    let mut dist = radius / (fov * 0.5).sin();
     let corners: Vec<[f32; 3]> = (0..8)
         .map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] }))
         .collect();
     let make = |target: [f32; 3], dist: f32| {
         let eye = [0, 1, 2].map(|k| target[k] + dir[k] * dist);
-        let near = (dist - radius * 1.5).max(dist * 0.01).max(0.01);
+        let near = (dist * 0.02).max(0.01);
         let vp = mul(
             &perspective(fov, aspect, near, dist + radius * 2.0 + 10.0),
             &look_at(eye, target, [0.0, 0.0, 1.0]),
         );
         (vp, eye)
     };
-    // Centre the box on screen and zoom until it nearly fills the picture.
-    for _ in 0..6 {
-        let (vp, _) = make(target, dist);
-        let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for c in &corners {
-            let p: [f32; 4] = std::array::from_fn(|r| {
-                vp[r] * c[0] + vp[4 + r] * c[1] + vp[8 + r] * c[2] + vp[12 + r]
-            });
-            let (x, y) = (p[0] / p[3], p[1] / p[3]);
-            x0 = x0.min(x);
-            x1 = x1.max(x);
-            y0 = y0.min(y);
-            y1 = y1.max(y);
-        }
-        // Move the target by the off-centre amount, in world units at its distance.
-        let half_h = dist * (fov * 0.5).tan();
-        let (cx, cy) = ((x0 + x1) * 0.5 * half_h * aspect, (y0 + y1) * 0.5 * half_h);
-        let right = [-yaw.sin(), yaw.cos(), 0.0];
-        let up = [
-            -pitch.sin() * yaw.cos(),
-            -pitch.sin() * yaw.sin(),
-            pitch.cos(),
-        ];
-        for k in 0..3 {
-            target[k] += right[k] * cx + up[k] * cy;
-        }
-        let fill = ((x1 - x0) * 0.5).max((y1 - y0) * 0.5);
-        dist *= (fill / 0.86).clamp(0.3, 3.0);
+    // From a fixed distance (close, for the official pictures' strong
+    // perspective), zoom and shift the picture itself so the box's corners
+    // just fit: exact, where moving the camera to fit is not.
+    let (vp, eye) = make(target, radius * 2.2);
+    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for c in &corners {
+        let p: [f32; 4] = std::array::from_fn(|r| {
+            vp[r] * c[0] + vp[4 + r] * c[1] + vp[8 + r] * c[2] + vp[12 + r]
+        });
+        let w = p[3].max(1e-4);
+        x0 = x0.min(p[0] / w);
+        x1 = x1.max(p[0] / w);
+        y0 = y0.min(p[1] / w);
+        y1 = y1.max(p[1] / w);
     }
-    make(target, dist)
+    let s = 0.95 / ((x1 - x0) * 0.5).max((y1 - y0) * 0.5).max(1e-4);
+    let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let mut crop = IDENTITY_F32;
+    crop[0] = s;
+    crop[5] = s;
+    crop[12] = -s * cx;
+    crop[13] = -s * cy;
+    (mul(&crop, &vp), eye)
 }
 
 fn centered_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
@@ -1668,6 +1678,9 @@ struct Reveal {
 
 #[derive(Clone)]
 struct Frame {
+    /// Brightness of sunlit surfaces (1 for the preview; icons are brighter,
+    /// like the official editor's).
+    exposure: f32,
     /// Unit vector towards the sun.
     sun: [f32; 3],
     lamps: Arc<Vec<Lamp>>,
@@ -2492,7 +2505,7 @@ impl Renderer {
                 if f.lights.night || f.view.is_night() {
                     0.22
                 } else {
-                    f.view.daylight()
+                    f.view.daylight() * f.exposure
                 },
             );
             let tex_of = |p: &GpuPart| {

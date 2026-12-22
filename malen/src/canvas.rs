@@ -14,7 +14,8 @@ use crate::doc::Doc;
 use crate::paint::{self, BrushShape, GradientInk, Ink, Stroke as PaintStroke};
 use crate::selection::{self, Mask, SelectMode};
 use crate::settings::{GradientMode, PaintMode, SampleFrom, Tool};
-use crate::shapes::{self, Grab, PendingShape, ShapeBox, ShapeLook};
+use crate::shapes::{self, Grab, PendingShape, Preview, ShapeBox, ShapeLook};
+use crate::text_tool::{TextGrab, TextOrigin};
 
 pub enum Drag {
     Stroke {
@@ -62,6 +63,12 @@ pub enum Drag {
         /// This drag created the shape: a click without dragging drops it.
         created: bool,
     },
+    /// Moving, turning, resizing or selecting in the text being typed.
+    TextEdit {
+        doc: usize,
+        grab: TextGrab,
+        from: TextOrigin,
+    },
     Pan {
         last: Pos2,
     },
@@ -76,7 +83,8 @@ impl Drag {
             | Drag::Gradient { doc, .. }
             | Drag::MovePixels { doc, .. }
             | Drag::MoveSelection { doc, .. }
-            | Drag::ShapeEdit { doc, .. } => Some(*doc),
+            | Drag::ShapeEdit { doc, .. }
+            | Drag::TextEdit { doc, .. } => Some(*doc),
             Drag::Pan { .. } => None,
         }
     }
@@ -248,6 +256,12 @@ impl MalenApp {
                         let pan = button == PointerButton::Middle || space || tool == Tool::Pan;
                         if pan {
                             self.drag = Some(Drag::Pan { last: pos });
+                        } else if tool == Tool::Text {
+                            // A click that closes the font list isn't for the image.
+                            if !egui::Popup::is_any_open(&ctx) {
+                                let right = button == PointerButton::Secondary;
+                                self.text_press(idx, right, pos, rect, m.shift, &ctx);
+                            }
                         } else if button != PointerButton::Middle {
                             self.begin(idx, tool, button == PointerButton::Secondary, pos, rect, m);
                         }
@@ -276,7 +290,15 @@ impl MalenApp {
             self.finish_drag();
         }
 
+        if resp.double_clicked() && tool == Tool::Text {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.text_select_word(rect, p);
+            }
+        }
+
         self.draw_pending_shape();
+        self.draw_pending_text();
+        self.focus_text(ui, resp.id);
 
         // ---- overlays
         let Some(doc) = self.docs.get_mut(idx) else {
@@ -286,11 +308,14 @@ impl MalenApp {
         if let Some(d) = &self.drag {
             draw_drag_preview(&painter, doc, rect, d);
         }
-        if let Some(ps) = self.shape.as_ref().filter(|s| s.doc == idx) {
+        if let Some(ps) = self.shape.as_ref().filter(|s| s.preview.doc == idx) {
             draw_shape_handles(&painter, doc, rect, ps, self.settings.tools.shape.is_line());
         }
+        self.draw_text_overlay(ui, &painter, rect);
+        let doc = &self.docs[idx];
         if let Some(p) = pointer.filter(|p| rect.contains(*p)) {
             match tool {
+                Tool::Text => ctx.set_cursor_icon(self.text_cursor(rect, p)),
                 Tool::Shapes => {
                     let grab = match &self.drag {
                         Some(Drag::ShapeEdit { grab, .. }) => Some(*grab),
@@ -545,17 +570,10 @@ impl MalenApp {
                 let line = self.settings.tools.shape.is_line();
                 let at = snap(ip, line);
                 self.shape = Some(PendingShape {
-                    doc: idx,
-                    layer: doc.state.active,
-                    layer_count: doc.state.layers.len(),
-                    history_id: doc.history.current_id(),
-                    before: doc.history.current().layers[doc.state.active]
-                        .pixels
-                        .clone(),
+                    preview: Preview::new(idx, doc),
                     bx: ShapeBox::from_corners(at, at),
                     swap: secondary,
                     drawn: None,
-                    area: None,
                 });
                 self.drag = Some(Drag::ShapeEdit {
                     doc: idx,
@@ -569,6 +587,7 @@ impl MalenApp {
                 let z = crate::doc::zoom_step(doc.view.zoom, !secondary);
                 doc.zoom_to(z, p - rect.min);
             }
+            Tool::Text => {} // `text_press` handled it.
             Tool::Pan => {}
         }
     }
@@ -586,6 +605,11 @@ impl MalenApp {
             return;
         };
         let ip = doc.screen_to_image(rect.min, p);
+        if let Drag::TextEdit { grab, from, .. } = drag {
+            let (grab, from) = (*grab, *from);
+            self.text_drag(grab, from, ip, self.shift);
+            return;
+        }
         match drag {
             Drag::ShapeEdit {
                 grab, start, orig, ..
@@ -666,7 +690,7 @@ impl MalenApp {
                     doc.state.selection = Some(Arc::new(sel.offset(off.0, off.1)));
                 }
             }
-            Drag::Pan { .. } => {}
+            Drag::TextEdit { .. } | Drag::Pan { .. } => {}
         }
     }
 
@@ -753,14 +777,17 @@ impl MalenApp {
                     self.cancel_shape();
                 }
             }
-            Drag::Pan { .. } => {}
+            Drag::TextEdit { .. } | Drag::Pan { .. } => {}
         }
     }
 
     /// What a press at screen point `p` would grab on the waiting shape.
     fn shape_hit(&self, rect: Rect, p: Pos2) -> Option<Grab> {
-        let ps = self.shape.as_ref().filter(|s| s.doc == self.current)?;
-        let doc = self.docs.get(ps.doc)?;
+        let ps = self
+            .shape
+            .as_ref()
+            .filter(|s| s.preview.doc == self.current)?;
+        let doc = self.docs.get(ps.preview.doc)?;
         let line = self.settings.tools.shape.is_line();
         for (h, hp) in handle_points(doc, rect, &ps.bx, line) {
             if hp.distance(p) <= 8.0 {
@@ -781,31 +808,35 @@ impl MalenApp {
             .then_some(Grab::Move)
     }
 
-    pub fn shape_look(&self, swap: bool, channel: Option<usize>) -> ShapeLook {
-        let ts = &self.settings.tools;
-        let ink = |c: [u8; 4]| match channel {
+    /// How shapes and text put `c` on the layer, or on the one channel shown.
+    pub fn paint_ink(&self, c: [u8; 4], channel: Option<usize>) -> Ink {
+        match channel {
             Some(ch) => Ink::Channel {
                 ch,
                 value: adjust::luma(c),
             },
-            None if ts.paint_mode == PaintMode::Overwrite => Ink::Overwrite(c),
+            None if self.settings.tools.paint_mode == PaintMode::Overwrite => Ink::Overwrite(c),
             None => Ink::Color(c),
-        };
+        }
+    }
+
+    pub fn shape_look(&self, swap: bool, channel: Option<usize>) -> ShapeLook {
+        let ts = &self.settings.tools;
         ShapeLook {
             kind: ts.shape,
             style: ts.shape_style,
             width: ts.shape_width,
             radius: ts.shape_radius,
             antialias: ts.antialias,
-            line_ink: ink(self.ink_color(swap)),
-            fill_ink: ink(self.ink_color(!swap)),
+            line_ink: self.paint_ink(self.ink_color(swap), channel),
+            fill_ink: self.paint_ink(self.ink_color(!swap), channel),
         }
     }
 
     /// Draw the waiting shape onto its layer if it or its options changed.
     fn draw_pending_shape(&mut self) {
         let Some(ps) = &self.shape else { return };
-        let Some(doc) = self.docs.get(ps.doc) else {
+        let Some(doc) = self.docs.get(ps.preview.doc) else {
             return;
         };
         let look = self.shape_look(ps.swap, doc.channel_view.channel());
@@ -813,17 +844,11 @@ impl MalenApp {
         if ps.drawn == Some((ps.bx, look)) {
             return;
         }
-        let doc = &mut self.docs[ps.doc];
-        let sel = doc.state.selection.clone();
-        let Some(layer) = doc.state.layers.get_mut(ps.layer) else {
-            return;
-        };
-        let pixels = Arc::make_mut(&mut layer.pixels);
-        let area = shapes::render(&ps.before, pixels, sel.as_deref(), &ps.bx, &look, ps.area);
-        if let Some(r) = shapes::union(area, ps.area) {
-            doc.redraw(r);
-        }
-        ps.area = area;
+        let bx = ps.bx;
+        ps.preview
+            .draw(&mut self.docs[ps.preview.doc], |before, layer, sel, old| {
+                shapes::render(before, layer, sel, &bx, &look, old)
+            });
         ps.drawn = Some((ps.bx, look));
     }
 
@@ -835,12 +860,7 @@ impl MalenApp {
             self.drag = None;
         }
         let name = self.settings.tools.shape.name();
-        if let Some(doc) = self.docs.get_mut(ps.doc) {
-            // If something else already recorded a step, the shape went in with it.
-            if doc.history.current_id() == ps.history_id && ps.area.is_some() {
-                doc.commit(name);
-            }
-        }
+        ps.preview.place(&mut self.docs, name);
     }
 
     /// Throw the waiting shape away.
@@ -849,26 +869,14 @@ impl MalenApp {
         if matches!(self.drag, Some(Drag::ShapeEdit { .. })) {
             self.drag = None;
         }
-        if let Some(doc) = self.docs.get_mut(ps.doc) {
-            if doc.history.current_id() == ps.history_id {
-                doc.revert();
-            }
-        }
+        ps.preview.discard(&mut self.docs);
     }
 
     /// Place the waiting shape once you leave it: another tool, another
     /// image, another layer, or a dialog.
     pub fn shape_upkeep(&mut self) {
         let Some(ps) = &self.shape else { return };
-        let gone = match self.docs.get(ps.doc) {
-            None => true,
-            Some(doc) => {
-                ps.doc != self.current
-                    || doc.state.active != ps.layer
-                    || doc.state.layers.len() != ps.layer_count
-                    || doc.history.current_id() != ps.history_id
-            }
-        };
+        let gone = ps.preview.is_stale(&self.docs, self.current);
         if gone || self.settings.tool != Tool::Shapes || self.dialog.is_some() {
             self.commit_shape();
         }
@@ -976,7 +984,7 @@ fn handle_points(doc: &Doc, rect: Rect, b: &ShapeBox, line: bool) -> Vec<(Grab, 
 
 /// Screen point `u` of the box, pushed a few pixels outwards so the
 /// frame and handles don't hide a thin outline.
-fn frame_point(doc: &Doc, rect: Rect, b: &ShapeBox, u: (f32, f32)) -> Pos2 {
+pub fn frame_point(doc: &Doc, rect: Rect, b: &ShapeBox, u: (f32, f32)) -> Pos2 {
     const PAD: f32 = 5.0;
     let p = doc.image_to_screen(rect.min, b.at(u));
     let sx = if b.hw < 0.0 { -1.0 } else { 1.0 };
@@ -986,7 +994,7 @@ fn frame_point(doc: &Doc, rect: Rect, b: &ShapeBox, u: (f32, f32)) -> Pos2 {
 }
 
 /// The round handle sticking out above the shape's top edge.
-fn rotate_handle(doc: &Doc, rect: Rect, b: &ShapeBox) -> Pos2 {
+pub fn rotate_handle(doc: &Doc, rect: Rect, b: &ShapeBox) -> Pos2 {
     let top = frame_point(doc, rect, b, (0.0, -1.0));
     let c = doc.image_to_screen(rect.min, b.c);
     let up = b.rot((0.0, -1.0));
@@ -998,7 +1006,7 @@ fn rotate_handle(doc: &Doc, rect: Rect, b: &ShapeBox) -> Pos2 {
     top + dir * 24.0
 }
 
-fn resize_cursor(doc: &Doc, rect: Rect, b: &ShapeBox, h: (i8, i8)) -> egui::CursorIcon {
+pub fn resize_cursor(doc: &Doc, rect: Rect, b: &ShapeBox, h: (i8, i8)) -> egui::CursorIcon {
     let hp = frame_point(doc, rect, b, (h.0 as f32, h.1 as f32));
     let c = doc.image_to_screen(rect.min, b.c);
     let d = hp - c;
@@ -1015,6 +1023,47 @@ fn resize_cursor(doc: &Doc, rect: Rect, b: &ShapeBox, h: (i8, i8)) -> egui::Curs
     }
 }
 
+/// The dashed box around a shape or text, with the stalk of its rotate handle.
+pub fn draw_frame(painter: &egui::Painter, doc: &Doc, rect: Rect, b: &ShapeBox) {
+    let k = Stroke::new(2.0, Color32::from_black_alpha(200));
+    let w = Stroke::new(1.0, Color32::WHITE);
+    let corners: Vec<Pos2> = [
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+    ]
+    .iter()
+    .map(|u| doc.image_to_screen(rect.min, b.at(*u)))
+    .collect();
+    painter.add(Shape::line(corners.clone(), k));
+    painter.extend(Shape::dashed_line(&corners, w, 5.0, 4.0));
+    let top = doc.image_to_screen(rect.min, b.at((0.0, -1.0)));
+    let rot = rotate_handle(doc, rect, b);
+    painter.line_segment([top, rot], k);
+    painter.line_segment([top, rot], w);
+    painter.circle(
+        rot,
+        5.5,
+        blueprint::p().accent,
+        Stroke::new(1.5, Color32::WHITE),
+    );
+}
+
+pub fn draw_square_handle(painter: &egui::Painter, hp: Pos2) {
+    let accent = blueprint::p().accent;
+    let r = Rect::from_center_size(hp, vec2(9.0, 9.0));
+    painter.rect_filled(r.expand(1.0), 1.5, Color32::from_black_alpha(200));
+    painter.rect(
+        r,
+        1.0,
+        Color32::WHITE,
+        Stroke::new(1.5, accent),
+        egui::StrokeKind::Inside,
+    );
+}
+
 fn draw_shape_handles(
     painter: &egui::Painter,
     doc: &Doc,
@@ -1022,42 +1071,14 @@ fn draw_shape_handles(
     ps: &PendingShape,
     line: bool,
 ) {
-    let accent = blueprint::p().accent;
-    let k = Stroke::new(2.0, Color32::from_black_alpha(200));
-    let w = Stroke::new(1.0, Color32::WHITE);
     if !line {
-        let corners: Vec<Pos2> = [
-            (-1.0, -1.0),
-            (1.0, -1.0),
-            (1.0, 1.0),
-            (-1.0, 1.0),
-            (-1.0, -1.0),
-        ]
-        .iter()
-        .map(|u| doc.image_to_screen(rect.min, ps.bx.at(*u)))
-        .collect();
-        painter.add(Shape::line(corners.clone(), k));
-        painter.extend(Shape::dashed_line(&corners, w, 5.0, 4.0));
-        let top = doc.image_to_screen(rect.min, ps.bx.at((0.0, -1.0)));
-        let rot = rotate_handle(doc, rect, &ps.bx);
-        painter.line_segment([top, rot], k);
-        painter.line_segment([top, rot], w);
+        draw_frame(painter, doc, rect, &ps.bx);
     }
     for (g, hp) in handle_points(doc, rect, &ps.bx, line) {
         match g {
-            Grab::Rotate => {
-                painter.circle(hp, 5.5, accent, Stroke::new(1.5, Color32::WHITE));
-            }
+            Grab::Rotate => {} // Drawn with the frame.
             _ => {
-                let r = Rect::from_center_size(hp, vec2(9.0, 9.0));
-                painter.rect_filled(r.expand(1.0), 1.5, Color32::from_black_alpha(200));
-                painter.rect(
-                    r,
-                    1.0,
-                    Color32::WHITE,
-                    Stroke::new(1.5, accent),
-                    egui::StrokeKind::Inside,
-                );
+                draw_square_handle(painter, hp);
             }
         }
     }

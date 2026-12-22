@@ -103,6 +103,26 @@ pub struct Done {
     modified: Vec<(PathBuf, String, String)>,
 }
 
+impl Done {
+    /// A record of files written elsewhere, so [`undo`] can put them back: each
+    /// file with its text before (`None` if it's new) and after.
+    pub fn written(message: String, files: Vec<(PathBuf, Option<String>, String)>) -> Self {
+        let mut done = Done {
+            message,
+            created: Vec::new(),
+            removed: Vec::new(),
+            modified: Vec::new(),
+        };
+        for (path, before, after) in files {
+            match before {
+                Some(b) => done.modified.push((path, b, after)),
+                None => done.created.push((path, after.into_bytes())),
+            }
+        }
+        done
+    }
+}
+
 /// Kinds this module will copy or rename.
 pub fn is_supported(content_path: &str) -> bool {
     let l = content_path.to_ascii_lowercase();

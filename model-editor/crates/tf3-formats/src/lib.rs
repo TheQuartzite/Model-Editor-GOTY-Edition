@@ -14,6 +14,7 @@
 //! - [`deps`]: the mods a mod needs, found on this machine (and what they need).
 //! - [`export`]: a clean copy of a mod without the files it borrowed from them.
 //! - [`mu`]: multiple units (`.mu.lua`), fixed train sets sold as one vehicle.
+//! - [`moddetails`]: a mod's name, description and creators, edited in place.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
@@ -29,6 +30,7 @@ pub mod livery;
 pub mod lua;
 pub mod mdl;
 pub mod mdl_edit;
+pub mod moddetails;
 pub mod model_checks;
 pub mod modio;
 pub mod modjson;

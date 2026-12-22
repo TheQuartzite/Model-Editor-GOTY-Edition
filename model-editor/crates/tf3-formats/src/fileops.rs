@@ -82,6 +82,11 @@ pub struct Plan {
     /// copied along: (from, to).
     pub companions: Vec<(PathBuf, PathBuf)>,
     pub edits: Vec<Edit>,
+    /// The new name is a file that already exists: nothing is written there;
+    /// the paths are pointed at that file instead.
+    pub existing: bool,
+    /// For a rename onto an existing file: also remove the old file.
+    pub remove_source: bool,
 }
 
 impl Plan {
@@ -101,6 +106,26 @@ pub struct Done {
     removed: Vec<(PathBuf, Vec<u8>)>,
     /// Files changed in place: (file, before, after).
     modified: Vec<(PathBuf, String, String)>,
+}
+
+impl Done {
+    /// A record of files written elsewhere, so [`undo`] can put them back: each
+    /// file with its text before (`None` if it's new) and after.
+    pub fn written(message: String, files: Vec<(PathBuf, Option<String>, String)>) -> Self {
+        let mut done = Done {
+            message,
+            created: Vec::new(),
+            removed: Vec::new(),
+            modified: Vec::new(),
+        };
+        for (path, before, after) in files {
+            match before {
+                Some(b) => done.modified.push((path, b, after)),
+                None => done.created.push((path, after.into_bytes())),
+            }
+        }
+        done
+    }
 }
 
 /// Kinds this module will copy or rename.
@@ -180,6 +205,10 @@ pub fn find_references(ws: &Workspace, source: &str) -> Vec<Referrer> {
 /// For a rename every referrer is updated. For a copy, only the referrers whose
 /// files are listed in `point_at_copy` are (e.g. the open model, so it uses the
 /// new material).
+///
+/// If `to` names a file that already exists, nothing is copied or overwritten:
+/// the same paths are pointed at that file instead ([`Plan::existing`]), and a
+/// rename removes the old file only when `remove_source` is set.
 pub fn plan(
     ws: &Workspace,
     op: Op,
@@ -187,17 +216,27 @@ pub fn plan(
     to: &str,
     referrers: &[Referrer],
     point_at_copy: &[PathBuf],
+    remove_source: bool,
 ) -> Result<Plan, String> {
     let from = source_of(ws, from_file)?;
-    let to = check_destination(ws, &from, to)?;
+    let (to, existing) = destination(ws, &from, to)?;
     let content = ws.current.content_dir();
     let to_file = content.join(&to.content_path);
 
-    let text = std::fs::read_to_string(from_file)
-        .map_err(|e| format!("can't read {}: {e}", from_file.display()))?;
-    let (contents, own_changes) = rewrite_own(ws, &text, &from.content_path, &to.content_path);
-
-    let companions = companions(from_file, &to_file)?;
+    let (contents, own_changes, companions) = if existing {
+        if op == Op::Copy && point_at_copy.is_empty() {
+            return Err(format!(
+                "{} already exists; pick another name, or tick \"Use …\" to point the model at it",
+                to.content_path
+            ));
+        }
+        (String::new(), Vec::new(), Vec::new())
+    } else {
+        let text = std::fs::read_to_string(from_file)
+            .map_err(|e| format!("can't read {}: {e}", from_file.display()))?;
+        let (contents, own_changes) = rewrite_own(ws, &text, &from.content_path, &to.content_path);
+        (contents, own_changes, companions(from_file, &to_file)?)
+    };
 
     let mut edits = Vec::new();
     for r in referrers {
@@ -243,12 +282,27 @@ pub fn plan(
         own_changes,
         companions,
         edits,
+        existing,
+        remove_source: existing && op == Op::Rename && remove_source,
+    })
+    .and_then(|p| {
+        if p.existing && p.edits.is_empty() && !p.remove_source {
+            Err(format!(
+                "{} already exists, and nothing here uses the old one, so there's nothing to change",
+                p.to.content_path
+            ))
+        } else {
+            Ok(p)
+        }
     })
 }
 
 /// Write a plan. Files that get replaced are backed up into `backup_dir` first;
 /// a renamed file's old copy is backed up too. Refuses to write into `protected`.
 pub fn apply(plan: &Plan, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<Done, String> {
+    if plan.existing {
+        return apply_existing(plan, backup_dir, protected);
+    }
     if plan.to_file.exists() {
         return Err(format!("{} already exists", plan.to.content_path));
     }
@@ -331,6 +385,57 @@ pub fn apply(plan: &Plan, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<
     })
 }
 
+/// [`apply`] for a plan that points paths at a file that already exists.
+fn apply_existing(plan: &Plan, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<Done, String> {
+    if !plan.to_file.is_file() {
+        return Err(format!("{} isn't there any more", plan.to.content_path));
+    }
+    let mut removed = Vec::new();
+    if plan.remove_source {
+        if is_protected(&plan.from_file, &protected) {
+            return Err("the file is inside a protected folder (game or Mod Hub)".into());
+        }
+        let bytes = std::fs::read(&plan.from_file)
+            .map_err(|e| format!("can't read {}: {e}", plan.from_file.display()))?;
+        let dest = backup_dir
+            .join(format!("{}-renamed", stamp()))
+            .join(strip_root(&plan.from_file));
+        write_atomic(&dest, &bytes)
+            .map_err(|e| format!("couldn't back up {}: {e}", plan.from_file.display()))?;
+        removed.push((plan.from_file.clone(), bytes));
+    }
+    let mut w = WritePlan::new();
+    let mut modified = Vec::new();
+    for e in &plan.edits {
+        w.add(e.file.clone(), e.after.clone().into_bytes());
+        modified.push((e.file.clone(), e.before.clone(), e.after.clone()));
+    }
+    w.commit(&CommitOptions {
+        allow_overwrite: true,
+        backup_dir: Some(backup_dir.to_path_buf()),
+        protected,
+    })
+    .map_err(|e| e.to_string())?;
+    for (p, _) in &removed {
+        std::fs::remove_file(p).map_err(|e| format!("couldn't remove {}: {e}", p.display()))?;
+    }
+    let n = plan.reference_count();
+    let mut message = format!(
+        "Pointed {n} path{} at the existing {}",
+        if n == 1 { "" } else { "s" },
+        plan.to.content_path
+    );
+    if plan.remove_source {
+        message.push_str(&format!(" and removed {}", plan.from.content_path));
+    }
+    Ok(Done {
+        message,
+        created: Vec::new(),
+        removed,
+        modified,
+    })
+}
+
 /// Put back what [`apply`] did. Refuses (changing nothing) if any of the files
 /// were changed since.
 pub fn undo(done: &Done, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<String, String> {
@@ -383,6 +488,15 @@ pub fn undo(done: &Done, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<S
 /// `to` may be a bare file name (kept in the same folder) or a path below
 /// `content/`; the extension is added if left off.
 pub fn check_destination(ws: &Workspace, from: &Resolved, to: &str) -> Result<Resolved, String> {
+    match destination(ws, from, to)? {
+        (r, false) => Ok(r),
+        (r, true) => Err(format!("{} already exists", r.content_path)),
+    }
+}
+
+/// Like [`check_destination`], but a file that already exists is allowed: the
+/// bool says so, and the path is spelled the way that file is on disk.
+pub fn destination(ws: &Workspace, from: &Resolved, to: &str) -> Result<(Resolved, bool), String> {
     let to = to.trim().trim_start_matches('/');
     if to.is_empty() {
         return Err("type a new name".into());
@@ -422,28 +536,50 @@ pub fn check_destination(ws: &Workspace, from: &Resolved, to: &str) -> Result<Re
     if path == from.content_path {
         return Err("that's the name it already has".into());
     }
+    let content = ws.current.content_dir();
+    let found = if content.join(&path).is_file() {
+        Some(path.clone())
+    } else {
+        // A .dds/.tga swap match isn't the same file for an .mdl/.mtl; only an
+        // exact (case-insensitive) one is.
+        find_ignoring_case(&content, &path)
+            .filter(|f| {
+                f.file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    == path.rsplit('/').next().map(str::to_ascii_lowercase)
+            })
+            .and_then(|f| {
+                f.strip_prefix(&content)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+            })
+    };
+    if let Some(existing) = found {
+        if existing.eq_ignore_ascii_case(&from.content_path) {
+            return Err("that's the same file, only in different capitals".into());
+        }
+        return Ok((
+            Resolved {
+                scope: Scope::Current,
+                content_path: existing,
+            },
+            true,
+        ));
+    }
+    if content.join(&path).exists() {
+        return Err(format!("{path} is a folder"));
+    }
     let problems = crate::names::content_path_problems(&path);
     if let Some(p) = problems.first() {
         return Err(format!("the new path {p}"));
     }
-    let content = ws.current.content_dir();
-    if content.join(&path).exists()
-        || find_ignoring_case(&content, &path).is_some_and(|f| {
-            // A .dds/.tga swap match isn't a clash for an .mdl/.mtl; only an exact
-            // (case-insensitive) one is.
-            f.file_name()
-                .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                == path.rsplit('/').next().map(str::to_ascii_lowercase)
-        })
-    {
-        // Renaming only the case of a name on a case-insensitive disk would land
-        // here too; TF3 wants lowercase anyway, so that's fine to refuse.
-        return Err(format!("{path} already exists"));
-    }
-    Ok(Resolved {
-        scope: Scope::Current,
-        content_path: path,
-    })
+    Ok((
+        Resolved {
+            scope: Scope::Current,
+            content_path: path,
+        },
+        false,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -800,7 +936,7 @@ function data() return { model = "vehicle/bus/bus.mdl" } end"#,
         let src = c.join("vehicle/bus/mat/body.mtl");
         let refs = find_references(&ws, "vehicle/bus/mat/body.mtl");
         assert_eq!(refs.len(), 2, "bus.mdl and tram.mdl: {refs:?}");
-        let p = plan(&ws, Op::Rename, &src, "body_red", &refs, &[]).unwrap();
+        let p = plan(&ws, Op::Rename, &src, "body_red", &refs, &[], false).unwrap();
         assert_eq!(p.to.content_path, "vehicle/bus/mat/body_red.mtl");
         assert!(
             p.own_changes.is_empty(),
@@ -843,6 +979,7 @@ function data() return { model = "vehicle/bus/bus.mdl" } end"#,
             "vehicle/bus/red/body.mtl",
             &refs,
             &[],
+            false,
         )
         .unwrap();
         apply(&p, &tmp.path().join("b"), vec![]).unwrap();
@@ -875,6 +1012,7 @@ function data() return { model = "vehicle/bus/bus.mdl" } end"#,
             "body_blue.mtl",
             &refs,
             std::slice::from_ref(&bus),
+            false,
         )
         .unwrap();
         assert_eq!(p.edits.len(), 1);
@@ -896,7 +1034,16 @@ function data() return { model = "vehicle/bus/bus.mdl" } end"#,
         let refs = find_references(&ws, "vehicle/bus/bus.mdl");
         assert_eq!(refs.len(), 1, "the construction script");
         assert_eq!(refs[0].hits.len(), 2, "both quote styles");
-        let p = plan(&ws, Op::Copy, &src, "vehicle/bus_red/bus_red", &refs, &[]).unwrap();
+        let p = plan(
+            &ws,
+            Op::Copy,
+            &src,
+            "vehicle/bus_red/bus_red",
+            &refs,
+            &[],
+            false,
+        )
+        .unwrap();
         assert!(p.edits.is_empty(), "a copy leaves other files alone");
         apply(&p, &tmp.path().join("b"), vec![]).unwrap();
         let copy = read(&c, "vehicle/bus_red/bus_red.mdl");
@@ -915,7 +1062,7 @@ function data() return { model = "vehicle/bus/bus.mdl" } end"#,
         let c = ws.current.content_dir();
         let src = c.join("vehicle/bus/bus.mdl");
         let refs = find_references(&ws, "vehicle/bus/bus.mdl");
-        let p = plan(&ws, Op::Rename, &src, "city_bus", &refs, &[]).unwrap();
+        let p = plan(&ws, Op::Rename, &src, "city_bus", &refs, &[], false).unwrap();
         apply(&p, &tmp.path().join("b"), vec![]).unwrap();
         let con = read(&c, "construction/depot.con");
         assert!(
@@ -959,5 +1106,66 @@ function data() return { model = "vehicle/bus/bus.mdl" } end"#,
         let s = "a = \"x.mdl\" -- 'not.mdl'\n--[[ \"no.mdl\" ]] b = 'y.mtl'";
         let got: Vec<String> = quoted_strings(s).into_iter().map(|t| t.2).collect();
         assert_eq!(got, vec!["x.mdl", "y.mtl"]);
+    }
+
+    #[test]
+    fn renaming_onto_an_existing_material_points_paths_at_it() {
+        let (tmp, ws) = fixture();
+        let c = ws.current.content_dir();
+        let src = c.join("vehicle/bus/mat/body.mtl");
+        let refs = find_references(&ws, "vehicle/bus/mat/body.mtl");
+        let glass_before = read(&c, "vehicle/bus/mat/glass.mtl");
+        let p = plan(&ws, Op::Rename, &src, "glass", &refs, &[], false).unwrap();
+        assert!(p.existing);
+        assert_eq!(p.reference_count(), 2);
+        let backups = tmp.path().join("b");
+        let done = apply(&p, &backups, vec![]).unwrap();
+        assert_eq!(
+            read(&c, "vehicle/bus/mat/glass.mtl"),
+            glass_before,
+            "never overwritten"
+        );
+        assert!(src.exists(), "old file kept unless asked");
+        let bus = read(&c, "vehicle/bus/bus.mdl");
+        assert!(bus.contains(r#"{ "mat/glass.mtl","#), "{bus}");
+        assert!(read(&c, "vehicle/tram/tram.mdl").contains("my_mod::/vehicle/bus/mat/glass.mtl"));
+        undo(&done, &backups, vec![]).unwrap();
+        assert!(read(&c, "vehicle/bus/bus.mdl").contains(r#"{ "mat/body.mtl","#));
+        assert!(
+            c.join("vehicle/bus/mat/glass.mtl").exists(),
+            "undo leaves the existing file"
+        );
+
+        // And with the old file removed.
+        let refs = find_references(&ws, "vehicle/bus/mat/body.mtl");
+        let p = plan(&ws, Op::Rename, &src, "glass", &refs, &[], true).unwrap();
+        let done = apply(&p, &backups, vec![]).unwrap();
+        assert!(!src.exists());
+        undo(&done, &backups, vec![]).unwrap();
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn copying_onto_an_existing_material_needs_a_model_to_point() {
+        let (tmp, ws) = fixture();
+        let c = ws.current.content_dir();
+        let src = c.join("vehicle/bus/mat/body.mtl");
+        let bus = c.join("vehicle/bus/bus.mdl");
+        let refs = find_references(&ws, "vehicle/bus/mat/body.mtl");
+        assert!(plan(&ws, Op::Copy, &src, "glass", &refs, &[], false).is_err());
+        let p = plan(
+            &ws,
+            Op::Copy,
+            &src,
+            "glass",
+            &refs,
+            std::slice::from_ref(&bus),
+            false,
+        )
+        .unwrap();
+        assert!(p.existing && !p.remove_source);
+        apply(&p, &tmp.path().join("b"), vec![]).unwrap();
+        assert!(read(&c, "vehicle/bus/bus.mdl").contains(r#"{ "mat/glass.mtl","#));
+        assert!(read(&c, "vehicle/tram/tram.mdl").contains("/mat/body.mtl"));
     }
 }

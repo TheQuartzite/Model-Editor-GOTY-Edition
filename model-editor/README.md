@@ -399,6 +399,10 @@ Before anything is written the window lists every change:
 - When the file lands in another folder, the relative paths **inside it** (a
   material's `tex/…`, a model's `mat/…`) are rewritten so they still find the same
   files.
+- **A name that already exists** isn't refused or overwritten: the window offers
+  **Use existing**, which points the same paths at that file instead (a rename
+  repoints every user of the old file, a material copy only the open model). The
+  old file stays unless you tick **Also delete …**.
 
 Files that change are backed up first, a renamed file's old copy too, and
 **Undo** in the status bar puts everything back. Only loose files of a mod you can
@@ -462,6 +466,22 @@ blend** colour, **dirt** and **rust** sliders, the **passenger/cargo** fill leve
 
 ![The Edit model window over the preview, with the new locators on](docs/screenshots/edit-model.png)
 
+### Mod details (name, description, creators)
+
+**Mod details…** above the Models list (or right-click a mod in the Mods list,
+Tools menu, Ctrl+I) edits what players see of a mod, kept in `_metadata/modinfo.json`:
+
+- **Name** and **Summary**, with TF3's limits (32 and 100 characters) counted;
+- **Description**; when the mod has a `description.html` that file is edited, since
+  the game shows it instead;
+- **Creators**: add, remove and reorder them, each with a role;
+- each translation the mod already has, picked at the top.
+
+Only the fields you change are written: tags, mod.io ids and everything else stay.
+The old file is backed up, and **Undo** in the status bar puts it back.
+
+![The Mod details window](docs/screenshots/mod-details.png)
+
 ### What Validate checks (from the official TF3 docs)
 
 Besides missing files and paths, **Validate** runs the rules in the official
@@ -491,6 +511,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Copy / rename model or material | Ctrl+D / F2 |
 | Mod Hub mods | Ctrl+Shift+M |
 | Livery Wizard | Ctrl+L |
+| Mod details | Ctrl+I |
 | Validate | F5 |
 | Show/hide problems | Ctrl+J |
 | Open texture in art app | Ctrl+E |

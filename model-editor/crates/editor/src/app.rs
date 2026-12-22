@@ -18,6 +18,7 @@ use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::desktop;
 use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::hub::{HubEvent, HubWindow};
+use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
@@ -61,6 +62,8 @@ enum Nav {
     CopyHubMod(PathBuf),
     /// Copy or rename this model or material.
     FileOp(Op, PathBuf),
+    /// Edit this mod's name, description and creators.
+    ModDetails(PathBuf),
     /// Start a new multiple unit, beside this car (or, with `None`, ask where).
     NewUnit(Option<PathBuf>),
 }
@@ -90,6 +93,8 @@ pub struct App {
     file_op: Option<FileOpWindow>,
     /// The Edit model window (LODs, bounding box, nodes, materials, store group).
     model_edit: Option<ModelEditWindow>,
+    /// The Mod details window (name, description, creators).
+    mod_details: Option<ModDetailsWindow>,
     /// The last copy or rename, for Undo.
     last_file_op: Option<fileops::Done>,
     report: Option<Report>,
@@ -178,6 +183,7 @@ impl App {
             last_swap: None,
             file_op: None,
             model_edit: None,
+            mod_details: None,
             last_file_op: None,
             report: None,
             validating: None,
@@ -232,6 +238,8 @@ impl App {
                         app.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
                     }
                 }
+            } else if arg == "--mod-details" {
+                app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--hub" {
                 app.hub = Some(HubWindow::new(&app.cfg));
             } else if arg == "--deps" || arg == "--export" {
@@ -376,6 +384,10 @@ impl App {
                     self.wizard = Some(Wizard::new(d, &self.ws));
                 }
             }
+            Cmd::ModDetails => match self.mod_root.clone() {
+                Some(r) => self.open_mod_details(&r),
+                None => self.status = "Open a mod first to edit its name and description.".into(),
+            },
             Cmd::Validate => self.validate_now(),
             Cmd::MakeIcons => {
                 if self.model.is_some() {
@@ -577,6 +589,7 @@ impl App {
         if self.palette.is_none()
             && self.wizard.is_none()
             && self.file_op.is_none()
+            && self.mod_details.is_none()
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -595,11 +608,17 @@ impl App {
             }
             return;
         }
-        for &cmd in Cmd::ALL {
-            if let Some(sc) = cmd.shortcut(&self.cfg.keybindings) {
-                if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
-                    self.run(cmd, ctx);
-                }
+        // Ctrl+D also matches while Shift is held, so Ctrl+Shift+D has to go first.
+        let mut keys: Vec<_> = Cmd::ALL
+            .iter()
+            .filter_map(|&c| Some((c, c.shortcut(&self.cfg.keybindings)?)))
+            .collect();
+        keys.sort_by_key(|(_, sc)| {
+            std::cmp::Reverse(sc.modifiers.shift as u8 + sc.modifiers.alt as u8)
+        });
+        for (cmd, sc) in keys {
+            if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
+                self.run(cmd, ctx);
             }
         }
     }
@@ -658,6 +677,7 @@ impl App {
                 });
                 ui.menu_button("Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
+                    item(ui, Cmd::ModDetails, &mut cmd);
                     item(ui, Cmd::Dependencies, &mut cmd);
                     item(ui, Cmd::ExportMod, &mut cmd);
                     item(ui, Cmd::Validate, &mut cmd);
@@ -980,6 +1000,10 @@ impl App {
                 self.start_file_op(op, &f);
                 None
             }
+            Nav::ModDetails(root) => {
+                self.open_mod_details(&root);
+                None
+            }
             Nav::NewUnit(car) => {
                 self.new_unit(car.as_deref());
                 None
@@ -1214,6 +1238,13 @@ impl App {
                             ui.close();
                         }
                     });
+                } else if m.group != ModGroup::Game {
+                    r.context_menu(|ui| {
+                        if ui.button("Edit name, description and creators…").clicked() {
+                            *nav = Nav::ModDetails(m.path.clone());
+                            ui.close();
+                        }
+                    });
                 }
                 if r.clicked() {
                     *nav = if here {
@@ -1259,6 +1290,15 @@ impl App {
                     *nav = Nav::CopyHubMod(root.clone());
                 }
             });
+            ui.add_space(4.0);
+        }
+        if !read_only {
+            if theme::button(ui, "Mod details…")
+                .on_hover_text("Change this mod's name, description and creators")
+                .clicked()
+            {
+                *nav = Nav::ModDetails(root.clone());
+            }
             ui.add_space(4.0);
         }
         let open_unit = self.unit.as_ref().map(|u| (u.file.clone(), u.is_dirty()));
@@ -2189,6 +2229,45 @@ impl App {
         }
     }
 
+    /// Open the Mod details window for the mod in `root`.
+    fn open_mod_details(&mut self, root: &Path) {
+        if self.is_hub_mod(root)
+            || tf3_formats::write::is_protected(root, &self.cfg.protected_dirs())
+        {
+            self.status = "This mod is in the game or Mod Hub folder, which the editor never writes to. Copy it somewhere editable first.".into();
+            return;
+        }
+        if self.mod_details.as_ref().is_some_and(|w| w.is_dirty()) {
+            self.status = "Save or close the Mod details window that's open first.".into();
+            return;
+        }
+        crashlog::action(format!("mod details: {}", root.display()));
+        match ModDetailsWindow::new(root.to_path_buf(), &self.cfg.author) {
+            Ok(w) => self.mod_details = Some(w),
+            Err(e) => self.status = format!("Can't edit this mod's details: {e}"),
+        }
+    }
+
+    fn mod_details_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.mod_details.as_mut() else {
+            return;
+        };
+        match w.show(ctx, config::backup_dir(), self.cfg.protected_dirs()) {
+            DetailsEvent::None => {}
+            DetailsEvent::Close => self.mod_details = None,
+            DetailsEvent::Saved(done) => {
+                self.mod_details = None;
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                // The lists show the new name, and Validate checks it.
+                self.refresh_workspace();
+                if self.mod_root.is_some() {
+                    self.validate();
+                }
+            }
+        }
+    }
+
     fn model_edit_window(&mut self, ctx: &egui::Context) {
         let Some(w) = self.model_edit.as_mut() else {
             return;
@@ -2716,6 +2795,7 @@ impl eframe::App for App {
         self.deps_window(&ctx);
         self.file_op_window(&ctx);
         self.model_edit_window(&ctx);
+        self.mod_details_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {

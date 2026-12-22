@@ -285,7 +285,7 @@ impl DepsWindow {
                     ui.horizontal(|ui| {
                         ui.weak(where_from(r, cfg));
                         if ui.small_button("Show").clicked() {
-                            let _ = std::process::Command::new("xdg-open").arg(r).spawn();
+                            platform::open(r);
                         }
                     });
                 }
@@ -503,7 +503,7 @@ impl DepsWindow {
         }
         if let Some(d) = &self.last_export {
             if ui.small_button("Show export in file manager").clicked() {
-                let _ = std::process::Command::new("xdg-open").arg(d).spawn();
+                platform::open(d);
             }
         }
         self.show_message(ui);

@@ -5,5 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[dependencies]
+platform = { path = "../../../shared/platform" }
+
 [dev-dependencies]
 tempfile.workspace = true

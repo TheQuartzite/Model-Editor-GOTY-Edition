@@ -48,8 +48,8 @@ pub struct HubWindow {
 /// The staging area(s), your mods folders and the folders you used last, without
 /// repeats, for the quick-pick menu.
 pub(crate) fn quick_picks(cfg: &Config) -> Vec<(&'static str, PathBuf)> {
-    let steam_staging = std::env::var_os("HOME")
-        .map(|h| modio::detect_staging_dirs(Path::new(&h)))
+    let steam_staging = platform::home()
+        .map(|h| modio::detect_staging_dirs(&h))
         .unwrap_or_default();
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let all = cfg
@@ -216,9 +216,7 @@ impl HubWindow {
 
     fn no_folder(&mut self, ui: &mut egui::Ui) -> Option<HubEvent> {
         ui.label("No Mod Hub folder was found. TF3 keeps Mod Hub downloads in one of these:");
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home = platform::home().unwrap_or_default();
         for c in modio::candidate_dirs(&home) {
             ui.monospace(c.display().to_string());
         }
@@ -306,7 +304,7 @@ impl HubWindow {
             ui.horizontal(|ui| {
                 ui.monospace(m.root.display().to_string());
                 if ui.small_button("Show").clicked() {
-                    let _ = std::process::Command::new("xdg-open").arg(&m.root).spawn();
+                    platform::open(&m.root);
                 }
             });
             ui.end_row();
@@ -453,7 +451,7 @@ impl HubWindow {
                 ui.colored_label(c, msg);
                 if let Some(p) = self.last_copy.as_ref().filter(|_| *ok) {
                     if ui.small_button("Show in file manager").clicked() {
-                        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+                        platform::open(p);
                     }
                 }
             });

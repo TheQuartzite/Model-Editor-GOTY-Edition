@@ -26,3 +26,19 @@ jobs:
       - run: cargo test
       - run: cargo test --manifest-path ../shared/desktop-entry/Cargo.toml
       - run: cargo test --manifest-path ../shared/updater/Cargo.toml
+      - run: cargo test --manifest-path ../shared/platform/Cargo.toml
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: model-editor
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --no-fail-fast
+      - run: cargo test --manifest-path ../shared/updater/Cargo.toml
+      - run: cargo test --manifest-path ../shared/platform/Cargo.toml

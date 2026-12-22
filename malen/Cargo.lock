@@ -3886,7 +3886,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-formats"
-version = "0.5.6"
+version = "0.5.8"
 dependencies = [
  "bcdec_rs",
  "image",

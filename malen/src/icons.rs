@@ -162,6 +162,15 @@ pub fn tool_icon(p: &Painter, r: Rect, tool: Tool, fg: Color32) {
             p.line_segment([pt(-6.5, 6.5), pt(2.0, -2.0)], Stroke::new(2.2, fg));
             p.circle_filled(pt(4.5, -4.5), 3.2 * u, fg);
         }
+        Tool::Text => {
+            // A serifed T.
+            let bold = Stroke::new(2.4 * u, fg);
+            p.line_segment([pt(-6.5, -6.5), pt(6.5, -6.5)], bold);
+            p.line_segment([pt(-6.0, -6.5), pt(-6.0, -3.0)], s);
+            p.line_segment([pt(6.0, -6.5), pt(6.0, -3.0)], s);
+            p.line_segment([pt(0.0, -6.5), pt(0.0, 6.5)], bold);
+            p.line_segment([pt(-3.0, 6.8), pt(3.0, 6.8)], s);
+        }
         Tool::Shapes => {
             // An outlined square behind a filled circle.
             p.rect_stroke(

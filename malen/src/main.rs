@@ -17,6 +17,8 @@ mod panels;
 mod selection;
 mod settings;
 mod shapes;
+mod text;
+mod text_tool;
 mod wrap;
 
 use std::path::PathBuf;

@@ -40,6 +40,13 @@ pub struct MalenApp {
     pub wrap_full: bool,
     /// A shape drawn with the Shapes tool, still movable until placed.
     pub shape: Option<crate::shapes::PendingShape>,
+    /// Text being typed with the Text tool, still movable until finished.
+    pub text: Option<crate::text_tool::PendingText>,
+    /// The canvas's id, for giving it the keyboard while you type on it.
+    pub canvas_id: Option<egui::Id>,
+    pub font_filter: String,
+    /// Sample pictures for the font list, made as they scroll into view.
+    pub font_samples: std::collections::HashMap<String, egui::TextureHandle>,
     /// Shift is held (constrains shapes).
     pub shift: bool,
     pub updates: updater::ui::Updates,
@@ -61,6 +68,10 @@ impl MalenApp {
             dialog: None,
             drag: None,
             shape: None,
+            text: None,
+            canvas_id: None,
+            font_filter: String::new(),
+            font_samples: Default::default(),
             shift: false,
             clipboard: None,
             status: None,
@@ -117,9 +128,16 @@ impl MalenApp {
         });
     }
 
+    /// Keep whatever is still being drawn or typed, before something else
+    /// changes or saves the image.
+    pub fn place_pending(&mut self) {
+        self.commit_shape();
+        self.commit_text();
+    }
+
     /// Run an edit on the current document and record it in history.
     pub fn edit(&mut self, name: &str, f: impl FnOnce(&mut DocState)) {
-        self.commit_shape();
+        self.place_pending();
         if let Some(doc) = self.doc_mut() {
             f(&mut doc.state);
             doc.state.active = doc
@@ -213,7 +231,7 @@ impl MalenApp {
     /// Save the current image. Asks for a file name when it has none (or
     /// `save_as`), then shows the format's options when it has any.
     pub fn save(&mut self, idx: usize, save_as: bool, close_after: bool) {
-        self.commit_shape();
+        self.place_pending();
         let Some(doc) = self.docs.get(idx) else {
             return;
         };
@@ -336,7 +354,7 @@ impl MalenApp {
         if idx >= self.docs.len() {
             return;
         }
-        self.commit_shape();
+        self.place_pending();
         if !force && self.docs[idx].is_modified() {
             self.current = idx;
             self.dialog = Some(Dialog::ConfirmClose { doc: idx });
@@ -368,10 +386,27 @@ impl MalenApp {
         self.menu_entry = desktop_entry::status(&desktop::APP);
     }
 
+    /// Whether undo and redo have anything to do, counting text being typed.
+    pub fn undo_state(&self) -> (bool, bool) {
+        if let Some(t) = &self.text {
+            return (true, t.edit.can_redo());
+        }
+        self.doc().map_or((false, false), |d| {
+            (
+                d.history.can_undo() || self.shape.is_some(),
+                d.history.can_redo(),
+            )
+        })
+    }
+
     pub fn undo(&mut self) {
         if self.shape.is_some() {
             // Undo first takes back the shape you haven't placed yet.
             self.cancel_shape();
+            return;
+        }
+        if self.text.is_some() {
+            self.undo_text();
             return;
         }
         self.drag = None;
@@ -382,6 +417,10 @@ impl MalenApp {
     }
 
     pub fn redo(&mut self) {
+        if let Some(t) = &mut self.text {
+            t.edit.redo();
+            return;
+        }
         self.cancel_shape();
         self.drag = None;
         if let Some(d) = self.doc_mut() {
@@ -697,7 +736,7 @@ impl MalenApp {
     }
 
     pub fn open_adjust_dialog(&mut self, adj: Adjustment) {
-        self.commit_shape();
+        self.place_pending();
         let Some(doc) = self.doc() else { return };
         let before = doc.state.active_layer().pixels.clone();
         let mut channels = doc.channel_view.channel_mask();
@@ -728,6 +767,7 @@ impl MalenApp {
             }
             return;
         }
+        self.text_keys(ctx);
         let cmd = Modifiers::COMMAND;
         let cs = Modifiers::COMMAND | Modifiers::SHIFT;
         let alt = Modifiers::ALT;
@@ -756,10 +796,14 @@ impl MalenApp {
         if k(cmd, Key::W) && !self.docs.is_empty() {
             self.close_doc(self.current, false);
         }
-        if k(cs, Key::Z) || k(cmd, Key::Y) {
-            self.redo();
-        } else if k(cmd, Key::Z) {
-            self.undo();
+        // Inside a text box these belong to the box.
+        let in_box = ctx.egui_wants_keyboard_input();
+        if !in_box {
+            if k(cs, Key::Z) || k(cmd, Key::Y) {
+                self.redo();
+            } else if k(cmd, Key::Z) {
+                self.undo();
+            }
         }
         if self.doc().is_none() {
             return;
@@ -779,7 +823,7 @@ impl MalenApp {
         } else if k(cmd, Key::V) {
             self.paste_new_layer();
         }
-        if k(cmd, Key::A) {
+        if !in_box && k(cmd, Key::A) {
             self.select_all();
         }
         if k(cmd, Key::D) {
@@ -909,6 +953,7 @@ impl MalenApp {
             ('G', Key::G),
             ('K', Key::K),
             ('O', Key::O),
+            ('T', Key::T),
         ] {
             if k(Modifiers::NONE, key) {
                 let group = Tool::group(letter);
@@ -1044,6 +1089,7 @@ impl MalenApp {
             self.open_path(&p);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed {
+            self.place_pending();
             let unsaved = self.docs.iter().filter(|d| d.is_modified()).count();
             if unsaved > 0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1075,6 +1121,7 @@ impl eframe::App for MalenApp {
         self.handle_drops_and_close(&ctx);
         self.shortcuts(&ctx);
         self.shape_upkeep();
+        self.text_upkeep();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
 
         egui::Panel::top("menu")

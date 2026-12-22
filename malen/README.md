@@ -36,6 +36,7 @@ under `/run/media`, so mod folders and the Steam library just work.
 | Saving | **DDS is the default.** Save options are remembered per format, and a DDS you opened is saved back with the compression it came with. Saves go to a temporary file first, so a failed save never damages the original. |
 | Tools | Rectangle, ellipse, lasso and magic wand select (replace, add, subtract, intersect); move selected pixels; move selection; paintbrush (size, hardness, antialiasing, normal or overwrite); pencil; eraser; paint bucket (contiguous or global, tolerance); gradient (linear, reflected, radial; colour or transparency); colour picker; zoom; pan; shapes (below). |
 | Shapes (O) | Rectangle, rounded rectangle, ellipse, triangle, right triangle, diamond, pentagon, hexagon, star, line, arrow. Outline, filled, or filled with the secondary colour and outlined with the primary; outline width and corner radius. Drag to draw, then move, resize (8 handles) and rotate (the dot) the shape, and change its options or colours, before placing it with Enter or by clicking elsewhere. Esc or Ctrl+Z drops it. Shift keeps it square, snaps lines to 45° and rotation to 15°. Outlines sit inside the shape's edge, so a 64×64 box stays 64×64. |
+| Text (T) | Click the image and type, in any font on your computer (the font list has a filter and a sample of each). Size in pixels, bold, italic, underline, strikeout, left/center/right, antialiasing on or off. While typing you can move the text (four-arrow handle or the frame), turn it (the dot, Shift snaps to 15°), resize it (corners), and change its font, style or colour. Esc, or clicking elsewhere, turns it into pixels. Works on a single channel too, e.g. text into alpha. |
 | Layers | Add, delete, duplicate, merge down, reorder, hide/show, opacity, 10 blend modes, rename, import a file as a layer. |
 | History | Unlimited undo. Click any step in the History panel to jump back to it. |
 | Adjustments | Hue/saturation, brightness/contrast, levels (with live preview), invert, black and white. |
@@ -99,7 +100,7 @@ the exact folder.
 
 ## Not yet
 
-Text, clone stamp, recolour tool, curves, effects (blur, sharpen,
+Clone stamp, recolour tool, curves, effects (blur, sharpen,
 noise...), tiling preview, UV wireframe overlay, painting directly on the 3D model, normal
 map helpers, livery palettes, batch export. Panels are fixed for now; tearing
 them off into floating windows comes later. Copy and paste works inside
@@ -117,6 +118,8 @@ Rust 1.95 or newer. Code layout:
 
 - `document.rs` layers, blend modes and compositing
 - `selection.rs`, `paint.rs`, `adjust.rs` the pixel operations
+- `shapes.rs` shapes and the polygon rasteriser; `text.rs` fonts, text layout and editing;
+  `text_tool.rs` the text tool on the canvas
 - `history.rs` undo (snapshots that share unchanged layers)
 - `io/` file formats (`dds.rs`, `ora.rs`, the rest in `mod.rs`)
 - `app.rs`, `panels.rs`, `canvas.rs`, `dialogs.rs` the window

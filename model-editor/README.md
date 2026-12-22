@@ -332,11 +332,12 @@ change to the model.
 
 | File | Where the game shows it | Drawn as |
 |---|---|---|
-| `<name>_store@2x.tga` | Vehicle Store details | three-quarter view from the front, 512 × 288 (an existing file keeps its size) |
-| `<name>_icon_small@2x.tga` | Vehicle Store compact list | side view, front on the left, 16 px per metre, 112 px high (trams 96) |
+| `<name>_store@2x.tga` | Vehicle Store details | three-quarter view, front on the right, from low and close, filling the picture; 512 × 288 (an existing file keeps its size) |
+| `<name>_icon_small@2x.tga` | Vehicle Store compact list | side view of the same side as the official editor's (front on the right), 16 px per metre, 112 px high (trams 96); trains and trams stand on a strip of track |
 | `<name>_icon_small_cblend@2x.tga` | colours the small icon in the company colour | the same view, grey where `map_cblend_dirt_rust` allows recolouring |
 | `<name>_icon20@2x.tga`, `..._icon20_cblend@2x.tga` | line and vehicle windows, other lists | the side view at 40 px high |
 
+Lighting is brighter than the preview's, to match the official editor's pictures.
 Every picture has a see-through background, the model at rest with its lights
 off, and no grid, shadow or labels. Meshes hidden in the model tree are left out.
 If the model's `description` points `icon3d`, `iconSmall` or `icon20` at other
@@ -346,9 +347,9 @@ written: copy the model to your staging area first.
 
 Where the sizes come from: the base game's small icons are 112 px high for rail
 vehicles and 96 for trams, with the width growing by about 16 px a metre (never
-past 1024). The store picture's size and the official editor's track or road
-"stage" under the vehicle aren't documented, so the store size is a guess and the
-side views have no track under them.
+past 1024). The angles, brightness and track strip were matched by eye to the
+official editor's output for the same vehicle in game. The store picture's size
+isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 ![In-game icons window](docs/screenshots/icons.png)
 
@@ -603,8 +604,8 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   change meshes. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.
-- Icons: the store picture's size (512 × 288) and the camera angles are guesses,
-  and side views have no track or road under them. Buses, trucks, ships and planes
+- Icons: the store picture's size (512 × 288) is a guess, and the camera angles,
+  lighting and track strip are matched by eye to the official editor's output. Buses, trucks, ships and planes
   use the rail height (112 px) until a base game icon of theirs is checked.
 - The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
   fails, the error output is what's needed to fix it.

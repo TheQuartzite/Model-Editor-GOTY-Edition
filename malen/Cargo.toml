@@ -1,6 +1,6 @@
 [package]
 name = "malen"
-version = "0.5.1"
+version = "0.6.0"
 description = "Malen.org: a Paint.NET-style image editor for Linux, tuned for Transport Fever 3 textures"
 publish = false
 license = "MIT"
@@ -12,6 +12,8 @@ bytemuck = { version = "1", features = ["derive"] }
 desktop-entry = { path = "../shared/desktop-entry" }
 updater = { path = "../shared/updater", features = ["ui"] }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wayland", "x11", "wgpu", "persistence", "accesskit"] }
+fontdb = "0.24"
+harfrust = "0.12"
 image = "0.25"
 image_dds = "0.7"
 rayon = "1.12.0"
@@ -19,7 +21,9 @@ rfd = "0.18.0"
 roxmltree = "0.21.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
+skrifa = "0.44"
 tf3-formats = { path = "../model-editor/crates/tf3-formats" }
+unicode-segmentation = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Pixel work is painfully slow unoptimised, so even debug builds optimise

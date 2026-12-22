@@ -6,6 +6,7 @@ use crate::io::SaveOptions;
 use crate::paint::GradientShape;
 use crate::selection::SelectMode;
 use crate::shapes::{ShapeKind, ShapeStyle};
+use crate::text::TextStyle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
@@ -25,11 +26,12 @@ pub enum Tool {
     Gradient,
     Picker,
     Shapes,
+    Text,
 }
 
 impl Tool {
     /// Tool column order, two per row.
-    pub const ALL: [Tool; 15] = [
+    pub const ALL: [Tool; 16] = [
         Tool::RectSelect,
         Tool::MoveSelected,
         Tool::Lasso,
@@ -45,6 +47,7 @@ impl Tool {
         Tool::Pencil,
         Tool::Picker,
         Tool::Shapes,
+        Tool::Text,
     ];
 
     pub fn name(self) -> &'static str {
@@ -64,6 +67,7 @@ impl Tool {
             Tool::Gradient => "Gradient",
             Tool::Picker => "Color Picker",
             Tool::Shapes => "Shapes",
+            Tool::Text => "Text",
         }
     }
 
@@ -80,6 +84,7 @@ impl Tool {
             Tool::Gradient => 'G',
             Tool::Picker => 'K',
             Tool::Shapes => 'O',
+            Tool::Text => 'T',
         }
     }
 
@@ -102,6 +107,7 @@ impl Tool {
             'G' => &[Tool::Gradient],
             'K' => &[Tool::Picker],
             'O' => &[Tool::Shapes],
+            'T' => &[Tool::Text],
             _ => &[],
         }
     }
@@ -147,6 +153,7 @@ pub struct ToolSettings {
     pub shape_width: f32,
     /// Corner radius of the rounded rectangle, in pixels.
     pub shape_radius: f32,
+    pub text: TextStyle,
 }
 
 impl Default for ToolSettings {
@@ -166,6 +173,7 @@ impl Default for ToolSettings {
             shape_style: ShapeStyle::Outline,
             shape_width: 2.0,
             shape_radius: 8.0,
+            text: TextStyle::default(),
         }
     }
 }

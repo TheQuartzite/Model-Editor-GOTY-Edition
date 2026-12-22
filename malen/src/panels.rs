@@ -14,6 +14,7 @@ use crate::paint::GradientShape;
 use crate::selection::SelectMode;
 use crate::settings::{GradientMode, PaintMode, SampleFrom, Tool};
 use crate::shapes::{ShapeKind, ShapeStyle};
+use crate::text::{self, Align, MAX_SIZE, MIN_SIZE};
 
 impl MalenApp {
     pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -66,7 +67,7 @@ impl MalenApp {
             });
 
             ui.menu_button("Edit", |ui| {
-                let (can_undo, can_redo) = self.doc().map_or((false, false), |d| (d.history.can_undo(), d.history.can_redo()));
+                let (can_undo, can_redo) = self.undo_state();
                 if ui.add_enabled(can_undo, egui::Button::new("Undo").shortcut_text("Ctrl+Z")).clicked() {
                     self.undo();
                 }
@@ -381,9 +382,7 @@ impl MalenApp {
                 self.save(self.current, false, false);
             }
             ui.separator();
-            let (u, r) = self.doc().map_or((false, false), |d| {
-                (d.history.can_undo(), d.history.can_redo())
-            });
+            let (u, r) = self.undo_state();
             if ui
                 .scope(|ui| theme::button_ex(ui, "Undo", theme::Kind::Normal, u))
                 .inner
@@ -451,6 +450,8 @@ impl MalenApp {
         let tool = self.settings.tool;
         let editing = self.shape.is_some();
         let mut shape_action = None;
+        let typing = self.text.is_some();
+        let mut text_action = None;
         let ts = &mut self.settings.tools;
         ui.horizontal(|ui| {
             theme::section_label(ui, tool.name());
@@ -552,6 +553,38 @@ impl MalenApp {
                         ui.label(RichText::new(tip).weak().small());
                     }
                 }
+                Tool::Text => {
+                    font_list(ui, &mut ts.text.font, &mut self.font_filter, &mut self.font_samples);
+                    ui.label("Size");
+                    ui.add(egui::DragValue::new(&mut ts.text.size).range(MIN_SIZE..=MAX_SIZE).speed(0.5).max_decimals(1).suffix(" px"));
+                    let t = &mut ts.text;
+                    for (on, label, tip) in [
+                        (&mut t.bold, RichText::new("B").family(theme::semibold()), "Bold (Ctrl+B)"),
+                        (&mut t.italic, RichText::new("I").italics(), "Italic (Ctrl+I)"),
+                        (&mut t.underline, RichText::new("U").underline(), "Underline (Ctrl+U)"),
+                        (&mut t.strikeout, RichText::new("S").strikethrough(), "Strikeout"),
+                    ] {
+                        ui.toggle_value(on, label).on_hover_text(tip);
+                    }
+                    ui.separator();
+                    for a in Align::ALL {
+                        ui.selectable_value(&mut t.align, a, a.name()).on_hover_text("Which side the lines share");
+                    }
+                    ui.separator();
+                    ui.checkbox(&mut ts.antialias, "Antialiasing");
+                    paint_mode(ui, &mut ts.paint_mode);
+                    if typing {
+                        ui.separator();
+                        if ui.button("Finish (Esc)").clicked() {
+                            text_action = Some(true);
+                        }
+                        if ui.button("Discard").clicked() {
+                            text_action = Some(false);
+                        }
+                    } else {
+                        ui.label(RichText::new("Click the image and type. Right-click uses the secondary colour.").weak().small());
+                    }
+                }
                 Tool::Zoom => {
                     ui.label("Click to zoom in, right-click to zoom out. Ctrl+wheel zooms anywhere.");
                 }
@@ -560,6 +593,11 @@ impl MalenApp {
                 }
             }
         });
+        match text_action {
+            Some(true) => self.commit_text(),
+            Some(false) => self.cancel_text(),
+            None => {}
+        }
         match shape_action {
             Some(true) => self.commit_shape(),
             Some(false) => self.cancel_shape(),
@@ -1056,6 +1094,121 @@ impl MalenApp {
         // The canvas "lands" with a sweep when you switch images.
         theme::change_sweep(ui, "doc-sweep", self.current as u64, area);
     }
+}
+
+/// The font picker: a filter box over every font, each with a sample.
+fn font_list(
+    ui: &mut egui::Ui,
+    font: &mut String,
+    filter: &mut String,
+    samples: &mut std::collections::HashMap<String, egui::TextureHandle>,
+) {
+    let fonts = text::fonts();
+    let chosen = fonts.entry(font).name.clone();
+    egui::ComboBox::from_id_salt("textfont")
+        .width(190.0)
+        .height(420.0)
+        .truncate()
+        .selected_text(&chosen)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_width(400.0);
+            let search = ui.add(
+                egui::TextEdit::singleline(filter)
+                    .hint_text("Filter fonts…")
+                    .desired_width(f32::INFINITY),
+            );
+            // Ready to type a font's name as soon as the list opens.
+            if !search.has_focus() {
+                search.request_focus();
+            }
+            let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+            let shown: Vec<_> = fonts
+                .entries
+                .iter()
+                .filter(|e| {
+                    let name = e.name.to_lowercase();
+                    words.iter().all(|w| name.contains(w))
+                })
+                .collect();
+            if shown.is_empty() {
+                ui.label("No font matches.");
+            }
+            let mut pick = None;
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                pick = shown.first().map(|e| e.name.clone());
+            }
+            let row = 26.0;
+            egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .auto_shrink([false, true])
+                .show_rows(ui, row, shown.len(), |ui, range| {
+                    for e in &shown[range] {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::click());
+                        let c = theme::p();
+                        let on = e.name == chosen;
+                        if on || resp.hovered() {
+                            let fill = if on { c.accent } else { c.raised };
+                            ui.painter().rect_filled(rect, theme::RADIUS, fill);
+                        }
+                        let fg = if on { c.on_accent } else { c.text };
+                        ui.painter()
+                            .with_clip_rect(rect.with_max_x(rect.left() + 205.0))
+                            .text(
+                                rect.left_center() + vec2(6.0, 0.0),
+                                egui::Align2::LEFT_CENTER,
+                                &e.name,
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                fg,
+                            );
+                        let tex = samples
+                            .entry(e.name.clone())
+                            .or_insert_with(|| font_sample(ui.ctx(), &e.name));
+                        let at = rect.left_center() + vec2(215.0, 0.0);
+                        let size = tex.size_vec2() / 2.0;
+                        ui.painter().with_clip_rect(rect).image(
+                            tex.id(),
+                            egui::Rect::from_min_size(at - vec2(0.0, size.y / 2.0), size),
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            fg,
+                        );
+                        if resp.clicked() {
+                            pick = Some(e.name.clone());
+                        }
+                    }
+                });
+            if let Some(p) = pick {
+                *font = p;
+                filter.clear();
+                ui.close();
+            }
+        });
+}
+
+/// "Abc 123" in the given font, white on clear, at twice its size on screen.
+fn font_sample(ctx: &egui::Context, font: &str) -> egui::TextureHandle {
+    const SIZE: [usize; 2] = [340, 50];
+    let style = text::TextStyle {
+        font: font.to_string(),
+        size: 32.0,
+        ..Default::default()
+    };
+    let l = text::Layout::new("AaBbGg 0123", &style);
+    let top = ((SIZE[1] as f32 - l.height()) / 2.0).round();
+    let place = text::Placement {
+        at: (2.0, top),
+        angle: 0.0,
+    };
+    let mut img = egui::ColorImage::filled(SIZE, Color32::TRANSPARENT);
+    if let Some(c) = text::cover(&l, place, true, SIZE[0] as u32, SIZE[1] as u32) {
+        let w = (c.r.2 - c.r.0) as usize;
+        for (i, v) in c.data.iter().enumerate() {
+            let (x, y) = (c.r.0 as usize + i % w, c.r.1 as usize + i / w);
+            img.pixels[y * SIZE[0] + x] = Color32::from_white_alpha((v * 255.0 + 0.5) as u8);
+        }
+    }
+    ctx.load_texture(format!("font-{font}"), img, egui::TextureOptions::LINEAR)
 }
 
 fn paint_mode(ui: &mut egui::Ui, m: &mut PaintMode) {

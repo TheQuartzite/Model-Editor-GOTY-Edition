@@ -80,27 +80,22 @@ pub fn apply(ctx: &egui::Context) {
     ctx.style_mut_of(egui::Theme::Dark, style);
 }
 
+const SANS: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
+const SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
+const MONO: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
+
+/// The bundled font files, for apps that draw text themselves.
+pub const FONT_FILES: [&[u8]; 3] = [SANS, SEMIBOLD, MONO];
+
 fn fonts() -> FontDefinitions {
     let mut f = FontDefinitions::default();
     let add = |f: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
         f.font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
     };
-    add(
-        &mut f,
-        "plex-sans",
-        include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
-    );
-    add(
-        &mut f,
-        "plex-sans-semibold",
-        include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    );
-    add(
-        &mut f,
-        "plex-mono",
-        include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
-    );
+    add(&mut f, "plex-sans", SANS);
+    add(&mut f, "plex-sans-semibold", SEMIBOLD);
+    add(&mut f, "plex-mono", MONO);
     // Plex goes first; egui's own fonts stay behind it for symbols and emoji.
     let fallbacks = f
         .families

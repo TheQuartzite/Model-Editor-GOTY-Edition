@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use image::RgbaImage;
 
+use crate::doc::Doc;
 use crate::paint::Ink;
 use crate::selection::Mask;
 
@@ -194,7 +195,7 @@ pub struct ShapeLook {
     pub fill_ink: Ink,
 }
 
-type Contour = Vec<(f32, f32)>;
+pub type Contour = Vec<(f32, f32)>;
 
 /// The closed outline of a box shape, in box units (-1..=1), before scaling.
 fn unit_outline(kind: ShapeKind, radius_u: (f32, f32)) -> Contour {
@@ -374,11 +375,22 @@ fn line_contours(kind: ShapeKind, b: &ShapeBox, w: f32) -> Vec<Contour> {
     ]
 }
 
-/// Coverage (0..1) of polygons over the pixel rectangle `r` (x0, y0, x1,
-/// y1, exclusive), even-odd filling.
-struct Cover {
-    r: (u32, u32, u32, u32),
-    data: Vec<f32>,
+/// A pixel rectangle: x0, y0, x1, y1, the last two exclusive.
+pub type Area = (u32, u32, u32, u32);
+
+/// Which parts of overlapping polygons are inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// Overlaps cut holes: rings made of two outlines.
+    EvenOdd,
+    /// Overlaps stay filled and direction makes holes: font outlines.
+    NonZero,
+}
+
+/// Coverage (0..1) of polygons over the pixel rectangle `r`.
+pub struct Cover {
+    pub r: Area,
+    pub data: Vec<f32>,
 }
 
 impl Cover {
@@ -390,38 +402,50 @@ impl Cover {
     }
 }
 
-fn rasterize(contours: &[Contour], r: (u32, u32, u32, u32), aa: bool) -> Cover {
+/// `subs` is how many sub-rows each pixel row is sampled at (exact coverage
+/// across); 1 turns antialiasing off.
+pub fn rasterize(contours: &[Contour], r: Area, subs: u32, fill: Fill) -> Cover {
+    let aa = subs > 1;
     let (x0, y0, x1, y1) = r;
     let w = (x1 - x0) as usize;
     let h = (y1 - y0) as usize;
     let mut data = vec![0.0f32; w * h];
-    let edges: Vec<((f32, f32), (f32, f32))> = contours
+    // Each edge from its top end to its bottom end, and which way it ran.
+    let edges: Vec<((f32, f32), (f32, f32), i32)> = contours
         .iter()
         .flat_map(|c| (0..c.len()).map(move |i| (c[i], c[(i + 1) % c.len()])))
         .filter(|(p, q)| p.1 != q.1)
+        .map(|(p, q)| if p.1 < q.1 { (p, q, 1) } else { (q, p, -1) })
         .collect();
-    let subs: &[f32] = if aa {
-        &[0.125, 0.375, 0.625, 0.875]
-    } else {
-        &[0.5]
-    };
-    let wt = 1.0 / subs.len() as f32;
-    let mut xs: Vec<f32> = Vec::new();
+    let wt = 1.0 / subs as f32;
+    let mut xs: Vec<(f32, i32)> = Vec::new();
     for row in 0..h {
         let line = &mut data[row * w..(row + 1) * w];
-        for s in subs {
-            let sy = (y0 as usize + row) as f32 + s;
+        for s in 0..subs {
+            let sy = (y0 as usize + row) as f32 + (s as f32 + 0.5) * wt;
             xs.clear();
-            for &(p, q) in &edges {
-                let (lo, hi) = if p.1 < q.1 { (p, q) } else { (q, p) };
+            for &(lo, hi, dir) in &edges {
                 if sy >= lo.1 && sy < hi.1 {
-                    xs.push(lo.0 + (sy - lo.1) / (hi.1 - lo.1) * (hi.0 - lo.0));
+                    let x = lo.0 + (sy - lo.1) / (hi.1 - lo.1) * (hi.0 - lo.0);
+                    xs.push((x, dir));
                 }
             }
-            xs.sort_by(|a, b| a.total_cmp(b));
-            for pair in xs.chunks_exact(2) {
-                let a = pair[0].max(x0 as f32) - x0 as f32;
-                let b = pair[1].min(x1 as f32) - x0 as f32;
+            xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut wind = 0;
+            for pair in xs.windows(2) {
+                wind += match fill {
+                    Fill::EvenOdd => 1,
+                    Fill::NonZero => pair[0].1,
+                };
+                let inside = match fill {
+                    Fill::EvenOdd => wind % 2 != 0,
+                    Fill::NonZero => wind != 0,
+                };
+                if !inside {
+                    continue;
+                }
+                let a = pair[0].0.max(x0 as f32) - x0 as f32;
+                let b = pair[1].0.min(x1 as f32) - x0 as f32;
                 if b <= a {
                     continue;
                 }
@@ -456,7 +480,7 @@ fn rasterize(contours: &[Contour], r: (u32, u32, u32, u32), aa: bool) -> Cover {
     Cover { r, data }
 }
 
-fn bounds(contours: &[Contour], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+pub fn bounds(contours: &[Contour], w: u32, h: u32) -> Option<Area> {
     let (mut a, mut b, mut c, mut d) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for p in contours.iter().flatten() {
         a = a.min(p.0);
@@ -474,14 +498,49 @@ fn bounds(contours: &[Contour], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> 
     (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
 }
 
-pub fn union(
-    a: Option<(u32, u32, u32, u32)>,
-    b: Option<(u32, u32, u32, u32)>,
-) -> Option<(u32, u32, u32, u32)> {
+pub fn union(a: Option<Area>, b: Option<Area>) -> Option<Area> {
     match (a, b) {
         (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
         (a, None) => a,
         (None, b) => b,
+    }
+}
+
+/// Put the pixels of `area` back to how they were in `before`.
+pub fn restore_area(before: &RgbaImage, layer: &mut RgbaImage, area: Option<Area>) {
+    let (w, h) = layer.dimensions();
+    if let Some((x0, y0, x1, y1)) = area {
+        for y in y0..y1.min(h) {
+            let s = (y * w + x0) as usize * 4;
+            let e = (y * w + x1.min(w)) as usize * 4;
+            layer.as_mut()[s..e].copy_from_slice(&before.as_raw()[s..e]);
+        }
+    }
+}
+
+/// Paint coverage onto `layer` inside the selection, bottom to top.
+pub fn lay(layer: &mut RgbaImage, sel: Option<&Mask>, area: Area, covers: &[(Cover, Ink)]) {
+    let w = layer.width();
+    for y in area.1..area.3 {
+        for x in area.0..area.2 {
+            let i = (y * w + x) as usize;
+            let k = sel.map_or(1.0, |m| m.data[i] as f32 / 255.0);
+            if k <= 0.0 {
+                continue;
+            }
+            let mut px = layer.get_pixel(x, y).0;
+            let mut touched = false;
+            for (cov, ink) in covers {
+                let c = cov.at(x, y) * k;
+                if c > 0.0 {
+                    px = ink.apply(px, c);
+                    touched = true;
+                }
+            }
+            if touched {
+                layer.put_pixel(x, y, image::Rgba(px));
+            }
+        }
     }
 }
 
@@ -494,16 +553,10 @@ pub fn render(
     sel: Option<&Mask>,
     b: &ShapeBox,
     look: &ShapeLook,
-    restore: Option<(u32, u32, u32, u32)>,
-) -> Option<(u32, u32, u32, u32)> {
+    restore: Option<Area>,
+) -> Option<Area> {
     let (w, h) = layer.dimensions();
-    if let Some((x0, y0, x1, y1)) = restore {
-        for y in y0..y1.min(h) {
-            let s = (y * w + x0) as usize * 4;
-            let e = (y * w + x1.min(w)) as usize * 4;
-            layer.as_mut()[s..e].copy_from_slice(&before.as_raw()[s..e]);
-        }
-    }
+    restore_area(before, layer, restore);
     let width = look.width.max(1.0);
     // (contours, ink) layers drawn bottom to top.
     let mut parts: Vec<(Vec<Contour>, Ink)> = Vec::new();
@@ -529,47 +582,98 @@ pub fn render(
     }
     let all: Vec<Contour> = parts.iter().flat_map(|p| p.0.iter().cloned()).collect();
     let area = bounds(&all, w, h)?;
+    let subs = if look.antialias { 4 } else { 1 };
     let covers: Vec<(Cover, Ink)> = parts
         .iter()
-        .map(|(c, ink)| (rasterize(c, area, look.antialias), *ink))
+        .map(|(c, ink)| (rasterize(c, area, subs, Fill::EvenOdd), *ink))
         .collect();
-    for y in area.1..area.3 {
-        for x in area.0..area.2 {
-            let i = (y * w + x) as usize;
-            let k = sel.map_or(1.0, |m| m.data[i] as f32 / 255.0);
-            if k <= 0.0 {
-                continue;
-            }
-            let mut px = layer.get_pixel(x, y).0;
-            let mut touched = false;
-            for (cov, ink) in &covers {
-                let c = cov.at(x, y) * k;
-                if c > 0.0 {
-                    px = ink.apply(px, c);
-                    touched = true;
-                }
-            }
-            if touched {
-                layer.put_pixel(x, y, image::Rgba(px));
+    lay(layer, sel, area, &covers);
+    Some(area)
+}
+
+/// Something drawn on a layer but not placed yet (a shape or text), and what
+/// is needed to redraw it, place it or take it back.
+pub struct Preview {
+    pub doc: usize,
+    pub layer: usize,
+    layer_count: usize,
+    history_id: u64,
+    pub before: Arc<RgbaImage>,
+    /// What the last drawing touched.
+    pub area: Option<Area>,
+}
+
+impl Preview {
+    /// Start drawing on the active layer of `doc`, which is number `idx`.
+    pub fn new(idx: usize, doc: &Doc) -> Self {
+        let layer = doc.state.active;
+        Preview {
+            doc: idx,
+            layer,
+            layer_count: doc.state.layers.len(),
+            history_id: doc.history.current_id(),
+            before: doc.history.current().layers[layer].pixels.clone(),
+            area: None,
+        }
+    }
+
+    /// Redraw: `f` gets the old pixels, the layer, the selection and the
+    /// area to restore, and returns the area it touched.
+    pub fn draw(
+        &mut self,
+        doc: &mut Doc,
+        f: impl FnOnce(&RgbaImage, &mut RgbaImage, Option<&Mask>, Option<Area>) -> Option<Area>,
+    ) {
+        let sel = doc.state.selection.clone();
+        let Some(layer) = doc.state.layers.get_mut(self.layer) else {
+            return;
+        };
+        let pixels = Arc::make_mut(&mut layer.pixels);
+        let area = f(&self.before, pixels, sel.as_deref(), self.area);
+        if let Some(r) = union(area, self.area) {
+            doc.redraw(r);
+        }
+        self.area = area;
+    }
+
+    /// The image, layer or history moved on, so this can't stay pending.
+    pub fn is_stale(&self, docs: &[Doc], current: usize) -> bool {
+        docs.get(self.doc).is_none_or(|doc| {
+            self.doc != current
+                || doc.state.active != self.layer
+                || doc.state.layers.len() != self.layer_count
+                || doc.history.current_id() != self.history_id
+        })
+    }
+
+    /// Keep it, as one undo step.
+    pub fn place(self, docs: &mut [Doc], name: &str) {
+        if let Some(doc) = docs.get_mut(self.doc) {
+            // If something else already recorded a step, it went in with that.
+            if doc.history.current_id() == self.history_id && self.area.is_some() {
+                doc.commit(name);
             }
         }
     }
-    Some(area)
+
+    /// Take it back.
+    pub fn discard(self, docs: &mut [Doc]) {
+        if let Some(doc) = docs.get_mut(self.doc) {
+            if doc.history.current_id() == self.history_id {
+                doc.revert();
+            }
+        }
+    }
 }
 
 /// A shape on the canvas that hasn't been committed yet.
 pub struct PendingShape {
-    pub doc: usize,
-    pub layer: usize,
-    pub layer_count: usize,
-    pub history_id: u64,
-    pub before: Arc<RgbaImage>,
+    pub preview: Preview,
     pub bx: ShapeBox,
     /// Swap primary and secondary (the shape was started with a right-drag).
     pub swap: bool,
     /// What was last drawn, so a change in options redraws.
     pub drawn: Option<(ShapeBox, ShapeLook)>,
-    pub area: Option<(u32, u32, u32, u32)>,
 }
 
 /// What a drag on a pending shape changes.

@@ -192,7 +192,7 @@ pub fn compute_bounds(
 
 /// Every node table of one LOD, parents before children (the order of
 /// [`Mdl::nodes`]).
-fn lod_node_tables(mdl: &Mdl, lod: usize) -> Vec<&Node> {
+pub(crate) fn lod_node_tables(mdl: &Mdl, lod: usize) -> Vec<&Node> {
     fn visit<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
         out.push(n);
         if let Some(children) = n.as_table().and_then(|t| t.get_table("children")) {

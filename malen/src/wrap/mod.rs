@@ -101,6 +101,8 @@ pub struct WrapView {
     matched_for: Option<PathBuf>,
     /// Materials drawn with the open image.
     pub canvas_materials: BTreeSet<usize>,
+    /// Materials whose parts are hidden.
+    pub hidden_materials: BTreeSet<usize>,
     mesh: Option<Arc<MeshData>>,
     mesh_dirty: bool,
     next_id: u64,
@@ -129,6 +131,7 @@ impl Default for WrapView {
             loaded: None,
             matched_for: None,
             canvas_materials: BTreeSet::new(),
+            hidden_materials: BTreeSet::new(),
             mesh: None,
             mesh_dirty: false,
             next_id: 1,
@@ -201,6 +204,18 @@ impl WrapView {
         self.mesh = None;
         self.matched_for = None;
         self.canvas_materials.clear();
+        self.hidden_materials.clear();
+    }
+
+    fn part_hidden(&self, material: Option<usize>) -> bool {
+        material.is_some_and(|m| self.hidden_materials.contains(&m))
+    }
+
+    pub fn toggle_hidden(&mut self, i: usize) {
+        if !self.hidden_materials.remove(&i) {
+            self.hidden_materials.insert(i);
+        }
+        self.mesh_dirty = true;
     }
 
     pub fn toggle_material(&mut self, i: usize) {
@@ -252,17 +267,24 @@ impl WrapView {
         // Group parts by what they're drawn with.
         let mut groups: BTreeMap<(bool, u8, usize, bool), Vec<usize>> = BTreeMap::new();
         for (pi, p) in l.parts.iter().enumerate() {
+            if p.material
+                .is_some_and(|i| self.hidden_materials.contains(&i))
+            {
+                continue;
+            }
             let m = p.material.and_then(|i| l.materials.get(i));
             let canvas = p
                 .material
                 .is_some_and(|i| self.canvas_materials.contains(&i));
             let transparent = m.is_some_and(|m| m.transparent);
+            // The open image is drawn last, so where another part lies exactly
+            // on top of it (a second shell, a decal sheet) the image wins.
             let (kind, idx) = if canvas {
-                (0u8, 0usize)
+                (2u8, 0usize)
             } else if let Some(t) = m.and_then(|m| m.texture) {
-                (1, t)
+                (0, t)
             } else {
-                (2, 0)
+                (1, 0)
             };
             let cutout = m.is_some_and(|m| m.cutout);
             groups
@@ -274,11 +296,11 @@ impl WrapView {
             let start = vertices.len() as u32;
             let mut flags = if cutout { CUTOUT } else { 0 };
             let tex = match kind {
-                0 => {
+                2 => {
                     flags |= CANVAS;
                     TexSlot::Canvas
                 }
-                1 => TexSlot::Other(idx),
+                0 => TexSlot::Other(idx),
                 _ => {
                     flags |= GREY;
                     TexSlot::White
@@ -357,9 +379,20 @@ impl WrapView {
         let l = self.loaded.as_ref()?;
         let mut best: Option<(f32, usize, usize, [f32; 3])> = None;
         for (pi, p) in l.parts.iter().enumerate() {
+            if self.part_hidden(p.material) {
+                continue;
+            }
+            // The open image wins a tie, as it does when drawn.
+            let canvas = p
+                .material
+                .is_some_and(|m| self.canvas_materials.contains(&m));
             for (ti, t) in p.positions.chunks_exact(3).enumerate() {
                 if let Some((dist, b)) = ray_tri(o, d, t[0], t[1], t[2]) {
-                    if best.is_none_or(|x| dist < x.0) {
+                    let better = best.is_none_or(|x| {
+                        let tie = (dist - x.0).abs() <= 1e-4 * dist.max(1.0);
+                        if tie { canvas } else { dist < x.0 }
+                    });
+                    if better {
                         best = Some((dist, pi, ti * 3, b));
                     }
                 }
@@ -397,6 +430,9 @@ impl WrapView {
         };
         let mut out = Vec::new();
         for p in &l.parts {
+            if self.part_hidden(p.material) {
+                continue;
+            }
             if !p
                 .material
                 .is_some_and(|m| self.canvas_materials.contains(&m))
@@ -524,9 +560,12 @@ impl WrapView {
         });
 
         let mut toggle = None;
+        let mut hide = None;
+        let mut bulk: Option<bool> = None;
         if let Some(l) = &self.loaded {
             let n = self.canvas_materials.len();
-            let header = if n == 0 {
+            let hidden = self.hidden_materials.len();
+            let mut header = if n == 0 {
                 "No part uses this texture. Tick materials to show it on them:".to_string()
             } else {
                 format!(
@@ -534,24 +573,65 @@ impl WrapView {
                     if n == 1 { "" } else { "s" }
                 )
             };
+            if hidden > 0 {
+                header.push_str(&format!(" · {hidden} hidden"));
+            }
             egui::CollapsingHeader::new(RichText::new(header).size(12.0))
                 .id_salt("wrap-mats")
                 .default_open(n == 0)
                 .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("Show all")
+                            .on_hover_text("Show every part of the model")
+                            .clicked()
+                        {
+                            bulk = Some(false);
+                        }
+                        if ui
+                            .small_button("Only this image")
+                            .on_hover_text("Hide every part that doesn't show the open image")
+                            .clicked()
+                        {
+                            bulk = Some(true);
+                        }
+                    });
+                    ui.label(
+                        RichText::new(
+                            "Left box: show the part. Right box: put the open image on it.",
+                        )
+                        .size(10.5)
+                        .color(blueprint::p().muted),
+                    );
                     egui::ScrollArea::vertical()
-                        .max_height(140.0)
+                        .max_height(180.0)
                         .show(ui, |ui| {
                             for (i, m) in l.materials.iter().enumerate() {
-                                let mut on = self.canvas_materials.contains(&i);
                                 let short =
                                     m.name.rsplit('/').next().unwrap_or(&m.name).to_string();
-                                if ui
-                                    .checkbox(&mut on, short)
-                                    .on_hover_text(m.name.clone())
-                                    .changed()
-                                {
-                                    toggle = Some(i);
-                                }
+                                ui.horizontal(|ui| {
+                                    let mut shown = !self.hidden_materials.contains(&i);
+                                    if ui
+                                        .checkbox(&mut shown, "")
+                                        .on_hover_text("Show or hide the parts with this material")
+                                        .changed()
+                                    {
+                                        hide = Some(i);
+                                    }
+                                    let mut on = self.canvas_materials.contains(&i);
+                                    let text = if shown {
+                                        RichText::new(short)
+                                    } else {
+                                        RichText::new(short).color(blueprint::p().muted)
+                                    };
+                                    if ui
+                                        .checkbox(&mut on, text)
+                                        .on_hover_text(m.name.clone())
+                                        .changed()
+                                    {
+                                        toggle = Some(i);
+                                    }
+                                });
                             }
                         });
                 });
@@ -584,6 +664,20 @@ impl WrapView {
         }
         if let Some(i) = toggle {
             self.toggle_material(i);
+        }
+        if let Some(i) = hide {
+            self.toggle_hidden(i);
+        }
+        if let Some(only) = bulk {
+            let count = self.loaded.as_ref().map_or(0, |l| l.materials.len());
+            self.hidden_materials = if only {
+                (0..count)
+                    .filter(|i| !self.canvas_materials.contains(i))
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            self.mesh_dirty = true;
         }
         ui.add_space(4.0);
 

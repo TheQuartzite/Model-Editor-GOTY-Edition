@@ -26,10 +26,14 @@ pub struct FileOpWindow {
     /// For a material copy: the open model, which can be pointed at the copy.
     model_file: Option<PathBuf>,
     use_in_model: bool,
+    /// Renaming onto a file that already exists: also remove the old file.
+    remove_source: bool,
+    /// The name as typed is a file that already exists.
+    dest_exists: bool,
     refs: Option<Vec<Referrer>>,
     job: Option<mpsc::Receiver<Vec<Referrer>>>,
     /// The plan for the name as typed, worked out when the name changes.
-    plan: Option<(String, bool, Result<Plan, String>)>,
+    plan: Option<(String, bool, bool, Result<Plan, String>)>,
     focus: bool,
 }
 
@@ -66,6 +70,8 @@ impl FileOpWindow {
             name,
             model_file: model_file.filter(|_| is_mtl && op == Op::Copy),
             use_in_model: true,
+            remove_source: false,
+            dest_exists: false,
             refs: None,
             job: Some(rx),
             plan: None,
@@ -160,19 +166,34 @@ impl FileOpWindow {
                 };
                 let key = self.name.clone();
                 let use_in = self.use_in_model;
+                let remove = self.remove_source;
                 if self
                     .plan
                     .as_ref()
-                    .is_none_or(|(k, u, _)| *k != key || *u != use_in)
+                    .is_none_or(|(k, u, r, _)| *k != key || *u != use_in || *r != remove)
                 {
                     let point: Vec<PathBuf> =
                         self.model_file.iter().filter(|_| use_in).cloned().collect();
-                    let p = fileops::plan(ws, self.op, &self.file, &self.name, refs, &point);
-                    self.plan = Some((key, use_in, p));
+                    let p =
+                        fileops::plan(ws, self.op, &self.file, &self.name, refs, &point, remove);
+                    self.dest_exists = matches!(
+                        fileops::destination(ws, &self.from, &self.name),
+                        Ok((_, true))
+                    );
+                    self.plan = Some((key, use_in, remove, p));
                 }
-                let Some((_, _, plan)) = &self.plan else {
+                if self.dest_exists && self.op == Op::Rename {
+                    let old = self.from.content_path.rsplit('/').next().unwrap_or("");
+                    ui.checkbox(&mut self.remove_source, format!("Also delete {old}"))
+                        .on_hover_text(
+                            "Remove the old file once nothing points at it. It goes to the \
+                             editor's backups first, and Undo brings it back.",
+                        );
+                }
+                let Some((_, _, _, plan)) = &self.plan else {
                     return;
                 };
+                let existing = matches!(plan, Ok(p) if p.existing);
                 let ok = match plan {
                     Err(e) => {
                         ui.colored_label(theme::p().warn, e);
@@ -186,6 +207,7 @@ impl FileOpWindow {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let label = match self.op {
+                        _ if existing => "Use existing",
                         Op::Copy => "Copy",
                         Op::Rename => "Rename",
                     };
@@ -193,7 +215,7 @@ impl FileOpWindow {
                         "Files that change are backed up first, and Undo puts everything back.",
                     );
                     if ok && (go.clicked() || enter) {
-                        if let Some((_, _, Ok(p))) = self.plan.take() {
+                        if let Some((_, _, _, Ok(p))) = self.plan.take() {
                             event = FileOpEvent::Apply(Box::new(p));
                         }
                     }
@@ -212,11 +234,21 @@ impl FileOpWindow {
 /// What the plan will do, in plain words.
 fn describe(ui: &mut egui::Ui, p: &Plan, refs: &[Referrer]) {
     let muted = theme::p().muted;
-    let verb = match p.op {
-        Op::Copy => "Creates",
-        Op::Rename => "Moves it to",
-    };
-    ui.label(format!("{verb} /{}", p.to.content_path));
+    if p.existing {
+        ui.label(format!(
+            "/{} already exists. Nothing is overwritten: the paths below are pointed at it instead.",
+            p.to.content_path
+        ));
+        if p.op == Op::Rename && !p.remove_source {
+            ui.label(RichText::new("The old file stays where it is.").color(muted));
+        }
+    } else {
+        let verb = match p.op {
+            Op::Copy => "Creates",
+            Op::Rename => "Moves it to",
+        };
+        ui.label(format!("{verb} /{}", p.to.content_path));
+    }
     for (_, to) in &p.companions {
         ui.label(
             RichText::new(format!(
@@ -238,6 +270,7 @@ fn describe(ui: &mut egui::Ui, p: &Plan, refs: &[Referrer]) {
     }
     let n = p.reference_count();
     match (p.op, n) {
+        (_, 0) if p.existing => {}
         (Op::Rename, 0) if refs.is_empty() => {
             ui.label(RichText::new("No other file in this mod uses it.").color(muted));
         }

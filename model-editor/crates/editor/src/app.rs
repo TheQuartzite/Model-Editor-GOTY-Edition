@@ -3110,6 +3110,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.updates.poll(&ctx);
         if self.welcome_ui(ui) {
             return;
         }

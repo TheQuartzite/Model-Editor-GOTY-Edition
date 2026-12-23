@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::archive::Extracted;
 use crate::path::{Resolved, Scope};
 
 /// `root/rel`, matching each folder and file name without regard to case.
@@ -37,6 +38,15 @@ pub fn find_ignoring_case(root: &Path, rel: &str) -> Option<PathBuf> {
     }
     (at.is_file()).then_some(at)
 }
+
+/// The dirt and rust textures the game gives every vehicle. Its own materials name
+/// them, and so does nearly every mod's.
+const GAME_DEFAULT_TEXTURES: [&str; 4] = [
+    "vehicle/shared/mat/tex/dirt_albedo.dds",
+    "vehicle/shared/mat/tex/dirt_normal.dds",
+    "vehicle/shared/mat/tex/rust_albedo.dds",
+    "vehicle/shared/mat/tex/rust_normal.dds",
+];
 
 /// A mod folder on disk: `mod.json`, `_metadata/`, `content/`.
 #[derive(Debug, Clone)]
@@ -218,11 +228,12 @@ impl Workspace {
             Ok(root) => {
                 let p = root.join(&r.content_path);
                 if p.is_file() {
-                    Location::Found(p)
-                } else if let Some(x) = crate::archive::extract(&root, &r.content_path) {
-                    Location::Found(x)
-                } else {
-                    Location::Missing(p)
+                    return Location::Found(p);
+                }
+                match crate::archive::extract(&root, &r.content_path) {
+                    Extracted::File(x) => Location::Found(x),
+                    Extracted::NotPacked => Location::Missing(p),
+                    Extracted::Failed(why) => Location::Unknown(why),
                 }
             }
             Err(why) => Location::Unknown(why),
@@ -242,6 +253,11 @@ impl Workspace {
         let root = self.content_root(&r.scope).ok()?;
         if let Some(p) = find_ignoring_case(&root, &r.content_path) {
             return Some((p, "only with different upper/lower case"));
+        }
+        if let Some(real) = crate::archive::find_loosely(&root, &r.content_path) {
+            if let Extracted::File(p) = crate::archive::extract(&root, &real) {
+                return Some((p, "only with different upper/lower case"));
+            }
         }
         let written = written_rel?;
         let lower = written.to_ascii_lowercase();
@@ -263,6 +279,39 @@ impl Workspace {
             return Some((p, "in the TF2 folder layout"));
         }
         find_ignoring_case(&root, &path).map(|p| (p, "in the TF2 folder layout"))
+    }
+
+    /// Why a base-game file that wasn't found may be there all the same, so that
+    /// saying it's missing would be wrong. `None` if it really looks missing.
+    pub fn base_file_doubt(&self, r: &Resolved) -> Option<String> {
+        let root = self.base_content.as_ref()?;
+        if r.scope != Scope::BaseGame {
+            return None;
+        }
+        if GAME_DEFAULT_TEXTURES.contains(&r.content_path.as_str()) {
+            return Some(
+                "the game's default dirt and rust textures weren't found in the game folder; the game has its own, so this isn't a fault in the mod"
+                    .into(),
+            );
+        }
+        // Every kind of content (vehicle/, assets/...) is a folder or an archive in
+        // content/. Without it, this install can't tell us anything.
+        let top = r.content_path.split('/').next()?;
+        if root.join(top).is_dir() || root.join(format!("{top}.zip")).is_file() {
+            return None;
+        }
+        Some(format!(
+            "the game folder set in the editor has no {top}/, so it can't be checked whether the game has them"
+        ))
+    }
+
+    /// Why a file that wasn't found can't be called missing, if there's a reason.
+    pub fn lookup_doubt(&self, r: &Resolved) -> Option<String> {
+        match self.locate(r) {
+            Location::Found(_) => None,
+            Location::Missing(_) => self.base_file_doubt(r),
+            Location::Unknown(why) => Some(why),
+        }
     }
 
     /// Every content folder this workspace knows, with its scope.

@@ -485,9 +485,17 @@ pub fn options_window(
     *v != before
 }
 
+/// A particle emitter being edited: where it is and which way its particles go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmitterMark {
+    pub at: [f32; 3],
+    pub velocity: [f32; 3],
+    pub selected: bool,
+}
+
 /// Line segments for the overlays: each vertex is position, colour, unused uv
 /// (8 floats), two vertices per segment.
-pub fn overlay_lines(v: &ViewSettings, sc: &Scene) -> Vec<f32> {
+pub fn overlay_lines(v: &ViewSettings, sc: &Scene, emitters: &[EmitterMark]) -> Vec<f32> {
     let mut out = Vec::new();
     let mut seg = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
         out.extend_from_slice(&[a[0], a[1], a[2], c[0], c[1], c[2], 0.0, 0.0]);
@@ -614,7 +622,22 @@ pub fn overlay_lines(v: &ViewSettings, sc: &Scene) -> Vec<f32> {
             seg(p, q, [1.0, 0.9, 0.3]);
         }
     }
-    if v.particles {
+    for m in emitters {
+        cross(
+            &mut seg,
+            &translate(m.at),
+            if m.selected { 0.5 } else { 0.2 },
+            m.selected,
+        );
+        let len = m.velocity.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if len > 1e-4 {
+            // The arrow's length only hints at the speed.
+            let l = len.sqrt().clamp(0.4, 2.0) / len;
+            let tip = [0, 1, 2].map(|k| m.at[k] + m.velocity[k] * l);
+            seg(m.at, tip, [1.0, 0.9, 0.3]);
+        }
+    }
+    if v.particles && emitters.is_empty() {
         for p in &o.particles {
             cross(&mut seg, &translate(*p), 0.25, true);
         }

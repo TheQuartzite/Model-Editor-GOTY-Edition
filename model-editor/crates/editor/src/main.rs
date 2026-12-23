@@ -9,6 +9,7 @@ mod app;
 mod art_app;
 mod commands;
 mod config;
+mod decals;
 mod deps_window;
 mod desktop;
 mod embellish;

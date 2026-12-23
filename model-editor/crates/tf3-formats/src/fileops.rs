@@ -105,7 +105,7 @@ pub struct Done {
     /// Files that were moved away: their old place and contents.
     removed: Vec<(PathBuf, Vec<u8>)>,
     /// Files changed in place: (file, before, after).
-    modified: Vec<(PathBuf, String, String)>,
+    modified: Vec<(PathBuf, Vec<u8>, Vec<u8>)>,
 }
 
 impl Done {
@@ -120,7 +120,9 @@ impl Done {
         };
         for (path, before, after) in files {
             match before {
-                Some(b) => done.modified.push((path, b, after)),
+                Some(b) => done
+                    .modified
+                    .push((path, b.into_bytes(), after.into_bytes())),
                 None => done.created.push((path, after.into_bytes())),
             }
         }
@@ -337,7 +339,11 @@ pub fn apply(plan: &Plan, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<
     let mut modified = Vec::new();
     for e in &plan.edits {
         w.add(e.file.clone(), e.after.clone().into_bytes());
-        modified.push((e.file.clone(), e.before.clone(), e.after.clone()));
+        modified.push((
+            e.file.clone(),
+            e.before.clone().into_bytes(),
+            e.after.clone().into_bytes(),
+        ));
     }
     if plan.op == Op::Rename {
         let bytes = std::fs::read(&plan.from_file)
@@ -414,7 +420,11 @@ fn apply_existing(plan: &Plan, backup_dir: &Path, protected: Vec<PathBuf>) -> Re
     let mut modified = Vec::new();
     for e in &plan.edits {
         w.add(e.file.clone(), e.after.clone().into_bytes());
-        modified.push((e.file.clone(), e.before.clone(), e.after.clone()));
+        modified.push((
+            e.file.clone(),
+            e.before.clone().into_bytes(),
+            e.after.clone().into_bytes(),
+        ));
     }
     w.commit(&CommitOptions {
         allow_overwrite: true,
@@ -442,6 +452,68 @@ fn apply_existing(plan: &Plan, backup_dir: &Path, protected: Vec<PathBuf>) -> Re
     })
 }
 
+/// Write (`Some`) and delete (`None`) a set of files together. Everything replaced
+/// or deleted is backed up first, and the result can be given to [`undo`].
+pub fn write_files(
+    message: String,
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    backup_dir: &Path,
+    protected: Vec<PathBuf>,
+) -> Result<Done, String> {
+    let mut done = Done {
+        message,
+        created: Vec::new(),
+        removed: Vec::new(),
+        modified: Vec::new(),
+    };
+    let mut w = WritePlan::new();
+    for (path, after) in files {
+        let before = match std::fs::read(&path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("can't read {}: {e}", path.display())),
+        };
+        match (before, after) {
+            (Some(b), Some(a)) if a == b => {}
+            (Some(b), Some(a)) => {
+                w.add(path.clone(), a.clone());
+                done.modified.push((path, b, a));
+            }
+            (None, Some(a)) => {
+                w.add(path.clone(), a.clone());
+                done.created.push((path, a));
+            }
+            (Some(b), None) => {
+                if is_protected(&path, &protected) {
+                    return Err(format!("{} is inside a protected folder", path.display()));
+                }
+                done.removed.push((path, b));
+            }
+            (None, None) => {}
+        }
+    }
+    if !done.removed.is_empty() {
+        let root = backup_dir.join(format!("{}-removed", stamp()));
+        for (p, bytes) in &done.removed {
+            write_atomic(&root.join(strip_root(p)), bytes)
+                .map_err(|e| format!("couldn't back up {}: {e}", p.display()))?;
+        }
+    }
+    w.commit(&CommitOptions {
+        allow_overwrite: true,
+        backup_dir: Some(backup_dir.to_path_buf()),
+        protected,
+    })
+    .map_err(|e| e.to_string())?;
+    for (p, _) in &done.removed {
+        std::fs::remove_file(p).map_err(|e| format!("couldn't remove {}: {e}", p.display()))?;
+        if let Some(dir) = p.parent() {
+            remove_empty_dirs(dir);
+        }
+    }
+    Ok(done)
+}
+
 /// Put back what [`apply`] did. Refuses (changing nothing) if any of the files
 /// were changed since.
 pub fn undo(done: &Done, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<String, String> {
@@ -452,7 +524,7 @@ pub fn undo(done: &Done, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<S
         }
     }
     for (p, _, after) in &done.modified {
-        if std::fs::read_to_string(p).ok().as_deref() != Some(after.as_str()) {
+        if std::fs::read(p).ok().as_deref() != Some(&after[..]) {
             changed.push(p.clone());
         }
     }
@@ -473,7 +545,7 @@ pub fn undo(done: &Done, backup_dir: &Path, protected: Vec<PathBuf>) -> Result<S
         w.add(p.clone(), bytes.clone());
     }
     for (p, before, _) in &done.modified {
-        w.add(p.clone(), before.clone().into_bytes());
+        w.add(p.clone(), before.clone());
     }
     w.commit(&CommitOptions {
         allow_overwrite: true,

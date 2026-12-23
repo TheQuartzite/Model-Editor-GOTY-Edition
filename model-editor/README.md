@@ -719,7 +719,8 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - `mod.json` doesn't set `severityRemove` to `"None"` for a mod that adds models,
   and a texture-only mod is told about `"cosmetic": true`.
 
-The **Tools** menu groups the tools by what they're for, each with its own icon:
+The menus along the top are a short list with a panel beside it. The panel says
+what the command you point at does, and gives its shortcut:
 
 ![The Tools menu](docs/screenshots/tools-menu.png)
 
@@ -737,7 +738,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Add or remove parts | Ctrl+Shift+P |
 | Recess Cutter | Ctrl+Shift+W |
 | Validate | F5 |
-| Show/hide problems | Ctrl+J |
+| Problems list | Ctrl+J |
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 

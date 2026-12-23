@@ -20,6 +20,22 @@ pub enum ToolIcon {
     Tick,
     Export,
     Sliders,
+    Cube,
+    Folder,
+    Magnifier,
+    Download,
+    Copies,
+    TextBox,
+    Clock,
+    Door,
+    Warning,
+    Prompt,
+    Compass,
+    Flag,
+    Fault,
+    Plus,
+    Minus,
+    Refresh,
 }
 
 impl ToolIcon {
@@ -166,6 +182,101 @@ impl ToolIcon {
                     dot((x, y), 3.2);
                 }
             }
+            ToolIcon::Cube => {
+                outline(&[
+                    (12.0, 2.0),
+                    (21.0, 7.0),
+                    (21.0, 17.0),
+                    (12.0, 22.0),
+                    (3.0, 17.0),
+                    (3.0, 7.0),
+                ]);
+                line(&[(3.0, 7.0), (12.0, 12.0), (21.0, 7.0)]);
+                line(&[(12.0, 12.0), (12.0, 22.0)]);
+            }
+            ToolIcon::Folder => {
+                outline(&[
+                    (2.0, 4.0),
+                    (9.0, 4.0),
+                    (11.5, 7.5),
+                    (22.0, 7.5),
+                    (22.0, 20.0),
+                    (2.0, 20.0),
+                ]);
+                line(&[(2.0, 11.5), (22.0, 11.5)]);
+            }
+            ToolIcon::Magnifier => {
+                ring((10.0, 10.0), 7.5);
+                line(&[(15.5, 15.5), (22.0, 22.0)]);
+            }
+            ToolIcon::Download => {
+                line(&[(3.0, 13.0), (3.0, 21.5), (21.0, 21.5), (21.0, 13.0)]);
+                line(&[(12.0, 2.0), (12.0, 11.5)]);
+                solid(&[(7.0, 10.5), (17.0, 10.5), (12.0, 17.0)]);
+            }
+            ToolIcon::Copies => {
+                outline(&[(8.0, 7.0), (21.0, 7.0), (21.0, 22.0), (8.0, 22.0)]);
+                line(&[(3.5, 17.0), (3.5, 2.0), (16.0, 2.0)]);
+            }
+            ToolIcon::TextBox => {
+                // A name being typed: a box with the text cursor in it.
+                line(&[(11.0, 6.5), (2.0, 6.5), (2.0, 17.5), (11.0, 17.5)]);
+                line(&[(19.0, 6.5), (22.0, 6.5), (22.0, 17.5), (19.0, 17.5)]);
+                line(&[(15.0, 3.0), (15.0, 21.0)]);
+                line(&[(12.5, 3.0), (17.5, 3.0)]);
+                line(&[(12.5, 21.0), (17.5, 21.0)]);
+                line(&[(5.5, 12.0), (10.5, 12.0)]);
+            }
+            ToolIcon::Clock => {
+                ring((12.0, 12.0), 10.0);
+                line(&[(12.0, 6.0), (12.0, 12.5), (16.5, 15.0)]);
+            }
+            ToolIcon::Door => {
+                line(&[(13.0, 6.5), (13.0, 2.5), (3.0, 2.5), (3.0, 21.5)]);
+                line(&[(3.0, 21.5), (13.0, 21.5), (13.0, 17.5)]);
+                line(&[(8.0, 12.0), (17.0, 12.0)]);
+                solid(&[(16.0, 7.5), (22.0, 12.0), (16.0, 16.5)]);
+            }
+            ToolIcon::Warning => {
+                outline(&[(12.0, 2.5), (22.5, 21.0), (1.5, 21.0)]);
+                line(&[(12.0, 9.0), (12.0, 14.5)]);
+                dot((12.0, 17.6), 1.3);
+            }
+            ToolIcon::Prompt => {
+                outline(&[(2.0, 4.0), (22.0, 4.0), (22.0, 20.0), (2.0, 20.0)]);
+                line(&[(6.0, 8.5), (10.0, 12.0), (6.0, 15.5)]);
+                line(&[(12.0, 15.5), (18.0, 15.5)]);
+            }
+            ToolIcon::Compass => {
+                ring((12.0, 12.0), 10.0);
+                solid(&[(17.0, 7.0), (13.6, 13.6), (10.4, 10.4)]);
+                outline(&[(7.0, 17.0), (10.4, 10.4), (13.6, 13.6)]);
+            }
+            ToolIcon::Flag => {
+                line(&[(5.0, 1.5), (5.0, 22.5)]);
+                solid(&[(5.0, 3.0), (20.0, 8.0), (5.0, 13.0)]);
+            }
+            ToolIcon::Fault => {
+                outline(&[(4.0, 2.0), (20.0, 2.0), (20.0, 22.0), (4.0, 22.0)]);
+                line(&[(12.0, 6.5), (12.0, 13.5)]);
+                dot((12.0, 17.2), 1.4);
+            }
+            ToolIcon::Plus | ToolIcon::Minus => {
+                outline(&[(3.0, 3.0), (21.0, 3.0), (21.0, 21.0), (3.0, 21.0)]);
+                line(&[(7.5, 12.0), (16.5, 12.0)]);
+                if self == ToolIcon::Plus {
+                    line(&[(12.0, 7.5), (12.0, 16.5)]);
+                }
+            }
+            ToolIcon::Refresh => {
+                // Most of a circle, clockwise from the right, with a head on it.
+                let round = |i: i32| {
+                    let a = (i as f32 * 15.0 + 20.0).to_radians();
+                    (12.0 + 9.0 * a.cos(), 12.0 + 9.0 * a.sin())
+                };
+                line(&(0..=19).map(round).collect::<Vec<_>>());
+                solid(&[(22.5, 3.0), (22.5, 11.0), (14.5, 9.5)]);
+            }
         }
     }
 
@@ -173,6 +284,16 @@ impl ToolIcon {
     pub fn show(self, ui: &mut Ui, side: f32, ink: Color32) {
         let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
         self.paint(ui.painter(), rect, ink);
+    }
+}
+
+/// A command for one of the menu bar's menus.
+pub fn menu_entry(icon: ToolIcon, name: &str, shortcut: &str, about: &str) -> theme::Entry {
+    theme::Entry {
+        icon: std::sync::Arc::new(move |p, r, ink| icon.paint(p, r, ink)),
+        name: name.into(),
+        shortcut: shortcut.into(),
+        about: about.into(),
     }
 }
 

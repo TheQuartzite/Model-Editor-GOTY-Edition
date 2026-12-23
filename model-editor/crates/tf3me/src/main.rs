@@ -414,9 +414,7 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
 
 fn cmd_hub(dir: Option<PathBuf>, action: Option<HubAction>) -> ExitCode {
     use tf3_formats::modio;
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = platform::home().unwrap_or_default();
     let dirs = match dir {
         Some(d) => vec![d],
         None => modio::detect_dirs(&home),

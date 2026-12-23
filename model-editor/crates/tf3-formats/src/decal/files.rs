@@ -9,10 +9,9 @@
 //! mat/tex/decal_logo_mga.dds        plain metal / gloss / AO
 //! ```
 //!
-//! plus a node named `decal_logo` in every LOD of the `.mdl`. Where the surface's
-//! own node stands still, the new node goes beside it with the same placement;
-//! where it's animated or named by the metadata (doors, wheels, bogies), the decal
-//! becomes its child, so it moves along.
+//! plus a node named `decal_logo` in every LOD of the `.mdl`. It goes under
+//! the nearest node above the surface that's animated or named by the metadata
+//! (doors, wheels, bogies), so it moves along, or else under the LOD's root node.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -207,12 +206,17 @@ fn leaf(node_path: &str) -> &str {
     node_path.rsplit('/').next().unwrap_or(node_path)
 }
 
+/// `scaleDownAllowed` lets the game stream in smaller textures ("else the highest
+/// resolution is always used", says the wiki), the likely reason decals looked blurry
+/// in game unless the camera was very close. Text also needs some anisotropy to stay readable at a slant.
 fn material_text(stem: &str, d: &Decal) -> Result<String, String> {
     let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
     let map = |name: &str, sampler: &str, kind: &str| {
         format!(
             "\t\t\t{name} = {{\n\t\t\t\tfragmentSamplers = {{\n\t\t\t\t\t{sampler} = {{\n\
              \t\t\t\t\t\tfileName = \"tex/{stem}_{kind}.dds\",\n\t\t\t\t\t\ttype = \"TWOD\",\n\
+             \t\t\t\t\t\tmagFilter = \"LINEAR\",\n\t\t\t\t\t\tminFilter = \"LINEAR_MIPMAP_LINEAR\",\n\
+             \t\t\t\t\t\tmaxDegreeOfAnisotropy = 8,\n\t\t\t\t\t\tscaleDownAllowed = false,\n\
              \t\t\t\t\t\twrapS = \"CLAMP_TO_EDGE\",\n\t\t\t\t\t\twrapT = \"CLAMP_TO_EDGE\",\n\
              \t\t\t\t\t}},\n\t\t\t\t}},\n\t\t\t}},\n"
         )
@@ -393,20 +397,34 @@ pub fn save(
                     .map(move |p| (p, right))
             })
             .collect();
+        let nodes = base.nodes(lod);
+        // What moves the surface: the nearest node that's animated or named by the
+        // metadata, or the LOD's root node when nothing does.
+        let carrier = |mut n: usize| loop {
+            let moves =
+                !nodes[n].animations.is_empty() || named.contains(leaf(&nodes[n].node_path));
+            match nodes[n].parent {
+                Some(p) if !moves => n = p,
+                _ => return n,
+            }
+        };
         let mut by_node: BTreeMap<usize, Vec<(&Piece, V3)>> = BTreeMap::new();
         for (p, r) in &pieces {
-            by_node.entry(p.node).or_default().push((p, *r));
+            by_node.entry(carrier(p.node)).or_default().push((p, *r));
         }
         if by_node.is_empty() {
             missed.push(lod);
             continue;
         }
-        let nodes = base.nodes(lod);
         let tables = lod_node_tables(&base, lod);
         // Where each new node goes: the table whose `children` it joins.
         let mut additions: BTreeMap<usize, String> = BTreeMap::new();
         for (node, pieces) in by_node {
-            let name = leaf(&nodes[node].node_path).to_string();
+            // The root's name often says which LOD it is, so it goes without.
+            let name = match nodes[node].parent {
+                Some(_) => leaf(&nodes[node].node_path).to_string(),
+                None => String::new(),
+            };
             let k = suffixes.iter().position(|s| *s == name).unwrap_or_else(|| {
                 suffixes.push(name.clone());
                 suffixes.len() - 1
@@ -417,7 +435,10 @@ pub fn save(
                 format!("_p{}", k + 1)
             };
             let inverse = invert(&world_of(&base, lod, node)).ok_or_else(|| {
-                format!("node \"{name}\" is squashed flat, so nothing can be put on it")
+                format!(
+                    "node \"{}\" is squashed flat, so nothing can be put on it",
+                    nodes[node].node_path
+                )
             })?;
             let mesh = geom::to_mesh(&pieces, &inverse, d.flip_v);
             mesh.check()?;
@@ -429,17 +450,8 @@ pub fn save(
             put(dir.join(format!("{file}.blob")), blob);
             put(dir.join(&file), text.into_bytes());
 
-            let transf = |n: usize| -> Option<&Node> { tables[n].as_table()?.get("transf") };
-            let beside = nodes[node]
-                .parent
-                .filter(|_| nodes[node].animations.is_empty() && !named.contains(&name));
-            let (into, placed) = match beside {
-                Some(parent) => (parent, transf(node).map(|t| base.file.text(t.span))),
-                None => (node, None),
-            };
-            let placed = placed.unwrap_or("{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, }");
-            additions.entry(into).or_default().push_str(&format!(
-                "{{ materials = {{ \"mat/{stem}.mtl\", }}, mesh = \"{file}\", name = \"{stem}{part}\", transf = {placed}, }},"
+            additions.entry(node).or_default().push_str(&format!(
+                "{{ materials = {{ \"mat/{stem}.mtl\", }}, mesh = \"{file}\", name = \"{stem}{part}\", transf = {{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, }}, }},"
             ));
         }
         for (into, text) in additions {

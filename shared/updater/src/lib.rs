@@ -1,8 +1,8 @@
 //! Self-updating for the model editor and Malen.org.
 //!
 //! Both apps are released on this repo's GitHub Releases page under their own
-//! tags (`model-editor-v0.5.0`, `malen-v0.5.0`), each with its AppImage and a
-//! `.zsync` file. The checker lists the releases, keeps the newest one whose
+//! tags (`model-editor-v0.5.0`, `malen-v0.5.0`), each with its AppImage, a
+//! `.zsync` file and a Windows `.exe`. The checker lists the releases, keeps the newest one whose
 //! tag starts with the app's prefix and compares it with the running build.
 //!
 //! When the app runs from an AppImage, [`Updater::install`] downloads the new
@@ -12,6 +12,10 @@
 //! next launch, or [`request_relaunch`], starts the new version. Because the
 //! file keeps its path, Gear Lever's menu entry keeps working and Gear Lever
 //! sees the app as up to date.
+//!
+//! On Windows the same goes for the released `.exe`. Windows doesn't let a
+//! running program be overwritten, but it can be renamed, so the running file
+//! is moved aside (`….old`) first and deleted at the next launch.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -24,10 +28,16 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-/// The repo whose Releases page holds both apps' AppImages. Keep in step with
+/// The repo whose Releases page holds both apps' downloads. Keep in step with
 /// RELEASES_REPO in packaging/appimage/build-appimage.sh.
 pub const OWNER: &str = "TheQuartzite";
 pub const REPO: &str = "Model-Editor-GOTY-Edition";
+
+/// What this system's download is called, and how its file name ends.
+#[cfg(not(windows))]
+const FILE_KIND: &str = "AppImage";
+#[cfg(windows)]
+const FILE_KIND: &str = "exe";
 
 /// A release of this app that is newer than the running one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +45,7 @@ pub struct Release {
     pub version: String,
     /// The release's web page (release notes).
     pub page: String,
-    /// The AppImage file, when the release has one.
+    /// The AppImage (or Windows .exe), when the release has one.
     pub asset: Option<Asset>,
 }
 
@@ -63,7 +73,7 @@ pub enum State {
         done: u64,
         total: u64,
     },
-    /// The new AppImage is in place; it runs from the next launch.
+    /// The new version is in place; it runs from the next launch.
     Installed {
         version: String,
     },
@@ -115,17 +125,17 @@ impl Updater {
         }));
     }
 
-    /// Downloads `release` and puts it in place of the running AppImage.
+    /// Downloads `release` and puts it in place of the running AppImage or .exe.
     pub fn install(&mut self, release: Release, wake: impl Fn() + Send + 'static) {
         if self.busy() {
             return;
         }
-        let Some(target) = running_appimage() else {
-            self.state = State::Failed("this copy isn't running from an AppImage".into());
+        let Some(target) = running_app() else {
+            self.state = State::Failed("this copy isn't a released build".into());
             return;
         };
         let Some(asset) = release.asset.clone() else {
-            self.state = State::Failed("that release has no AppImage to download".into());
+            self.state = State::Failed(format!("that release has no {FILE_KIND} to download"));
             return;
         };
         let version = release.version.clone();
@@ -196,16 +206,25 @@ fn spawn(
     rx
 }
 
-/// The AppImage file this process runs from, if any.
-pub fn running_appimage() -> Option<PathBuf> {
+/// The file this process runs from, when it's one that can update itself: an
+/// AppImage, or on Windows an .exe made by packaging/windows/build-exe.sh (it
+/// sets TPF3_RELEASE_EXE, so `cargo run` builds are left alone).
+#[cfg(windows)]
+pub fn running_app() -> Option<PathBuf> {
+    option_env!("TPF3_RELEASE_EXE")?;
+    std::env::current_exe().ok()
+}
+
+#[cfg(not(windows))]
+pub fn running_app() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute() && p.is_file())
 }
 
-/// Opens a web page in the desktop's browser.
+/// Opens a web page in the default browser.
 pub fn open_in_browser(url: &str) {
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    platform::open_url(url);
 }
 
 static RELAUNCH: AtomicBool = AtomicBool::new(false);
@@ -221,12 +240,12 @@ pub fn relaunch_requested() -> bool {
     RELAUNCH.load(Ordering::SeqCst)
 }
 
-/// Starts the (now updated) AppImage again if [`request_relaunch`] was called.
+/// Starts the (now updated) app again if [`request_relaunch`] was called.
 pub fn relaunch_if_requested() {
     if !relaunch_requested() {
         return;
     }
-    let Some(path) = running_appimage() else {
+    let Some(path) = running_app() else {
         return;
     };
     // The AppImage runtime sets these afresh for the new process.
@@ -309,6 +328,16 @@ fn check(prefix: &str, file_prefix: &str, current: &str) -> State {
     }
 }
 
+/// The release file for this system. The .exe has no version in its name: it
+/// updates in place, so the name would soon be wrong.
+fn file_name(file_prefix: &str, version: &str) -> String {
+    if cfg!(windows) {
+        format!("{}.exe", file_prefix.trim_end_matches('-'))
+    } else {
+        format!("{file_prefix}{version}-x86_64.AppImage")
+    }
+}
+
 fn pick(releases: &[GhRelease], prefix: &str, file_prefix: &str, current: &str) -> State {
     let newest = releases
         .iter()
@@ -323,7 +352,7 @@ fn pick(releases: &[GhRelease], prefix: &str, file_prefix: &str, current: &str) 
     };
     match parse(current) {
         Some(cur) if latest > cur => {
-            let file = format!("{file_prefix}{version}-x86_64.AppImage");
+            let file = file_name(file_prefix, version);
             let asset = rel.assets.iter().find(|a| a.name == file).map(|a| Asset {
                 name: a.name.clone(),
                 url: a.browser_download_url.clone(),
@@ -365,6 +394,71 @@ fn download_and_replace(
     replace_from(reader, asset, target, progress)
 }
 
+/// An AppImage (type 2) is an ELF file with "AI\x02" at byte 8; a Windows
+/// program starts with "MZ".
+fn is_app_file(head: &[u8]) -> bool {
+    if cfg!(windows) {
+        head.starts_with(b"MZ")
+    } else {
+        head.len() >= 11 && head.starts_with(b"\x7fELF") && &head[8..11] == b"AI\x02"
+    }
+}
+
+/// Makes the checked download runnable and renames it over `target`.
+#[cfg(not(windows))]
+fn swap_in(part: &Path, target: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(target)
+        .map(|m| m.permissions().mode())
+        .unwrap_or(0o755)
+        | 0o755;
+    fs::set_permissions(part, fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("couldn't make the new AppImage runnable: {e}"))?;
+    fs::rename(part, target).map_err(|e| format!("couldn't replace {} ({e})", target.display()))
+}
+
+/// Moves the running .exe aside and the checked download into its place. If the
+/// second step fails, the old file goes back.
+#[cfg(windows)]
+fn swap_in(part: &Path, target: &Path) -> Result<(), String> {
+    let old = old_file(target);
+    let _ = fs::remove_file(&old);
+    let fail = |e| format!("couldn't replace {} ({e})", target.display());
+    fs::rename(target, &old).map_err(fail)?;
+    fs::rename(part, target).map_err(|e| {
+        let _ = fs::rename(&old, target);
+        fail(e)
+    })
+}
+
+/// Where the replaced .exe waits until it's no longer running.
+#[cfg(windows)]
+fn old_file(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".old");
+    name.into()
+}
+
+/// Deletes what the last update left behind. Windows only: elsewhere an update
+/// leaves nothing.
+pub fn clean_up() {
+    #[cfg(windows)]
+    if let Some(app) = running_app() {
+        let old = old_file(&app);
+        if old.exists() {
+            // Right after "Restart now" the old version may still be closing.
+            thread::spawn(move || {
+                for _ in 0..20 {
+                    if fs::remove_file(&old).is_ok() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(500));
+                }
+            });
+        }
+    }
+}
+
 /// Writes `reader` to a hidden file beside `target`, checks it, and renames
 /// it over `target`. Split from the download so tests can feed it bytes.
 fn replace_from(
@@ -373,10 +467,10 @@ fn replace_from(
     target: &Path,
     progress: impl Fn(u64, u64),
 ) -> Result<(), String> {
-    let dir = target.parent().ok_or("the AppImage has no parent folder")?;
+    let dir = target.parent().ok_or("the app has no parent folder")?;
     let name = target
         .file_name()
-        .ok_or("the AppImage has no file name")?
+        .ok_or("the app has no file name")?
         .to_string_lossy();
     let part = dir.join(format!(".{name}.update"));
     let mut write = || -> Result<(), String> {
@@ -416,9 +510,8 @@ fn replace_from(
                 asset.size
             ));
         }
-        // An AppImage (type 2) is an ELF file with "AI\x02" at byte 8.
-        if head.len() < 11 || &head[..4] != b"\x7fELF" || &head[8..11] != b"AI\x02" {
-            return Err("the download isn't an AppImage".into());
+        if !is_app_file(&head) {
+            return Err(format!("the download isn't an {FILE_KIND}"));
         }
         if let Some(want) = &asset.sha256 {
             let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -426,14 +519,8 @@ fn replace_from(
                 return Err("the download is damaged (its checksum doesn't match)".into());
             }
         }
-        let mode = fs::metadata(target)
-            .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()))
-            .unwrap_or(0o755)
-            | 0o755;
-        fs::set_permissions(&part, std::os::unix::fs::PermissionsExt::from_mode(mode))
-            .map_err(|e| format!("couldn't make the new AppImage runnable: {e}"))?;
-        fs::rename(&part, target)
-            .map_err(|e| format!("couldn't replace {} ({e})", target.display()))
+        drop(out);
+        swap_in(&part, target)
     };
     let r = write();
     if r.is_err() {
@@ -478,15 +565,10 @@ mod tests {
 
     #[test]
     fn picks_newest_for_this_app_only() {
+        let ours = file_name("TF3-Model-Editor-", "0.3.10");
         let r = [
-            rel("malen-v9.0.0", &["Malen.org-9.0.0-x86_64.AppImage"]),
-            rel(
-                "model-editor-v0.3.10",
-                &[
-                    "TF3-Model-Editor-0.3.10-x86_64.AppImage.zsync",
-                    "TF3-Model-Editor-0.3.10-x86_64.AppImage",
-                ],
-            ),
+            rel("malen-v9.0.0", &[&file_name("Malen.org-", "9.0.0")]),
+            rel("model-editor-v0.3.10", &[&format!("{ours}.zsync"), &ours]),
             rel("model-editor-v0.3.9", &[]),
         ];
         let State::Available(got) = pick(&r, "model-editor-v", "TF3-Model-Editor-", "0.3.4") else {
@@ -494,7 +576,7 @@ mod tests {
         };
         assert_eq!(got.version, "0.3.10");
         let a = got.asset.unwrap();
-        assert_eq!(a.name, "TF3-Model-Editor-0.3.10-x86_64.AppImage");
+        assert_eq!(a.name, ours);
         assert_eq!(a.sha256.as_deref(), Some("abc"));
     }
 
@@ -530,7 +612,10 @@ mod tests {
         ));
     }
 
-    fn fake_appimage(tail: &[u8]) -> Vec<u8> {
+    fn fake_app(tail: &[u8]) -> Vec<u8> {
+        if cfg!(windows) {
+            return [b"MZ\x90\x00", tail].concat();
+        }
         let mut b = b"\x7fELF\x02\x01\x01\x00AI\x02\x00\x00\x00\x00\x00".to_vec();
         b.extend_from_slice(tail);
         b
@@ -557,13 +642,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("app.appimage");
         fs::write(&target, b"old").unwrap();
-        let new = fake_appimage(b"new build");
+        let new = fake_app(b"new build");
         replace_from(&new[..], &asset_for(&new), &target, |_, _| {}).unwrap();
         assert_eq!(fs::read(&target).unwrap(), new);
-        let mode =
-            std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&target).unwrap().permissions());
-        assert_eq!(mode & 0o755, 0o755);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o755, 0o755);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        // A second update replaces the first one's leftover.
+        #[cfg(windows)]
+        {
+            assert_eq!(fs::read(old_file(&target)).unwrap(), b"old");
+            replace_from(&new[..], &asset_for(&new), &target, |_, _| {}).unwrap();
+            assert_eq!(fs::read(old_file(&target)).unwrap(), new);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
     }
 
     #[test]
@@ -571,7 +667,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("app.appimage");
         fs::write(&target, b"old").unwrap();
-        let new = fake_appimage(b"new build");
+        let new = fake_app(b"new build");
 
         let mut wrong_sum = asset_for(&new);
         wrong_sum.sha256 = Some(sha(b"something else"));

@@ -293,7 +293,7 @@ impl MalenApp {
                     self.dialog = Some(Dialog::Message {
                         title: "About Malen.org".into(),
                         text: format!(
-                            "Malen.org {}\n\nA small image editor for making Transport Fever 3 textures on Linux.\n\nCrash logs are written to {}",
+                            "Malen.org {}\n\nA small image editor for making Transport Fever 3 textures.\n\nCrash logs are written to {}",
                             env!("CARGO_PKG_VERSION"),
                             crate::crash_log_dir().display()
                         ),

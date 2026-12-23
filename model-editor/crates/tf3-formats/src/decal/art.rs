@@ -88,35 +88,46 @@ impl Art {
     /// the proportions right), at most `max`, with colour bled under the
     /// see-through parts so edges don't get a dark rim.
     pub fn texture(&self, mirror: bool, max: u32) -> RgbaImage {
-        let side = |n: u32| n.clamp(16, max).next_power_of_two().min(max);
-        let (w, h) = (side(self.image.width()), side(self.image.height()));
-        // Resize with colour weighted by alpha, or clear pixels tint the edges.
-        let pre = Rgba32FImage::from_fn(self.image.width(), self.image.height(), |x, y| {
-            let p = self.image.get_pixel(x, y).0.map(|v| v as f32 / 255.0);
-            image::Rgba([p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]])
-        });
-        let small = if (w, h) == pre.dimensions() {
-            pre
+        let (iw, ih) = self.image.dimensions();
+        let long = iw.max(ih).clamp(16, max).next_power_of_two().min(max);
+        // The short side is the power of two closest to the real proportions. With
+        // many more pixels one way than the other, the game picks a smaller mip
+        // level for both and the decal goes soft.
+        let short = long as f32 * iw.min(ih) as f32 / iw.max(ih) as f32;
+        let short = (short.log2().round().exp2() as u32).clamp(16, long);
+        let (w, h) = if iw >= ih {
+            (long, short)
         } else {
-            image::imageops::resize(&pre, w, h, image::imageops::FilterType::CatmullRom)
+            (short, long)
         };
-        let mut out = RgbaImage::from_fn(w, h, |x, y| {
-            let p = small.get_pixel(x, y).0;
-            let a = p[3].clamp(0.0, 1.0);
-            let c = |v: f32| ((v / a.max(1e-4)).clamp(0.0, 1.0) * 255.0).round() as u8;
-            let a8 = (a * 255.0).round() as u8;
-            if a8 == 0 {
-                image::Rgba([0; 4])
-            } else {
-                image::Rgba([c(p[0]), c(p[1]), c(p[2]), a8])
-            }
-        });
-        bleed(&mut out);
+        let mut out = resized(&self.image, w, h);
         if mirror {
             image::imageops::flip_horizontal_in_place(&mut out);
         }
         out
     }
+}
+
+/// `img` at another size, with colour weighted by alpha (or clear pixels tint the
+/// edges) and bled under the clear parts.
+fn resized(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let mut out = if (w, h) == img.dimensions() {
+        img.clone()
+    } else {
+        let pre = Rgba32FImage::from_fn(img.width(), img.height(), |x, y| {
+            let p = img.get_pixel(x, y).0.map(|v| v as f32 / 255.0);
+            image::Rgba([p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]])
+        });
+        let small = image::imageops::resize(&pre, w, h, image::imageops::FilterType::CatmullRom);
+        RgbaImage::from_fn(w, h, |x, y| {
+            let p = small.get_pixel(x, y).0;
+            let a = p[3].clamp(0.0, 1.0);
+            let c = |v: f32| ((v / a.max(1e-4)).clamp(0.0, 1.0) * 255.0).round() as u8;
+            image::Rgba([c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8])
+        })
+    };
+    bleed(&mut out);
+    out
 }
 
 /// Give clear pixels the colour of their nearest visible neighbours.
@@ -207,12 +218,8 @@ pub fn to_dds(img: &RgbaImage) -> Vec<u8> {
     for i in 0..levels {
         if i > 0 {
             let (w, h) = level.dimensions();
-            level = image::imageops::resize(
-                &level,
-                (w / 2).max(1),
-                (h / 2).max(1),
-                image::imageops::FilterType::Triangle,
-            );
+            // A sharp filter: soft mip levels are what blurs a decal at a distance.
+            level = resized(&level, (w / 2).max(1), (h / 2).max(1));
         }
         let (w, h) = (level.width() as usize, level.height() as usize);
         let at = data.len();
@@ -292,7 +299,15 @@ mod tests {
             "colour bled everywhere"
         );
         let big = Art::new(RgbaImage::from_pixel(5000, 40, image::Rgba([1, 2, 3, 255]))).unwrap();
-        assert_eq!(big.texture(false, MAX_SIDE).dimensions(), (2048, 64));
+        assert_eq!(big.texture(false, MAX_SIDE).dimensions(), (2048, 16));
+        // Never more than half a level sharper one way than the other.
+        for (w, h) in [(130, 52), (52, 130), (70, 70), (90, 50)] {
+            let t = Art::new(RgbaImage::from_pixel(w, h, image::Rgba([9, 9, 9, 255])))
+                .unwrap()
+                .texture(false, MAX_SIDE);
+            let k = (t.width() as f32 / w as f32) / (t.height() as f32 / h as f32);
+            assert!(k.log2().abs() <= 0.51, "{w}x{h}: {k}");
+        }
     }
 
     #[test]

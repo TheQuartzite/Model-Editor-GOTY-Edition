@@ -127,7 +127,7 @@ impl Cmd {
             Cmd::Validate => "F5",
             Cmd::MakeIcons => "Ctrl+Shift+I",
             Cmd::Decals => "Ctrl+Shift+L",
-            Cmd::ModelDetails => "Ctrl+Shift+G",
+            Cmd::ModelDetails => "Ctrl+M",
             Cmd::ModDetails => "Ctrl+I",
             Cmd::ToggleProblems => "Ctrl+J",
             Cmd::OpenInArtApp => "Ctrl+E",

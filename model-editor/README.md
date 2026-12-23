@@ -531,7 +531,7 @@ exists.
 ### Edit model window
 
 **Edit…** (next to Copy/Rename above the open model, in the Tools menu as **Model
-details**, or Ctrl+Shift+G) edits what's in the `.mdl` without opening the file. Its
+details**, or Ctrl+M) edits what's in the `.mdl` without opening the file. Its
 first two tabs and the last share one **Save** and one **Undo**:
 
 - **Details**: name and description, first and last year, store group, price, running

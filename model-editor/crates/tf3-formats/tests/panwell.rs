@@ -421,6 +421,93 @@ fn a_part_can_be_kept_or_cut_by_hand() {
     assert!(msh::blob_path("a.msh").ends_with(".blob"));
 }
 
+/// The well is as plain as a hand-made one: a floor of two triangles, walls that
+/// only have the corners of the roof above them, and no slivers fanning out
+/// across the roof.
+#[test]
+fn the_cut_is_tidy() {
+    let t = train();
+    let s = t.cm.survey(0, &WELL, &BTreeMap::new(), None).unwrap();
+    let c = t.cm.cut(0, &WELL, &s, Finish::Own([60; 3])).unwrap();
+    let (mi, raw) = &c.meshes[0];
+    let well = faces(&t, 0, *mi, raw, 2);
+    let up = well.iter().filter(|(_, n)| n[2] > 0.99).count();
+    assert_eq!(up, 2, "floor");
+    // The sides run along one strip of roof but cross its diagonal.
+    let side = well.iter().filter(|(_, n)| n[1].abs() > 0.99).count();
+    assert!(side <= 2 * 4, "{side} triangles in the sides");
+    // Eight strips over each end, each with a diagonal that may cross it.
+    let end = well.iter().filter(|(_, n)| n[0].abs() > 0.99).count();
+    assert!(end <= 2 * 17, "{end} triangles in the ends");
+    // Around the well: every long strip becomes a few pieces, not a fan.
+    let old = t.cm.lods[0][*mi].raw.submeshes[0].indices[0].1.len() / 3;
+    let new = raw.submeshes[0].indices[0].1.len() / 3;
+    assert!(new <= old + 16 * 5, "{old} triangles became {new}");
+    // Corners are shared, not repeated for every triangle.
+    let p = &raw.attrs[0];
+    let added = &p.data[t.cm.lods[0][*mi].raw.attrs[0].data.len()..];
+    let mut seen: Vec<[u32; 3]> = added
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| p.map(f32::to_bits))
+        .collect();
+    let all = seen.len();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), all);
+}
+
+/// Small parts on the roof go with it, and what stands on it stays.
+#[test]
+fn small_parts_lying_on_the_roof_are_cut_too() {
+    let flat = |z: f32, size: f32| {
+        let mut m = mesh(1);
+        let q = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]].map(|[x, y]| [x * size, y * size, z]);
+        tri(&mut m, 0, [q[0], q[1], q[2]], [0., 0., 1.]);
+        tri(&mut m, 0, [q[0], q[2], q[3]], [0., 0., 1.]);
+        m
+    };
+    let node = |name: &str, i: usize, m: RawMesh| {
+        NodeMesh::new(
+            i,
+            name.into(),
+            format!("{name}.msh"),
+            format!("{name}.msh").into(),
+            tf3_formats::mdl::IDENTITY,
+            std::sync::Arc::new(m),
+            vec!["a.mtl".into()],
+        )
+        .unwrap()
+    };
+    let cm = CutModel {
+        lods: vec![vec![
+            node("body", 0, flat(4.0, 10.0)),
+            node("grille", 1, flat(4.03, 0.2)),
+            node("chimney", 2, flat(4.5, 0.2)),
+            node("panto_foot", 3, flat(4.05, 0.2)),
+            node("wheels", 4, flat(0.0, 1.0)),
+        ]],
+        problems: vec![],
+    };
+    let well = Well { x: 0.0, ..WELL };
+    let s = cm.survey(0, &well, &BTreeMap::new(), None).unwrap();
+    let cut: Vec<(&str, bool)> = s
+        .candidates
+        .iter()
+        .map(|c| (c.key.0.as_str(), c.cut))
+        .collect();
+    assert_eq!(
+        cut,
+        [
+            ("body", true),
+            ("grille", true),
+            ("chimney", false),
+            ("panto_foot", false)
+        ]
+    );
+}
+
 /// Every edge of the closed-up roof is shared by two triangles, corner for
 /// corner, except along the roof's own outer edge. A corner in the middle of a
 /// neighbour's edge would show as pinholes in game.

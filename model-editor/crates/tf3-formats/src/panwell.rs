@@ -140,6 +140,15 @@ const EPS: f64 = 1e-6;
 /// Names of things that stand on a roof rather than being part of it.
 const EQUIPMENT: &[&str] = &["panto", "insulat", "antenna", "stromabnehmer", "horn"];
 
+/// Parts reaching no higher above the roof than this are part of it.
+const LIES_ON: f64 = 0.12;
+
+/// The part's node, mesh or material has one of these words in its name.
+fn named(m: &NodeMesh, material: &str, words: &[&str]) -> bool {
+    let s = format!("{} {} {}", m.node_path, m.mesh, material).to_lowercase();
+    words.iter().any(|w| s.contains(w))
+}
+
 // ---- Loading ----
 
 fn apply(m: &[f64; 16], p: [f64; 3], w: f64) -> [f64; 3] {
@@ -440,7 +449,7 @@ impl CutModel {
                     // The highest corner, once the triangle is cut to the outline.
                     let mut poly: Vec<Vert> = t.iter().map(|p| Vert::bare(*p)).collect();
                     for (axis, at, keep_above) in sides(lo, hi) {
-                        poly = split(&poly, axis, at, keep_above).0;
+                        poly = split(&poly, &[], axis, at, keep_above).0;
                     }
                     for v in &poly {
                         top = top.max(v.p[2]);
@@ -469,14 +478,10 @@ impl CutModel {
                 }
                 let coverage = heights.iter().flatten().count() as f64 / heights.len() as f64;
                 let key = m.key(si);
-                let named = |words: &[&str]| {
-                    let s = format!("{} {} {}", m.node_path, m.mesh, key.1).to_lowercase();
-                    words.iter().any(|w| s.contains(w))
-                };
                 let cut = choices
                     .get(&key)
                     .copied()
-                    .unwrap_or_else(|| coverage >= 0.25 && !named(EQUIPMENT));
+                    .unwrap_or_else(|| coverage >= 0.25 && !named(m, &key.1, EQUIPMENT));
                 candidates.push(Candidate {
                     mesh: mi,
                     submesh: si,
@@ -487,6 +492,32 @@ impl CutModel {
                     heights,
                 });
             }
+        }
+        // Grilles, hatches and other small parts lying on the roof, or under it, go
+        // with it: left alone they'd hang in the air over the well. Only what
+        // stands up from the roof is kept.
+        let equipment = |c: &Candidate| {
+            let m = &self.lods[lod][c.mesh];
+            named(m, &c.key.1, EQUIPMENT)
+        };
+        let highest = |cut_only: bool| {
+            candidates
+                .iter()
+                .filter(|c| if cut_only { c.cut } else { !equipment(c) })
+                .flat_map(|c| c.heights.iter().flatten().copied())
+                .max_by(f64::total_cmp)
+        };
+        let level = highest(true).or_else(|| highest(false));
+        let small: Vec<usize> = (0..candidates.len())
+            .filter(|i| {
+                let c = &candidates[*i];
+                !choices.contains_key(&c.key)
+                    && !equipment(c)
+                    && level.is_some_and(|z| c.top <= z + LIES_ON)
+            })
+            .collect();
+        for i in small {
+            candidates[i].cut = true;
         }
         // The roof as seen from above, over every picked part.
         let mut sheet: Vec<f64> = Vec::new();
@@ -584,20 +615,36 @@ impl CutModel {
         let mut rim: Vec<RimSegment> = Vec::new();
         let mut cut_out: Vec<(Vec<Vert>, usize)> = Vec::new();
         let mut removed_triangles = 0;
-        for (pi, c) in picked.iter().enumerate() {
+        // All the picked parts first, then the triangles left standing: a new
+        // corner on an edge has to go into the triangle on its other side too,
+        // whichever part that belongs to.
+        let mut seams = Seams::default();
+        let mut carved = Vec::new();
+        for c in &picked {
             let m = &list[c.mesh];
+            let corners = &m.corners[c.submesh];
+            carved.push(carve(&m.raw, c.submesh, corners, well, floor, &mut seams));
+        }
+        let mut new = NewValues::default();
+        for (pi, (c, carved)) in picked.iter().zip(carved).enumerate() {
+            let m = &list[c.mesh];
+            let inv = invert(&m.world).ok_or("A node is scaled to nothing.")?;
             let raw = edited
                 .entry(c.mesh)
                 .or_insert_with(|| m.raw.as_ref().clone());
-            let inv = invert(&m.world).ok_or("A node is scaled to nothing.")?;
-            let pieces = carve(raw, c.submesh, &m.corners[c.submesh], &inv, well, floor);
-            if pieces.is_empty() {
-                continue;
-            }
-            removed_triangles += pieces.len();
-            for poly in pieces {
-                rim_segments(&poly, well, pi, &mut rim);
-                cut_out.push((poly, pi));
+            stitch(
+                raw,
+                c.submesh,
+                &m.corners[c.submesh],
+                &inv,
+                &carved,
+                &seams,
+                new.of(c.mesh),
+            );
+            for t in carved.into_values().filter(|t| !t.inside.is_empty()) {
+                removed_triangles += 1;
+                rim_segments(&t.inside, well, pi, &mut rim);
+                cut_out.push((t.inside, pi));
             }
         }
         if removed_triangles == 0 {
@@ -640,7 +687,7 @@ impl CutModel {
                 let si = raw.submeshes.len() - 1;
                 let facing = facing(m, main.submesh);
                 for (_, f) in &faces {
-                    add_face(raw, si, f, &m.world, facing);
+                    add_face(raw, si, f, &m.world, facing, new.of(main.mesh));
                 }
                 host = Some(main.mesh);
             }
@@ -653,7 +700,7 @@ impl CutModel {
                     let c = picked[*pi];
                     let m = &list[c.mesh];
                     let raw = edited.get_mut(&c.mesh).expect("picked parts are edited");
-                    add_face(raw, c.submesh, f, &m.world, facings[*pi]);
+                    add_face(raw, c.submesh, f, &m.world, facings[*pi], new.of(c.mesh));
                 }
             }
         }
@@ -708,6 +755,9 @@ struct Vert {
     a: Vec<f32>,
     /// The mesh's own index per attribute, while this is an untouched corner.
     ix: Option<Vec<u32>>,
+    /// Which edges of the triangle being cut it lies on, one bit each; edge `i`
+    /// runs from corner `i` to the next.
+    on: u8,
 }
 
 impl Vert {
@@ -716,6 +766,19 @@ impl Vert {
             p,
             a: Vec::new(),
             ix: None,
+            on: 0,
+        }
+    }
+
+    /// The place `p` on the line from `a` to `b`, with the values it has there.
+    fn between(a: &Vert, b: &Vert, p: [f64; 3], on: u8) -> Vert {
+        let d = sub(b.p, a.p);
+        let t = (dot(sub(p, a.p), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+        Vert {
+            p,
+            a: blend(&a.a, &b.a, t),
+            ix: None,
+            on,
         }
     }
 
@@ -732,19 +795,31 @@ impl Vert {
         p[axis] = at;
         Vert {
             p,
-            a: a.a
-                .iter()
-                .zip(&b.a)
-                .map(|(x, y)| (*x as f64 + (*y as f64 - *x as f64) * t) as f32)
-                .collect(),
+            a: blend(&a.a, &b.a, t),
             ix: None,
+            on: a.on & b.on,
         }
     }
 }
 
+fn blend(a: &[f32], b: &[f32], t: f64) -> Vec<f32> {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (*x as f64 + (*y as f64 - *x as f64) * t) as f32)
+        .collect()
+}
+
 /// Split a convex polygon by the plane `axis = at` into (kept side, other side).
-/// Corners on the plane go to both.
-fn split(poly: &[Vert], axis: usize, at: f64, keep_above: bool) -> (Vec<Vert>, Vec<Vert>) {
+/// Corners on the plane go to both. `whole` is the triangle it's a piece of:
+/// corners on its edges are worked out from the full edge, as they will be for
+/// the triangle on the other side of it.
+fn split(
+    poly: &[Vert],
+    whole: &[Vert],
+    axis: usize,
+    at: f64,
+    keep_above: bool,
+) -> (Vec<Vert>, Vec<Vert>) {
     let side = |v: &Vert| {
         let d = v.p[axis] - at;
         let d = if d.abs() < EPS { 0.0 } else { d };
@@ -771,7 +846,13 @@ fn split(poly: &[Vert], axis: usize, at: f64, keep_above: bool) -> (Vec<Vert>, V
             out.push(a.clone());
         }
         if da * db < 0.0 {
-            let v = Vert::mix(a, b, axis, at);
+            let v = match (a.on & b.on).trailing_zeros() as usize {
+                e if e < 3 => Vert {
+                    on: 1 << e,
+                    ..Vert::mix(&whole[e], &whole[(e + 1) % 3], axis, at)
+                },
+                _ => Vert::mix(a, b, axis, at),
+            };
             inn.push(v.clone());
             out.push(v);
         }
@@ -784,96 +865,301 @@ fn is_joint(name: &str) -> bool {
     n.contains("joint") || n.contains("bone")
 }
 
-/// Remove the well's volume from one sub-mesh. Returns what was removed, as
-/// convex polygons.
-fn carve(
-    raw: &mut RawMesh,
-    submesh: usize,
-    corners: &[[f64; 3]],
-    inv: &[f64; 16],
-    well: &Well,
-    floor: f64,
-) -> Vec<Vec<Vert>> {
-    let (lo, hi) = (well.lo(), well.hi());
-    // Only the attributes this part uses, by their place in the mesh's list.
-    let (used, lists): (Vec<usize>, Vec<Vec<u32>>) = raw
-        .attrs
+/// A place to a hundredth of a millimetre, to recognise the same corner in
+/// triangles of different parts.
+type Place = [i64; 3];
+
+fn place(p: [f64; 3]) -> Place {
+    p.map(|v| (v * 1e5).round() as i64)
+}
+
+/// The new corners put on edges of the model's triangles, by the edge's ends.
+#[derive(Default)]
+struct Seams {
+    edges: HashMap<[Place; 2], Vec<[f64; 3]>>,
+    /// The box around them all.
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+impl Seams {
+    fn key(a: [f64; 3], b: [f64; 3]) -> [Place; 2] {
+        let (a, b) = (place(a), place(b));
+        if a < b {
+            [a, b]
+        } else {
+            [b, a]
+        }
+    }
+
+    fn add(&mut self, a: [f64; 3], b: [f64; 3], p: [f64; 3]) {
+        if self.edges.is_empty() {
+            (self.lo, self.hi) = (p, p);
+        }
+        for (k, v) in p.iter().enumerate() {
+            self.lo[k] = self.lo[k].min(*v);
+            self.hi[k] = self.hi[k].max(*v);
+        }
+        let l = self.edges.entry(Self::key(a, b)).or_default();
+        if l.iter().all(|o| dist2(*o, p) > EPS * EPS) {
+            l.push(p);
+        }
+    }
+
+    fn on(&self, a: [f64; 3], b: [f64; 3]) -> &[[f64; 3]] {
+        self.edges
+            .get(&Self::key(a, b))
+            .map_or(&[], |l| l.as_slice())
+    }
+
+    /// The triangle comes near any of the new corners.
+    fn near(&self, t: &[[f64; 3]; 3]) -> bool {
+        !self.edges.is_empty()
+            && (0..3).all(|k| {
+                let v = t.map(|p| p[k]);
+                v[0].max(v[1]).max(v[2]) >= self.lo[k] - 1e-4
+                    && v[0].min(v[1]).min(v[2]) <= self.hi[k] + 1e-4
+            })
+    }
+}
+
+fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = sub(a, b);
+    dot(d, d)
+}
+
+/// A triangle the well cuts into.
+struct CutTriangle {
+    whole: [Vert; 3],
+    /// What stays, as convex polygons.
+    kept: Vec<Vec<Vert>>,
+    /// What's taken out, a convex polygon.
+    inside: Vec<Vert>,
+}
+
+/// Values added to a mesh by the cut, so that triangles meeting at a new corner
+/// share it as the rest of the mesh does.
+type Values = HashMap<(usize, Vec<u32>), u32>;
+
+#[derive(Default)]
+struct NewValues(BTreeMap<usize, Values>);
+
+impl NewValues {
+    fn of(&mut self, mesh: usize) -> &mut Values {
+        self.0.entry(mesh).or_default()
+    }
+}
+
+fn push_value(a: &mut RawAttr, ai: usize, vals: &[f32], new: &mut Values) -> u32 {
+    *new.entry((ai, vals.iter().map(|v| v.to_bits()).collect()))
+        .or_insert_with(|| a.push(vals))
+}
+
+/// The attributes a part uses, by their place in the mesh's list, and its index
+/// list for each.
+fn used_attrs(raw: &RawMesh, submesh: usize) -> (Vec<usize>, Vec<Vec<u32>>) {
+    raw.attrs
         .iter()
         .enumerate()
         .filter_map(|(i, a)| Some((i, index_list(&raw.submeshes[submesh], a)?.clone())))
-        .unzip();
-    let mut kept: Vec<Vec<u32>> = lists.iter().map(|l| Vec::with_capacity(l.len())).collect();
-    let mut removed = Vec::new();
+        .unzip()
+}
+
+/// The three corners of a triangle with all their values.
+fn whole_triangle(
+    raw: &RawMesh,
+    used: &[usize],
+    lists: &[Vec<u32>],
+    ti: usize,
+    t: &[[f64; 3]; 3],
+) -> [Vert; 3] {
+    [0, 1, 2].map(|c| {
+        let ix: Vec<u32> = lists.iter().map(|l| l[ti * 3 + c]).collect();
+        let mut a = Vec::new();
+        for (ai, at) in raw.attrs.iter().enumerate() {
+            match used.iter().position(|u| *u == ai) {
+                Some(k) => {
+                    let s = ix[k] as usize * at.num_comp;
+                    a.extend_from_slice(&at.data[s..s + at.num_comp]);
+                }
+                None => a.extend(vec![0.0; at.num_comp]),
+            }
+        }
+        Vert {
+            p: t[c],
+            a,
+            ix: Some(ix),
+            on: (1 << c) | (1 << ((c + 2) % 3)),
+        }
+    })
+}
+
+/// Cut the well's box out of every triangle of one part that reaches into it,
+/// and note the new corners this puts on their edges.
+///
+/// The pieces are what a modeller would make: a cut right across the triangle at
+/// each end of the well, then along its sides between those.
+fn carve(
+    raw: &RawMesh,
+    submesh: usize,
+    corners: &[[f64; 3]],
+    well: &Well,
+    floor: f64,
+    seams: &mut Seams,
+) -> BTreeMap<usize, CutTriangle> {
+    let (lo, hi) = (well.lo(), well.hi());
+    let (used, lists) = used_attrs(raw, submesh);
+    let mut done = BTreeMap::new();
     for (ti, t) in corners.as_chunks::<3>().0.iter().enumerate() {
         let max = |k: usize| t[0][k].max(t[1][k]).max(t[2][k]);
         let min = |k: usize| t[0][k].min(t[1][k]).min(t[2][k]);
-        let clear = max(0) <= lo[0] + EPS
+        if max(0) <= lo[0] + EPS
             || min(0) >= hi[0] - EPS
             || max(1) <= lo[1] + EPS
             || min(1) >= hi[1] - EPS
-            || max(2) <= floor + EPS;
-        let keep_whole = |kept: &mut Vec<Vec<u32>>| {
-            for (k, l) in kept.iter_mut().zip(&lists) {
-                k.extend_from_slice(&l[ti * 3..ti * 3 + 3]);
-            }
-        };
-        if clear {
-            keep_whole(&mut kept);
+            || max(2) <= floor + EPS
+        {
             continue;
         }
-        let whole: [Vert; 3] = [0, 1, 2].map(|c| {
-            let ix: Vec<u32> = lists.iter().map(|l| l[ti * 3 + c]).collect();
-            let mut a = Vec::new();
-            for (ai, at) in raw.attrs.iter().enumerate() {
-                match used.iter().position(|u| *u == ai) {
-                    Some(k) => {
-                        let s = ix[k] as usize * at.num_comp;
-                        a.extend_from_slice(&at.data[s..s + at.num_comp]);
-                    }
-                    None => a.extend(vec![0.0; at.num_comp]),
-                }
-            }
-            Vert {
-                p: t[c],
-                a,
-                ix: Some(ix),
-            }
-        });
+        let whole = whole_triangle(raw, &used, &lists, ti, t);
         let mut inside = whole.to_vec();
+        let mut kept = Vec::new();
         for (axis, at, above) in sides(lo, hi).into_iter().chain([(2, floor, true)]) {
-            inside = split(&inside, axis, at, above).0;
+            let (i, o) = split(&inside, &whole, axis, at, above);
+            inside = i;
+            if o.len() > 2 {
+                kept.push(o);
+            }
         }
         tidy(&mut inside);
         if inside.len() < 3 {
             // It only passed by a corner of the box.
-            keep_whole(&mut kept);
             continue;
         }
-        let rest = ring(&whole, &inside);
-        let ids: Vec<Vec<u32>> = if rest.is_empty() {
-            Vec::new()
-        } else {
-            whole
-                .iter()
-                .chain(&inside)
-                .map(|v| store(raw, &used, v, inv))
-                .collect()
-        };
-        for id in rest.iter().flatten() {
-            for (k, v) in kept.iter_mut().zip(&ids[*id]) {
-                k.push(*v);
+        for v in kept.iter().flatten().chain(&inside) {
+            if v.ix.is_none() && v.on != 0 {
+                let e = v.on.trailing_zeros() as usize;
+                seams.add(whole[e].p, whole[(e + 1) % 3].p, v.p);
             }
         }
-        removed.push(inside);
+        done.insert(
+            ti,
+            CutTriangle {
+                whole,
+                kept,
+                inside,
+            },
+        );
     }
-    if !removed.is_empty() {
+    done
+}
+
+/// Rewrite a part's triangles: the cut ones as their pieces, and those beside
+/// them with the new corners on their shared edges, so no pinholes open there.
+fn stitch(
+    raw: &mut RawMesh,
+    submesh: usize,
+    corners: &[[f64; 3]],
+    inv: &[f64; 16],
+    carved: &BTreeMap<usize, CutTriangle>,
+    seams: &Seams,
+    new: &mut Values,
+) {
+    let (used, lists) = used_attrs(raw, submesh);
+    let mut out: Vec<Vec<u32>> = lists.iter().map(|l| Vec::with_capacity(l.len())).collect();
+    let mut changed = false;
+    for (ti, t) in corners.as_chunks::<3>().0.iter().enumerate() {
+        let cut = carved.get(&ti);
+        let beside = cut.is_none()
+            && seams.near(t)
+            && (0..3).any(|e| !seams.on(t[e], t[(e + 1) % 3]).is_empty());
+        if cut.is_none() && !beside {
+            for (o, l) in out.iter_mut().zip(&lists) {
+                o.extend_from_slice(&l[ti * 3..ti * 3 + 3]);
+            }
+            continue;
+        }
+        changed = true;
+        let alone;
+        let (whole, pieces, others): (_, &[Vec<Vert>], _) = match cut {
+            Some(c) => {
+                let all: Vec<&Vert> = c.kept.iter().flatten().chain(&c.inside).collect();
+                (&c.whole, &c.kept, all)
+            }
+            None => {
+                let whole = whole_triangle(raw, &used, &lists, ti, t);
+                alone = (whole.clone(), [whole.to_vec()]);
+                (&alone.0, &alone.1, Vec::new())
+            }
+        };
+        let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        for piece in pieces {
+            let poly = with_seams(piece, whole, &others, seams);
+            let points: Vec<[f64; 3]> = poly.iter().map(|v| v.p).collect();
+            let faces = triangulate(&points, normal)
+                .unwrap_or_else(|| (1..poly.len() - 1).map(|i| [0, i, i + 1]).collect());
+            let ids: Vec<Vec<u32>> = poly
+                .iter()
+                .map(|v| store(raw, &used, v, inv, new))
+                .collect();
+            for i in faces.iter().flatten() {
+                for (o, v) in out.iter_mut().zip(&ids[*i]) {
+                    o.push(*v);
+                }
+            }
+        }
+    }
+    if changed {
         raw.submeshes[submesh].indices = used
             .iter()
             .map(|u| raw.attrs[*u].name.clone())
-            .zip(kept)
+            .zip(out)
             .collect();
     }
-    removed
+}
+
+/// A piece of a triangle with every corner that others have on its edges.
+fn with_seams(piece: &[Vert], whole: &[Vert; 3], others: &[&Vert], seams: &Seams) -> Vec<Vert> {
+    let mut poly = Vec::with_capacity(piece.len());
+    for (i, a) in piece.iter().enumerate() {
+        let b = &piece[(i + 1) % piece.len()];
+        poly.push(a.clone());
+        let (from, d) = (a.p, sub(b.p, a.p));
+        let long = dot(d, d);
+        if long < EPS * EPS {
+            continue;
+        }
+        let on = a.on & b.on;
+        let mut extra: Vec<(f64, Vert)> = Vec::new();
+        let mut add = |v: Vert| {
+            let t = dot(sub(v.p, from), d) / long;
+            let ends = dist2(v.p, a.p).min(dist2(v.p, b.p));
+            if t > 0.0
+                && t < 1.0
+                && ends > EPS * EPS
+                && extra.iter().all(|(_, o)| dist2(o.p, v.p) > EPS * EPS)
+            {
+                extra.push((t, v));
+            }
+        };
+        if on != 0 {
+            let e = on.trailing_zeros() as usize;
+            let (p, q) = (&whole[e], &whole[(e + 1) % 3]);
+            for s in seams.on(p.p, q.p) {
+                add(Vert::between(p, q, *s, on));
+            }
+        } else {
+            for v in others {
+                let c = cross(sub(v.p, from), d);
+                if dot(c, c) < long * 1e-14 {
+                    add((*v).clone());
+                }
+            }
+        }
+        extra.sort_by(|a, b| a.0.total_cmp(&b.0));
+        poly.extend(extra.into_iter().map(|(_, v)| v));
+    }
+    poly
 }
 
 /// Drop corners that repeat the one before.
@@ -885,66 +1171,71 @@ fn tidy(poly: &mut Vec<Vert>) {
     }
 }
 
-/// Triangles covering what's left of a triangle once a convex piece is taken out
-/// of it, as numbers into its three corners followed by the piece's.
-///
-/// No other corners are used. Splitting along the cutting planes instead would
-/// put new corners on edges shared with triangles that aren't cut, and rounding
-/// opens pinholes there.
-fn ring(whole: &[Vert; 3], piece: &[Vert]) -> Vec<[usize; 3]> {
-    // In the triangle's own plane, anticlockwise.
-    let o = whole[0].p;
-    let e = sub(whole[1].p, o);
-    let n = unit(cross(e, sub(whole[2].p, o)));
-    let (u, v) = (unit(e), cross(n, unit(e)));
-    let flat = |c: &Vert| {
-        let d = sub(c.p, o);
-        [dot(d, u), dot(d, v)]
+/// Divide a flat outline into triangles that are as far from slivers as its
+/// corners allow. It needn't be convex, and may have corners along its straight
+/// edges. `normal` is the side it runs anticlockwise on. None if it can't be
+/// done, or has so many corners that it would take too long.
+fn triangulate(p: &[[f64; 3]], normal: [f64; 3]) -> Option<Vec<[usize; 3]>> {
+    const MOST: usize = 260;
+    let n = p.len();
+    if !(3..=MOST).contains(&n) {
+        return None;
+    }
+    let up = unit(normal);
+    // How thin a triangle is; none if it has no area or is the wrong way round.
+    // When every triangle runs the right way they can't overlap or stick out.
+    let thin = |a: usize, b: usize, c: usize| {
+        let area = dot(cross(sub(p[b], p[a]), sub(p[c], p[a])), up);
+        let long = dist2(p[a], p[b])
+            .max(dist2(p[b], p[c]))
+            .max(dist2(p[c], p[a]));
+        (area > 1e-13 && area > long * 1e-9).then(|| long / area)
     };
-    let t = [0, 1, 2].map(|i| flat(&whole[i]));
-    let c: Vec<[f64; 2]> = piece.iter().map(flat).collect();
-    let count = c.len();
-    // How far a triangle corner lies outside edge `i` of the piece.
-    let out = |i: usize, k: usize| {
-        let (a, b) = (c[i], c[(i + 1) % count]);
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let p = t[k % 3];
-        ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / (dx * dx + dy * dy).sqrt().max(1e-12)
-    };
-    let mut faces = Vec::new();
-    let pos = |i: usize| if i < 3 { t[i] } else { c[i - 3] };
-    let mut add = |f: [usize; 3]| {
-        let [a, b, c] = f.map(pos);
-        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-        if area > 1e-10 {
-            faces.push(f);
-        }
-    };
-    // Each edge of the piece joins to the corner furthest outside it. That corner
-    // only ever moves on round the triangle as the edges go round the piece.
-    let start = (0..3)
-        .max_by(|a, b| out(0, *a).total_cmp(&out(0, *b)))
-        .unwrap_or(0);
-    let mut at = start;
-    for i in 0..=count {
-        let i = i % count;
-        let last = i == 0 && at > start;
-        while at < start + 3 && (last || out(i, at + 1) > out(i, at) + 1e-9) {
-            if i == 0 && !last {
-                break;
+    if n == 3 {
+        return Some(thin(0, 1, 2).map(|_| [0, 1, 2]).into_iter().collect());
+    }
+    // The best way to fill corners i..=j, built up from the shortest stretches.
+    let mut best = vec![(0.0f64, 0usize); n * n];
+    for span in 2..n {
+        for i in 0..n - span {
+            let j = i + span;
+            let mut b = (f64::INFINITY, 0);
+            for k in i + 1..j {
+                let sum = best[i * n + k].0 + best[k * n + j].0;
+                if sum < b.0 {
+                    if let Some(t) = thin(i, k, j) {
+                        if sum + t < b.0 {
+                            b = (sum + t, k);
+                        }
+                    }
+                }
             }
-            add([3 + i, at % 3, (at + 1) % 3]);
-            at += 1;
-        }
-        if !last {
-            add([3 + i, at % 3, 3 + (i + 1) % count]);
+            best[i * n + j] = b;
         }
     }
-    faces
+    if !best[n - 1].0.is_finite() {
+        return None;
+    }
+    let mut faces = Vec::with_capacity(n - 2);
+    let mut todo = vec![(0, n - 1)];
+    while let Some((i, j)) = todo.pop() {
+        if j - i > 1 {
+            let k = best[i * n + j].1;
+            faces.push([i, k, j]);
+            todo.extend([(i, k), (k, j)]);
+        }
+    }
+    Some(faces)
 }
 
 /// The attribute indices of a corner, adding its values to the mesh if it's new.
-fn store(raw: &mut RawMesh, used: &[usize], v: &Vert, inv: &[f64; 16]) -> Vec<u32> {
+fn store(
+    raw: &mut RawMesh,
+    used: &[usize],
+    v: &Vert,
+    inv: &[f64; 16],
+    new: &mut Values,
+) -> Vec<u32> {
     if let Some(ix) = &v.ix {
         return ix.clone();
     }
@@ -969,7 +1260,7 @@ fn store(raw: &mut RawMesh, used: &[usize], v: &Vert, inv: &[f64; 16]) -> Vec<u3
                 *w = if *w < 0.0 { -1.0 } else { 1.0 };
             }
         }
-        ids.push(a.push(&vals));
+        ids.push(push_value(a, ai, &vals, new));
     }
     ids
 }
@@ -1019,6 +1310,61 @@ struct WellVert {
     uv: Option<[f64; 2]>,
     /// The values of the roof corner this one continues.
     like: Option<Vec<f32>>,
+}
+
+type Face = (usize, [WellVert; 3]);
+
+/// One wall in one piece, given its top edge from low to high along the side.
+/// Returns its bottom corners and its triangles.
+#[allow(clippy::type_complexity)]
+fn wall_piece(
+    top: &[(usize, WellVert)],
+    along: usize,
+    floor: f64,
+    low: &dyn Fn(&WellVert) -> WellVert,
+) -> Option<([[f64; 2]; 2], Vec<Face>)> {
+    let (pick, first) = top.first()?;
+    let (_, last) = top.last()?;
+    // Along the floor, then back over the top. Facing the wall from the side
+    // where that runs anticlockwise.
+    let mut round = vec![low(first), low(last)];
+    for (_, v) in top.iter().rev() {
+        let old = &round[round.len() - 1];
+        if dist2(old.p, v.p) > EPS * EPS && v.p[2] > floor + EPS {
+            round.push(v.clone());
+        }
+    }
+    let feet = [first, last].map(|v| [v.p[0], v.p[1]]);
+    let points: Vec<[f64; 3]> = round.iter().map(|v| v.p).collect();
+    let normal = if along == 0 {
+        [0.0, -1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let faces = triangulate(&points, normal)?;
+    Some((
+        feet,
+        faces
+            .into_iter()
+            .map(|f| (*pick, f.map(|i| round[i].clone())))
+            .collect(),
+    ))
+}
+
+/// Walls in upright strips, for tops with too many corners for [`wall_piece`].
+fn wall_strips(
+    top: &[(usize, WellVert)],
+    low: &dyn Fn(&WellVert) -> WellVert,
+) -> (Vec<[f64; 2]>, Vec<Face>) {
+    let (mut feet, mut faces) = (Vec::new(), Vec::new());
+    for pair in top.as_chunks::<2>().0 {
+        let [(pick, d), (_, c)] = pair;
+        let (a, b) = (low(d), low(c));
+        feet.extend([[a.p[0], a.p[1]], [b.p[0], b.p[1]]]);
+        faces.push((*pick, [a.clone(), b, c.clone()]));
+        faces.push((*pick, [a, c.clone(), d.clone()]));
+    }
+    (feet, faces)
 }
 
 /// Walls from the cut edge to the floor. Returns the length of outline that has
@@ -1083,9 +1429,28 @@ fn build_walls(
                 _ => panels.push((w[0], w[1], top)),
             }
         }
-        for (x0, x1, top) in panels {
+        // With a texture of its own a wall is one flat piece from corner to corner,
+        // and only its top follows the roof. In the roof's material every stretch
+        // carries the colours above it down to the floor.
+        let one_piece = matches!(finish, Finish::Own(_));
+        let mut outline: Vec<(usize, WellVert)> = Vec::new();
+        for (x0, x1, top) in panels.into_iter().chain([(hi[along], hi[along], None)]) {
             let Some(s) = top else {
                 open += x1 - x0;
+                let top = std::mem::take(&mut outline);
+                let low = |v: &WellVert| WellVert {
+                    p: [v.p[0], v.p[1], floor],
+                    uv: Some(layout.wall(side, v.p[along] - lo[along], 0.0)),
+                    ..v.clone()
+                };
+                if let Some((ends, faces)) = wall_piece(&top, along, floor, &low) {
+                    feet[side].extend(ends);
+                    out.extend(faces);
+                } else {
+                    let (ends, faces) = wall_strips(&top, &low);
+                    feet[side].extend(ends);
+                    out.extend(faces);
+                }
                 continue;
             };
             // The edge's own corners where the panel ends at one.
@@ -1113,6 +1478,10 @@ fn build_walls(
             let (z0, z1) = (e0.p[2].max(floor), e1.p[2].max(floor));
             let (a, b) = (vert(&e0, floor), vert(&e1, floor));
             let (c, d) = (vert(&e1, z1), vert(&e0, z0));
+            if one_piece {
+                outline.extend([(s.pick, d), (s.pick, c)]);
+                continue;
+            }
             feet[side].extend([[a.p[0], a.p[1]], [b.p[0], b.p[1]]]);
             if z1 - floor > EPS {
                 out.push((s.pick, [a.clone(), b, c.clone()]));
@@ -1138,7 +1507,7 @@ fn build_floor(
 ) {
     let (lo, hi) = (well.lo(), well.hi());
     let layout = Layout::new(well);
-    // A fan from the middle to every wall corner that stands on the floor.
+    // Its corners are the well's and those of any wall that stands on it.
     let plate = |z: f64, like: Option<Vec<f32>>| {
         let v = |p: [f64; 2]| WellVert {
             p: [p[0], p[1], z],
@@ -1168,9 +1537,14 @@ fn build_floor(
         round.dedup_by(|b, a| (a[0] - b[0]).abs() < EPS && (a[1] - b[1]).abs() < EPS);
         round.pop_if(|p| (p[0] - lo[0]).abs() < EPS && (p[1] - lo[1]).abs() < EPS);
         let n = round.len();
-        (0..n)
-            .map(|i| [v([well.x, well.y]), v(round[i]), v(round[(i + 1) % n])])
-            .collect::<Vec<_>>()
+        let points: Vec<[f64; 3]> = round.iter().map(|p| [p[0], p[1], z]).collect();
+        match triangulate(&points, [0.0, 0.0, 1.0]) {
+            Some(f) => f.into_iter().map(|f| f.map(|i| v(round[i]))).collect(),
+            // Very many: a fan from the middle.
+            None => (0..n)
+                .map(|i| [v([well.x, well.y]), v(round[i]), v(round[(i + 1) % n])])
+                .collect::<Vec<_>>(),
+        }
     };
     if let Finish::Own(_) = finish {
         out.extend(plate(floor, None).into_iter().map(|t| (main, t)));
@@ -1283,7 +1657,14 @@ fn facing(m: &NodeMesh, submesh: usize) -> f64 {
 }
 
 /// Add one wall or floor triangle to a sub-mesh, moved into the mesh's own space.
-fn add_face(raw: &mut RawMesh, submesh: usize, f: &[WellVert; 3], world: &[f64; 16], facing: f64) {
+fn add_face(
+    raw: &mut RawMesh,
+    submesh: usize,
+    f: &[WellVert; 3],
+    world: &[f64; 16],
+    facing: f64,
+    new: &mut Values,
+) {
     let Some(inv) = invert(world) else { return };
     let local = f.each_ref().map(|v| apply(&inv, v.p, 1.0));
     // Normals go the other way round through a matrix: transpose of `world`.
@@ -1328,7 +1709,7 @@ fn add_face(raw: &mut RawMesh, submesh: usize, f: &[WellVert; 3], world: &[f64; 
                 }
                 _ => {}
             }
-            ids[ai].push(a.push(&vals));
+            ids[ai].push(push_value(a, ai, &vals, new));
         }
     }
     let names: Vec<String> = raw.attrs.iter().map(|a| a.name.clone()).collect();

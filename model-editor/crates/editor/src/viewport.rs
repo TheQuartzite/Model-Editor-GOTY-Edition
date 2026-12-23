@@ -186,6 +186,8 @@ pub struct Viewport {
     pub picked: Option<Pick>,
     /// Goes up each time a scene is loaded.
     pub loads: u64,
+    /// Emitters of the open Particles tab, drawn over the model.
+    pub emitters: Vec<view::EmitterMark>,
 }
 
 /// The plate in the preview's corner: the open model and how its mod validated.
@@ -389,6 +391,7 @@ impl Viewport {
             picking: false,
             picked: None,
             loads: 0,
+            emitters: Vec::new(),
         }
     }
 
@@ -960,7 +963,7 @@ if theme::button(ui, "Frame")
             let lines = self
                 .anim_scene
                 .as_ref()
-                .map(|sc| view::overlay_lines(&self.view, sc))
+                .map(|sc| view::overlay_lines(&self.view, sc, &self.emitters))
                 .unwrap_or_default();
             // Lights come on once the load animation has built the model.
             let lamps = if self.view.light_projection && reveal.is_none() {

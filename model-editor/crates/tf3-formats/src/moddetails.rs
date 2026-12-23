@@ -70,7 +70,7 @@ pub fn html_path(root: &Path) -> PathBuf {
     root.join("_metadata").join("description.html")
 }
 
-fn read_optional(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -212,7 +212,7 @@ pub fn plan(root: &Path, old: &Details, new: &Details) -> Result<Vec<FileChange>
 }
 
 /// JSON text with the indentation and line endings of the file it replaces.
-fn write_like(before: Option<&str>, m: &Map<String, Value>) -> String {
+pub(crate) fn write_like(before: Option<&str>, m: &Map<String, Value>) -> String {
     let indent = before
         .into_iter()
         .flat_map(str::lines)

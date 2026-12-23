@@ -1,13 +1,15 @@
-# Build x86_64 AppImages of both apps, and publish new versions as releases.
+# Build both apps for Linux (x86_64 AppImages) and Windows (x86_64 .exe files),
+# and publish new versions as releases.
 #
 # - On a push to main, each app whose version (in its Cargo.toml) has no
 #   release yet is built and released on this repo's Releases page, tagged
-#   `model-editor-vX.Y.Z` or `malen-vX.Y.Z`, with its AppImage and .zsync
-#   file. The apps update themselves from there, and so does Gear Lever.
+#   `model-editor-vX.Y.Z` or `malen-vX.Y.Z`, with its AppImage, .zsync
+#   file and .exe. The apps update themselves from there, and so does Gear Lever.
 #   So: bump the version in a PR, merge it, and the release follows.
-# - On a pull request that touches packaging, or run by hand from the Actions
+# - On a pull request that touches packaging, the updater or an app's version,
+#   or run by hand from the Actions
 #   tab, both apps are only built; download them from the run's "Artifacts".
-name: AppImages
+name: Builds and releases
 
 on:
   push:
@@ -17,10 +19,15 @@ on:
       - "model-editor/**"
       - "shared/**"
       - "packaging/appimage/**"
+      - "packaging/windows/**"
       - ".github/workflows/appimage.yml"
   pull_request:
     paths:
+      - "malen/Cargo.toml"
+      - "model-editor/Cargo.toml"
+      - "shared/updater/**"
       - "packaging/appimage/**"
+      - "packaging/windows/**"
       - ".github/workflows/appimage.yml"
   workflow_dispatch:
 
@@ -61,7 +68,7 @@ jobs:
     # on older distros as well as Bazzite.
     runs-on: ubuntu-22.04
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -84,20 +91,79 @@ jobs:
             dist/*.zsync
           if-no-files-found: error
           retention-days: 14
-      - name: Publish the release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.apps != '[]'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.apps) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.app }}
+      - run: packaging/windows/build-exe.sh ${{ matrix.app }}
+        shell: bash
+      - name: Start it, and let it update itself
+        run: packaging/windows/smoke-test.ps1 ${{ matrix.app }}
+        shell: pwsh
+      # After the test, so a build that failed it is never published.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app }}-windows
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.app }}-windows-screenshots
+          path: smoke-test/*.png
+          retention-days: 14
+
+  # A release needs every file from the start: the apps look for their own
+  # file in the newest release.
+  publish:
+    needs: [plan, appimage, windows]
+    # One app's failed build doesn't hold back the other: its files are missing
+    # then, and the download below stops just that release.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.apps != '[]' && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.apps) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.app }}-appimage
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.app }}-windows
+          path: dist
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ matrix.tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ matrix.app == 'malen' && 'Malen.org' || 'TF3 Model Editor' }} ${{ matrix.version }}
           body: |
-            Download the AppImage below and make it executable.
+            **Linux:** download the AppImage below and make it executable.
+            **Windows:** download the .exe and run it; there's nothing to install. The first time, Windows may say it "protected your PC", because the file isn't signed: choose *More info*, then *Run anyway*.
 
-            Already have version 0.5.0 or later? It updates itself: it fetches new versions when it starts and offers to restart (Help → Check for updates checks right away). Gear Lever's Update button works too.
+            Already have it (version 0.5.0 or later on Linux)? It updates itself: it fetches new versions when it starts and offers to restart (Help → Check for updates checks right away). Gear Lever's Update button works too.
 
             Built from ${{ github.sha }}.
           files: |
             dist/*.AppImage
             dist/*.zsync
+            dist/*.exe
           fail_on_unmatched_files: true

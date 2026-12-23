@@ -764,6 +764,20 @@ impl DecalTool {
         });
         ui.add_space(4.0);
         ui.weak(format!("{} triangles", e.verts.len() / 24));
+        if let Some(lod) = self.surface.as_ref().map(|s| s.lod) {
+            let nodes = self.mdl.nodes(lod);
+            let mut on: Vec<&str> = e
+                .runs
+                .iter()
+                .filter_map(|(n, _)| nodes.get(*n)?.node_path.rsplit('/').next())
+                .collect();
+            on.sort_unstable();
+            on.dedup();
+            if !on.is_empty() {
+                ui.weak(format!("On: {}", on.join(", ")))
+                    .on_hover_text("The model's parts it sticks to. Hide a mesh in the model tree to leave it out.");
+            }
+        }
         if !hidden.is_empty() {
             ui.weak("Meshes hidden in the model tree don't take the decal.");
         }

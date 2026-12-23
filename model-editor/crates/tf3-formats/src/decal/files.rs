@@ -15,16 +15,17 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::art::{self, Art};
-use super::geom::{self, Piece, Tri, V3};
+use super::geom::{self, Mask, Piece, Tri, V3};
 use super::Decal;
 use crate::fileops;
 use crate::lua::{Edits, LuaFile, Node, Span};
 use crate::mdl::Mdl;
 use crate::mdl_edit::{lod_node_tables, set_field, world_of};
 use crate::msh;
-use crate::scene::{find_ref, invert, ModelLocation};
+use crate::scene::{find_ref, invert, load_material, ModelLocation};
 use crate::workspace::Workspace;
 
 /// Starts the comment that keeps a decal's settings in its material.
@@ -92,6 +93,42 @@ pub fn list(ws: &Workspace, model: &ModelLocation, mdl: &Mdl) -> Vec<Saved> {
     out
 }
 
+/// For each node of a LOD: the node that moves it, which is the nearest one that's
+/// animated or named by the metadata, or the root when nothing does. And whether
+/// it moves at all.
+fn carriers(mdl: &Mdl, lod: usize) -> Vec<(usize, bool)> {
+    let named = metadata_strings(mdl);
+    let mut out: Vec<(usize, bool)> = Vec::new();
+    // Parents come before their children.
+    for (i, n) in mdl.nodes(lod).iter().enumerate() {
+        let moves = !n.animations.is_empty() || named.contains(leaf(&n.node_path));
+        out.push(match n.parent {
+            Some(p) if !moves => out[p],
+            _ => (i, moves),
+        });
+    }
+    out
+}
+
+/// Where a material's texture lets the surface be seen, or `None` if it's solid.
+fn mask(ws: &Workspace, model: &ModelLocation, material: &str) -> Option<Arc<Mask>> {
+    let m = load_material(ws, model, model.at.as_ref(), material, &mut Vec::new());
+    // The same limits as the preview draws with.
+    let seen = match (m.transparent, m.cutout) {
+        (true, _) => 2,
+        (_, true) => 128,
+        _ => return None,
+    };
+    let (t, _) = crate::texture::load(&m.albedo?).ok()?;
+    Some(Arc::new(Mask {
+        width: t.width as usize,
+        height: t.height as usize,
+        alpha: t.pixels.chunks_exact(4).map(|p| p[3]).collect(),
+        seen,
+    }))
+    .filter(|m| !m.alpha.is_empty())
+}
+
 /// Every triangle of one LOD in model space, without the meshes in `skip` (paths
 /// as the `.mdl` writes them). The second part lists meshes that couldn't be read.
 pub fn surface(
@@ -102,6 +139,8 @@ pub fn surface(
     skip: &HashSet<String>,
 ) -> (Vec<Tri>, Vec<String>) {
     let mut meshes: HashMap<String, Option<msh::MeshGeom>> = HashMap::new();
+    let mut masks: HashMap<String, Option<Arc<Mask>>> = HashMap::new();
+    let carriers = carriers(mdl, lod);
     let mut tris = Vec::new();
     let mut problems = Vec::new();
     for n in mdl.placed_nodes(lod) {
@@ -130,13 +169,25 @@ pub fn surface(
                     + w[12 + r] * one) as f32
             })
         };
-        for s in &g.submeshes {
+        let (group, moves) = carriers[n.node];
+        for (k, s) in g.submeshes.iter().enumerate() {
+            let mask = n.materials.get(k).and_then(|m| {
+                let load = || mask(ws, model, m);
+                masks.entry(m.clone()).or_insert_with(load).clone()
+            });
             for (i, t) in s.positions.as_chunks::<3>().0.iter().enumerate() {
                 let normals = s
                     .normals
                     .get(i * 3..i * 3 + 3)
                     .map(|n| [n[0], n[1], n[2]].map(|n| geom::unit(place(n, 0.0))));
-                tris.extend(Tri::new(t.map(|p| place(p, 1.0)), normals, n.node));
+                let uv = s.uvs.get(i * 3..i * 3 + 3).map(|c| [c[0], c[1], c[2]]);
+                let tri = Tri::new(t.map(|p| place(p, 1.0)), normals, n.node);
+                tris.extend(tri.map(|t| Tri {
+                    group,
+                    moves,
+                    holes: mask.clone().zip(uv),
+                    ..t
+                }));
             }
         }
     }
@@ -376,7 +427,6 @@ pub fn save(
     let dir = model_dir(model);
     let frames = d.frames();
     let cover = art.cover_for(d.mirror);
-    let named = metadata_strings(&base);
     let src = &base.file.src;
     let mut edits = Edits::new();
     let mut notes = Vec::new();
@@ -398,19 +448,10 @@ pub fn save(
             })
             .collect();
         let nodes = base.nodes(lod);
-        // What moves the surface: the nearest node that's animated or named by the
-        // metadata, or the LOD's root node when nothing does.
-        let carrier = |mut n: usize| loop {
-            let moves =
-                !nodes[n].animations.is_empty() || named.contains(leaf(&nodes[n].node_path));
-            match nodes[n].parent {
-                Some(p) if !moves => n = p,
-                _ => return n,
-            }
-        };
+        let carriers = carriers(&base, lod);
         let mut by_node: BTreeMap<usize, Vec<(&Piece, V3)>> = BTreeMap::new();
         for (p, r) in &pieces {
-            by_node.entry(carrier(p.node)).or_default().push((p, *r));
+            by_node.entry(carriers[p.node].0).or_default().push((p, *r));
         }
         if by_node.is_empty() {
             missed.push(lod);

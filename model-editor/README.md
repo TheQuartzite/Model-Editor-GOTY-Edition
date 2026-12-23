@@ -447,6 +447,12 @@ between (`pantographMin` and `pantographMax` in `metadata.transformatorConfig`),
 raised or lowered by as much as the pantograph was. Heights the model already has are
 kept. Not tried in game yet.
 
+Some vehicles don't use the wires at all. They have one fixed pantograph up and one
+down, and swap them by the direction of travel and the place in the train. For those
+**Show it** offers *Always up* (one raised pantograph, always there; the
+usual choice for a vehicle with a single pantograph) or *As on its
+vehicle*.
+
 ![The Pantograph tab](docs/screenshots/pantograph.png)
 
 ## The window

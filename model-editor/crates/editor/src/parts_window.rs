@@ -114,6 +114,10 @@ pub struct PartsWindow {
     /// The parts of each pantograph of the chosen model, and which one is taken.
     found: Vec<Vec<usize>>,
     which: usize,
+    /// The parts that keep it up both ways, if its vehicle swaps it by direction.
+    up: Option<Vec<usize>>,
+    /// Take those rather than all of it.
+    stay_up: bool,
     /// Where the next pantograph stands, and the part to attach it to: the middle
     /// of a well's floor, or where the last one was put.
     stand: Option<([f64; 3], String)>,
@@ -166,6 +170,8 @@ impl PartsWindow {
             pantos_rx: None,
             found: Vec::new(),
             which: 0,
+            up: None,
+            stay_up: true,
             stand: None,
             source: None,
             source_nodes: BTreeSet::new(),
@@ -1246,6 +1252,7 @@ impl PartsWindow {
                 },
                 other_end: end,
                 other_side: side,
+                always_shown: self.tab == Tab::Pantograph && self.stay_up && self.up.is_some(),
             })
             .collect()
     }

@@ -325,12 +325,14 @@ fn brings_a_part_in_from_another_mod() {
                 parent: "bogie_1".into(),
                 other_end: false,
                 other_side: false,
+                always_shown: false,
             },
             Copy {
                 place: back,
                 parent: "bogie_2".into(),
                 other_end: true,
                 other_side: false,
+                always_shown: false,
             },
         ],
         lights: true,
@@ -416,6 +418,7 @@ fn duplicates_a_part_of_the_same_model_without_a_dependency() {
             parent: String::new(),
             other_end: false,
             other_side: true,
+            always_shown: false,
         }],
         lights: false,
     };
@@ -512,6 +515,7 @@ fn a_pantograph_brings_what_raises_it() {
             parent: "body".into(),
             other_end: false,
             other_side: false,
+            always_shown: false,
         }],
         lights: false,
     };
@@ -543,4 +547,63 @@ fn a_pantograph_brings_what_raises_it() {
     let again = parts::add_parts(&s.ws, &s.at, &m, &spec).unwrap();
     assert_eq!(again.text.matches("pantographMin").count(), 1);
     assert!(again.notes.iter().any(|n| n.contains("were kept")));
+}
+
+/// The Class 395's: one fixed shape up and one down, shown by the direction of travel.
+#[test]
+fn a_pantograph_that_swaps_by_direction_can_stay_up() {
+    let s = setup();
+    let part = |name: &str, on: &str, z: f64| {
+        format!(
+            r#"{{ name = "{name}", mesh = "msh/a.msh", materials = {{ "mat/a.mtl", "mat/a.mtl" }},
+                animations = {{
+                    {on}_parts_off = {{ params = {{ id = "::/vehicle/shared/ani/{on}_parts_off.ani" }}, type = "FILE_REF" }},
+                    {on}_parts_on = {{ params = {{ id = "::/vehicle/shared/ani/{on}_parts_on.ani" }}, type = "FILE_REF" }},
+                    drive = {{ params = {{ id = "ani/drive.ani" }}, type = "FILE_REF" }},
+                }},
+                transf = {{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 0, {z}, 1 }} }},"#
+        )
+    };
+    let text = format!(
+        "function data() return {{ version = 2, lods = {{ {{ node = {{ name = \"RootNode\", children = {{ {}{}{} }} }} }} }} }} end",
+        part("panto_down", "front_forward", 4.0),
+        part("panto_up", "back_backward", 5.0),
+        part("panto_up_2", "inner_backward", 5.0),
+    );
+    fs::write(&s.donor, &text).unwrap();
+    let from = Mdl::parse(text).unwrap();
+    let source = || SourceModel {
+        file: &s.donor,
+        at: &s.donor_at,
+        mdl: &from,
+    };
+    let each = panto::each(&s.ws, &source());
+    assert_eq!(each.len(), 1);
+    assert_eq!(each[0].len(), 3);
+    let up = panto::always_up(&s.ws, &source(), &each[0]).unwrap();
+    assert_eq!(up.len(), 1);
+    assert_eq!(parts::leaf(&from.nodes(0)[up[0]].node_path), "panto_up");
+    let spec = AddSpec {
+        from: source(),
+        nodes: up,
+        with_children: true,
+        lods: vec![0],
+        copies: vec![Copy {
+            place: IDENTITY,
+            parent: "body".into(),
+            other_end: false,
+            other_side: false,
+            always_shown: true,
+        }],
+        lights: false,
+    };
+    let c = parts::add_parts(&s.ws, &s.at, &Mdl::parse(CAR).unwrap(), &spec).unwrap();
+    let m = Mdl::parse(c.text).unwrap();
+    let new = m
+        .nodes(0)
+        .into_iter()
+        .find(|n| n.node_path.ends_with("panto_up"))
+        .unwrap();
+    let events: Vec<_> = new.animations.iter().map(|(e, _)| e.as_str()).collect();
+    assert_eq!(events, ["drive"], "other animations stay");
 }

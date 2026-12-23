@@ -2628,12 +2628,18 @@ if theme::button(ui, "Rename…")
         ) {
             WellEvent::None => {}
             WellEvent::Close => self.close_pan_well(),
-            WellEvent::Saved(done) => {
+            WellEvent::Saved(done, panto) => {
                 self.close_pan_well();
                 self.status = done.message.clone();
                 self.last_file_op = Some(done);
                 self.after_file_change(None);
                 self.validate();
+                if let Some((floor, parent)) = panto {
+                    self.open_parts(parts_window::Tab::Add);
+                    if let Some(w) = &mut self.parts {
+                        w.for_well(floor, parent);
+                    }
+                }
             }
         }
     }

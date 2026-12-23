@@ -18,6 +18,7 @@ use eframe::egui::{self, RichText};
 use tf3_formats::fileops::Done;
 use tf3_formats::livery::list_vehicle_models;
 use tf3_formats::mdl::Mdl;
+use tf3_formats::panto;
 use tf3_formats::parts::{
     self, across, leaf, AddSpec, Change, Copy, Cut, PartGeometry, RemoveOptions, SourceModel,
     Target,
@@ -84,6 +85,14 @@ pub struct PartsWindow {
     models_rx: Option<Receiver<Vec<Listed>>>,
     models_open: bool,
     models_filter: String,
+    /// Only list models with a pantograph, and pick that right away.
+    only_pantos: bool,
+    /// Which of `models` have one, once looked through.
+    pantos: Option<HashSet<usize>>,
+    pantos_rx: Option<Receiver<HashSet<usize>>>,
+    /// Where the next pantograph goes: the middle of a well's floor, and the part
+    /// to attach it to.
+    well_floor: Option<([f64; 3], String)>,
     source: Option<Source>,
     source_nodes: BTreeSet<usize>,
     source_filter: String,
@@ -128,6 +137,10 @@ impl PartsWindow {
             models_rx: None,
             models_open: true,
             models_filter: String::new(),
+            only_pantos: false,
+            pantos: None,
+            pantos_rx: None,
+            well_floor: None,
             source: None,
             source_nodes: BTreeSet::new(),
             source_filter: String::new(),
@@ -146,6 +159,13 @@ impl PartsWindow {
             added: None,
             before: None,
         }
+    }
+
+    /// Straight to choosing a pantograph for the well just cut, whose floor's
+    /// middle is `floor`.
+    pub fn for_well(&mut self, floor: [f64; 3], parent: String) {
+        self.only_pantos = true;
+        self.well_floor = Some((floor, parent));
     }
 
     pub fn show(
@@ -652,12 +672,76 @@ impl PartsWindow {
         self.dirty = true;
     }
 
-    fn read_source(&mut self, file: PathBuf, at: Resolved) {
+    /// Tick the first pantograph of the chosen model, and stand it in the well.
+    fn take_pantograph(&mut self, ws: &Workspace) {
+        let Some(s) = &self.source else { return };
+        let from = SourceModel {
+            file: &s.file,
+            at: &s.at,
+            mdl: &s.mdl,
+        };
+        self.source_nodes = panto::first(ws, &from).into_iter().collect();
+        self.source_attached = true;
+        self.reload_geometry(ws);
+        if self.source_nodes.is_empty() {
+            self.message = Some((
+                false,
+                "Its pantograph's meshes can't be read. Try another model.".into(),
+            ));
+            return;
+        }
+        if let Some((floor, parent)) = &self.well_floor {
+            let tall = self.geometry.hi[2] - self.geometry.lo[2];
+            self.pos = [floor[0], floor[1], floor[2] + tall / 2.0].map(round);
+            self.parent = parent.clone();
+            self.placed = true;
+        }
+    }
+
+    fn poll_pantos(&mut self, ui: &egui::Ui, ws: &Workspace) {
+        let Some(models) = &self.models else { return };
+        if self.pantos.is_none() && self.pantos_rx.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let (ws, ctx) = (ws.clone(), ui.ctx().clone());
+            let list: Vec<Resolved> = models.iter().map(|m| m.at.clone()).collect();
+            std::thread::spawn(move || {
+                let found = list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, at)| panto::worth_a_look(at) && panto::has_one(&ws, at))
+                    .map(|(i, _)| i)
+                    .collect();
+                let _ = tx.send(found);
+                ctx.request_repaint();
+            });
+            self.pantos_rx = Some(rx);
+        }
+        if let Some(rx) = &self.pantos_rx {
+            match rx.try_recv() {
+                Ok(f) => {
+                    self.pantos = Some(f);
+                    self.pantos_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pantos = Some(HashSet::new());
+                    self.pantos_rx = None;
+                }
+            }
+        }
+    }
+
+    fn read_source(&mut self, ws: &Workspace, file: PathBuf, at: Resolved) {
         let r = std::fs::read_to_string(&file)
             .map_err(|e| e.to_string())
             .and_then(|t| Mdl::parse(t).map_err(|e| e.to_string()));
         match r {
-            Ok(mdl) => self.use_source(Source { file, at, mdl }),
+            Ok(mdl) => {
+                self.use_source(Source { file, at, mdl });
+                if self.only_pantos {
+                    self.take_pantograph(ws);
+                }
+            }
             Err(e) => self.message = Some((false, format!("Can't read that model: {e}"))),
         }
     }
@@ -856,7 +940,7 @@ impl PartsWindow {
                     .pick_file()
                 {
                     match ws.resolve_file(&f) {
-                        Some(at) => self.read_source(f, at),
+                        Some(at) => self.read_source(ws, f, at),
                         None => {
                             self.message = Some((false, "That model isn't in the game or in a mod the editor knows. Add its folder in Settings first, so the game can find the part too.".into()))
                         }
@@ -864,6 +948,18 @@ impl PartsWindow {
                 }
             }
         });
+        ui.checkbox(&mut self.only_pantos, "Only models with a pantograph")
+            .on_hover_text("Choosing one picks its first pantograph for you");
+        if self.only_pantos {
+            self.poll_pantos(ui, ws);
+        }
+        if self.only_pantos && self.models.is_some() && self.pantos.is_none() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Looking for pantographs…");
+            });
+            return;
+        }
         let Some(models) = &self.models else {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -874,6 +970,7 @@ impl PartsWindow {
         let terms = model_tree::terms(&self.models_filter);
         let hits: Vec<usize> = (0..models.len())
             .filter(|i| model_tree::matches(&models[*i].search, &terms))
+            .filter(|i| !self.only_pantos || self.pantos.as_ref().is_some_and(|p| p.contains(i)))
             .collect();
         let mut chosen = None;
         egui::ScrollArea::vertical()
@@ -892,12 +989,16 @@ impl PartsWindow {
                     }
                 });
                 if hits.is_empty() {
-                    ui.weak("No model matches.");
+                    ui.weak(if self.only_pantos && ws.base_content.is_none() {
+                        "No model matches. The game's own aren't listed because its folder isn't set (Settings)."
+                    } else {
+                        "No model matches."
+                    });
                 }
             });
         if let Some(at) = chosen {
             match ws.locate(&at) {
-                Location::Found(f) => self.read_source(f, at),
+                Location::Found(f) => self.read_source(ws, f, at),
                 _ => self.message = Some((false, format!("{at} can't be opened."))),
             }
         }

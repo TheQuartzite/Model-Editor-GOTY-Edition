@@ -27,6 +27,7 @@ use crate::mdl_edit::{
 use crate::model_checks::light_positions;
 use crate::modjson::{ModInfo, ModJson};
 use crate::msh;
+use crate::panto;
 use crate::path::{reference_to, ResPath, Resolved, Scope};
 use crate::scene::{find_ref, invert};
 use crate::workspace::{ModFolder, Workspace};
@@ -939,6 +940,40 @@ pub fn add_parts(
         if (lo, hi) != was {
             text = set_bounding_box(&m, lo, hi).map_err(|e| e.to_string())?;
             notes.insert("The bounding box was enlarged to hold it.".into());
+        }
+    }
+    // A pantograph also needs to know which wire heights it moves between.
+    let raised = picks.iter().any(|p| {
+        let below = if spec.with_children {
+            subtree(&infos0, *p)
+        } else {
+            vec![*p]
+        };
+        below.iter().any(|i| panto::moves(&infos0[*i]))
+    });
+    if raised {
+        let m = Mdl::parse(text.clone()).map_err(|e| e.to_string())?;
+        let foot = [0, 1].map(|k| (g.lo[k] + g.hi[k]) / 2.0);
+        let was = [foot[0], foot[1], g.lo[2]];
+        let now = apply(&spec.copies[0].place, was);
+        let new = panto::settings_for(
+            &m,
+            from,
+            now[2] - was[2],
+            now[0] - was[0],
+            &mut |s| {
+                // A script is written `x.trf` but lies on disk as `x.trf.lua`, so
+                // not finding it means nothing.
+                let new = re.path(s);
+                re.missing.remove(s);
+                new
+            },
+            &mut |n| {
+                notes.insert(n);
+            },
+        )?;
+        if let Some(t) = new {
+            text = checked(t, &text)?;
         }
     }
     for m in &re.missing {

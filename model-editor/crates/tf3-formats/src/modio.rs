@@ -13,6 +13,7 @@
 //! | Native Linux build | `~/mod.io/common/10640/mods/` |
 //! | Older mod.io SDK layout | `~/mod.io/10640/mods/` |
 //! | Flatpak Steam (home is redirected) | `~/.var/app/com.valvesoftware.Steam/mod.io/...` |
+//! | Windows | `C:\Users\Public\mod.io\10640\mods\` |
 //! | Windows build under Proton | `<steam>/steamapps/compatdata/3493540/pfx/drive_c/users/Public/mod.io/10640/mods/` |
 //!
 //! 10640 is TF3's game id on mod.io and 3493540 its Steam app id.
@@ -29,7 +30,9 @@ pub const MODIO_GAME_ID: &str = "10640";
 /// TF3's Steam app id.
 pub const STEAM_APP_ID: &str = "3493540";
 
-/// Steam library roots on Linux: native, the `~/.steam` link, and Flatpak Steam.
+/// Where Steam itself may be. On Linux: native, the `~/.steam` link, and Flatpak
+/// Steam. On Windows: where the registry says, then the usual folder.
+#[cfg(not(windows))]
 pub fn steam_roots(home: &Path) -> Vec<PathBuf> {
     vec![
         home.join(".local/share/Steam"),
@@ -38,10 +41,94 @@ pub fn steam_roots(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+#[cfg(windows)]
+pub fn steam_roots(_home: &Path) -> Vec<PathBuf> {
+    let set = platform::registry::user_string(r"Software\Valve\Steam", "SteamPath");
+    // The registry has it with forward slashes.
+    let mut out: Vec<PathBuf> = set
+        .map(|p| PathBuf::from(p.replace('/', "\\")))
+        .into_iter()
+        .collect();
+    if let Some(p) = platform::env_dir("ProgramFiles(x86)") {
+        out.push(p.join("Steam"));
+    }
+    out
+}
+
+/// The game's own data folder for copies that aren't from Steam (GOG, Epic).
+fn non_steam_userdata(home: &Path) -> PathBuf {
+    let base = if cfg!(windows) {
+        platform::config_dir()
+    } else {
+        None
+    };
+    base.unwrap_or_else(|| home.join(".local/share"))
+        .join("Transport Fever 3")
+}
+
+/// Every Steam library: Steam's own folder and the ones added on other drives,
+/// which Steam lists in `steamapps/libraryfolders.vdf`.
+pub fn steam_libraries(home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in steam_roots(home) {
+        let listed = fs::read_to_string(root.join("steamapps/libraryfolders.vdf"))
+            .map(|t| library_paths(&t))
+            .unwrap_or_default();
+        for d in std::iter::once(root).chain(listed) {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// The `"path"  "D:\\Games\\Steam"` lines of a `libraryfolders.vdf`.
+fn library_paths(vdf: &str) -> Vec<PathBuf> {
+    vdf.lines()
+        .filter_map(|l| {
+            let value = l.trim().strip_prefix("\"path\"")?.trim();
+            let value = value.strip_prefix('"')?.strip_suffix('"')?;
+            Some(PathBuf::from(value.replace("\\\\", "\\")))
+        })
+        .collect()
+}
+
+/// The TF3 install folder, looked for in every Steam library and, on Windows,
+/// where GOG and Epic install games by default.
+pub fn detect_game_dir(home: &Path) -> Option<PathBuf> {
+    let mut parents: Vec<PathBuf> = steam_libraries(home)
+        .into_iter()
+        .map(|l| l.join("steamapps").join("common"))
+        .collect();
+    if cfg!(windows) {
+        parents.push(PathBuf::from(r"C:\GOG Games"));
+        for (var, sub) in [
+            ("ProgramFiles(x86)", r"GOG Galaxy\Games"),
+            ("ProgramFiles", "Epic Games"),
+        ] {
+            parents.extend(platform::env_dir(var).map(|p| p.join(sub)));
+        }
+    }
+    parents
+        .iter()
+        .flat_map(|p| ["Transport Fever 3", "TransportFever3"].map(|n| p.join(n)))
+        .find(|d| d.join("base/content").is_dir())
+}
+
 /// Every place the Mod Hub folder may be, most likely first. They may not exist.
 pub fn candidate_dirs(home: &Path) -> Vec<PathBuf> {
     let flatpak_home = home.join(".var/app/com.valvesoftware.Steam");
     let mut out = Vec::new();
+    if cfg!(windows) {
+        let public = platform::env_dir("PUBLIC").unwrap_or_else(|| r"C:\Users\Public".into());
+        for h in [public.as_path(), home] {
+            out.push(h.join("mod.io").join(MODIO_GAME_ID).join("mods"));
+            let common = h.join("mod.io").join("common");
+            out.push(common.join(MODIO_GAME_ID).join("mods"));
+        }
+        return out;
+    }
     for h in [home, flatpak_home.as_path()] {
         out.push(h.join("mod.io/common").join(MODIO_GAME_ID).join("mods"));
         out.push(h.join("mod.io").join(MODIO_GAME_ID).join("mods"));
@@ -83,7 +170,8 @@ pub fn detect_dirs(home: &Path) -> Vec<PathBuf> {
 
 /// The manual mods folders TF3 reads for Steam players:
 /// `<steam>/userdata/<account>/3493540/local/mods`, one per Steam account that has
-/// played TF3. Also the GOG folder `~/.local/share/Transport Fever 3/mods`.
+/// played TF3. Also the GOG and Epic folder, `~/.local/share/Transport Fever 3/mods`
+/// (`%APPDATA%\Transport Fever 3\mods` on Windows).
 pub fn detect_local_mods_dirs(home: &Path) -> Vec<PathBuf> {
     let mut seen = Vec::new();
     let mut out = Vec::new();
@@ -103,10 +191,10 @@ pub fn detect_local_mods_dirs(home: &Path) -> Vec<PathBuf> {
         let mut accounts: Vec<PathBuf> = accounts.flatten().map(|e| e.path()).collect();
         accounts.sort();
         for acc in accounts {
-            push(acc.join(STEAM_APP_ID).join("local/mods"));
+            push(acc.join(STEAM_APP_ID).join("local").join("mods"));
         }
     }
-    push(home.join(".local/share/Transport Fever 3/mods"));
+    push(non_steam_userdata(home).join("mods"));
     out
 }
 
@@ -186,7 +274,7 @@ pub fn detect_staging_dirs(home: &Path) -> Vec<PathBuf> {
         let mut accounts: Vec<PathBuf> = accounts.flatten().map(|e| e.path()).collect();
         accounts.sort();
         for acc in accounts {
-            let d = acc.join(STEAM_APP_ID).join("local/staging_area");
+            let d = acc.join(STEAM_APP_ID).join("local").join("staging_area");
             if d.is_dir() {
                 let real = fs::canonicalize(&d).unwrap_or_else(|_| d.clone());
                 if !seen.contains(&real) {
@@ -195,6 +283,10 @@ pub fn detect_staging_dirs(home: &Path) -> Vec<PathBuf> {
                 }
             }
         }
+    }
+    let gog = non_steam_userdata(home).join("staging_area");
+    if gog.is_dir() {
+        out.push(gog);
     }
     out
 }
@@ -522,6 +614,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // Linux folder layout
     fn finds_the_staging_area() {
         let home = tempfile::tempdir().unwrap();
         let s = home
@@ -534,6 +627,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detect_staging_dirs(home.path()), vec![s]);
+    }
+
+    #[test]
+    fn reads_steam_library_paths() {
+        let vdf = r#"
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"C:\\Program Files (x86)\\Steam"
+		"apps" { "3493540" "1" }
+	}
+	"1"
+	{
+		"path"		"/run/media/games"
+	}
+}"#;
+        assert_eq!(
+            library_paths(vdf),
+            vec![
+                PathBuf::from(r"C:\Program Files (x86)\Steam"),
+                PathBuf::from("/run/media/games")
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(not(windows))] // Linux folder layout
+    fn finds_the_game_in_another_steam_library() {
+        let home = tempfile::tempdir().unwrap();
+        let lib = home.path().join("games");
+        let game = lib.join("steamapps/common/Transport Fever 3");
+        fs::create_dir_all(game.join("base/content")).unwrap();
+        assert_eq!(detect_game_dir(home.path()), None);
+        write(
+            &home
+                .path()
+                .join(".local/share/Steam/steamapps/libraryfolders.vdf"),
+            &format!("\t\t\"path\"\t\t\"{}\"\n", lib.display()),
+        );
+        assert_eq!(detect_game_dir(home.path()), Some(game));
     }
 
     #[test]
@@ -552,6 +686,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // Linux folder layout
     fn finds_proton_and_steam_userdata_folders() {
         let home = tempfile::tempdir().unwrap();
         let proton = home

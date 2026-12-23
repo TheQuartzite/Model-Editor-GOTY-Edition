@@ -653,11 +653,16 @@ fn breadcrumb(ui: &mut egui::Ui, ws: &Workspace, dir: &Path) -> Option<PathBuf> 
                 .to_path_buf();
             (root, rest, label)
         }
-        None => (
-            PathBuf::from("/"),
-            dir.strip_prefix("/").unwrap_or(dir).to_path_buf(),
-            "/".into(),
-        ),
+        None => {
+            // "/" on Linux, the drive on Windows.
+            let top = dir.ancestors().last().unwrap_or(dir);
+            let rest = dir.strip_prefix(top).unwrap_or(Path::new(""));
+            (
+                top.to_path_buf(),
+                rest.to_path_buf(),
+                top.display().to_string(),
+            )
+        }
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;

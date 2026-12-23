@@ -10,6 +10,7 @@ name = "tf3me"
 path = "src/main.rs"
 
 [dependencies]
+platform = { path = "../../../shared/platform" }
 tf3-formats = { path = "../tf3-formats" }
 crashlog = { path = "../crashlog" }
 clap.workspace = true

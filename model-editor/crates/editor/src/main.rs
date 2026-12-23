@@ -2,6 +2,9 @@
 //!
 //! `tf3-model-editor [--wizard | --hub] [path/to/model.mdl | path/to/mod]`
 
+// No console window behind the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod commands;
 mod config;
@@ -65,7 +68,16 @@ fn main() -> eframe::Result {
     } else {
         r
     };
-    // "Restart now" after an update: start the new AppImage.
+    // "Restart now" after an update: start the new version.
     updater::relaunch_if_requested();
+    // There's no console to print the reason on when Windows can't open the window.
+    #[cfg(windows)]
+    if let Err(e) = &r {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("TF3 Model Editor couldn't start")
+            .set_description(format!("{e}\n\nUpdating the graphics driver often helps."))
+            .show();
+    }
     r
 }

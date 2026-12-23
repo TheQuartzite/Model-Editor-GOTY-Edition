@@ -480,7 +480,7 @@ pub fn plan_livery(
         ),
     );
     result.notes.push(
-        "Icons (_store, _small_icon, _icon20) aren't made yet: open the new model in the official editor and press SCREENSHOT. Automatic icons come in a later phase.".into(),
+        "The icons aren't made here. Once the files are written, press Screenshot to make them in the Icon Maker.".into(),
     );
     result.new_model = new_model;
     Ok(result)

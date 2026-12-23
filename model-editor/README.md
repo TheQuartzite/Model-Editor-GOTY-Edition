@@ -99,7 +99,7 @@ error.
 
 ## The Livery Wizard
 
-Tools → Repaint a vehicle, the **LIVERY WIZARD** button, or Ctrl+L.
+Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
 
 1. **Vehicle.** Pick a vehicle from the base game or any installed mod, with search,
    or browse for a `.mdl`.
@@ -195,9 +195,8 @@ tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
 
 ## Dependencies and export
 
-Tools → **List the mods this mod needs…** (Ctrl+Shift+D) and **Export the mod without
-other mods' files…** (Ctrl+Shift+E) open the same window (`tf3-model-editor <mod> --deps` or
-`--export` opens it directly).
+Tools → **Dependencies…** (Ctrl+Shift+D) and **Export mod…** (Ctrl+Shift+E) open the
+same window (`tf3-model-editor <mod> --deps` or `--export` opens it directly).
 
 **Dependencies.** TF3 mods don't overlay each other: a mod uses another one's files
 only through paths like `other_mod::/vehicle/x.mdl`. The editor finds every mod the
@@ -361,7 +360,7 @@ loading on a made-up heavy model.
 
 ## In-game icons
 
-**Screenshot** (top right, Ctrl+Shift+I, or Tools › Make store and list icons) opens a
+**Screenshot** (top right, Ctrl+Shift+I, or Tools › Icon Maker) opens a
 window that renders the open vehicle's icons from the 3D preview and saves them in
 `icons/` beside the `.mdl`, named as the base game names them (eCitaro:
 `icons/ecitaro_store@2x.tga` and so on). The game finds them there without any
@@ -407,7 +406,7 @@ to be in a mod you can edit; copy it there first if it isn't.
   more than 12 cm above the roof are not, and stay whole.
   Parts are kept or cut by ticking them.
 - **Walls and floor.** *Own texture* makes a new material and texture in the colour
-  you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.tga`). The
+  you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.dds`). The
   material is a copy of the roof's, so it has the shape the game accepts for that
   vehicle. *Same as the roof* uses the roof's own materials and adds no textures.
 - **Choose a pantograph for it next** opens the Pantograph tab (below) once the recess
@@ -425,8 +424,9 @@ roof is cut straight across at the recess's ends and along its sides.
 
 ![A pantograph from another model in the recess](docs/screenshots/pan-well-pantograph.png)
 
-Not confirmed yet: that TF3 loads a cut body mesh. (It does load the decals this
-editor writes.) Please try one in game before building on it.
+TF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Wells cut
+before 0.5.29 on a roof whose material couldn't be copied show a checker pattern in
+game: open the tool on that model and press **Repair its texture**.
 
 ## Pantographs
 

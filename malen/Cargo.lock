@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "malen"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "blueprint",
  "bytemuck",
@@ -3931,7 +3931,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-formats"
-version = "0.5.16"
+version = "0.5.17"
 dependencies = [
  "bcdec_rs",
  "image",

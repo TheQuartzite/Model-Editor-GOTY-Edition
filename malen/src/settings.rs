@@ -200,6 +200,14 @@ pub struct Settings {
     pub mods_open: bool,
     /// The mod whose textures the Mods list shows.
     pub mods_selected: Option<PathBuf>,
+    /// The first-start animation and pages have been shown. Settings saved before
+    /// they existed count as shown.
+    #[serde(default = "yes")]
+    pub welcomed: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -220,6 +228,7 @@ impl Default for Settings {
             wrap_open: false,
             mods_open: true,
             mods_selected: None,
+            welcomed: false,
         }
     }
 }

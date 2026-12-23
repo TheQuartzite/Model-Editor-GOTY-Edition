@@ -174,6 +174,25 @@ fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Si
 
     // Keyboard focus shows the same as the pointer.
     let hovered = enabled && (resp.hovered() || resp.has_focus());
+    let lit = sweep(ui, rect, &resp, hovered, kind);
+    let col = match kind {
+        Kind::Primary => c.on_accent,
+        Kind::Normal if !enabled => c.muted.gamma_multiply(0.7),
+        Kind::Normal => c.text_dim.lerp_to_gamma(Color32::WHITE, lit),
+    };
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, col);
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Lights up something that can be clicked: triangles cross it when the pointer
+/// arrives or it is clicked. Returns how lit it is (0..1), for its text.
+pub(crate) fn sweep(ui: &Ui, rect: Rect, resp: &Response, hovered: bool, kind: Kind) -> f32 {
+    let ctx = ui.ctx().clone();
     let m = motion(&ctx).unwrap_or(Motion::NONE);
     let now = ctx.input(|i| i.time);
     let id = resp.id.with("sweep");
@@ -216,18 +235,7 @@ fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Si
         ui.painter()
             .rect_filled(rect, CORNER, highlight.gamma_multiply(lit));
     }
-    let col = match kind {
-        Kind::Primary => c.on_accent,
-        Kind::Normal if !enabled => c.muted.gamma_multiply(0.7),
-        Kind::Normal => c.text_dim.lerp_to_gamma(Color32::WHITE, lit),
-    };
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, col);
-    if enabled {
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+    lit
 }
 
 /// Where a triangle's size is in its life: 0 closed, 1 fully open. `front` is
@@ -260,10 +268,12 @@ fn triangles(ui: &Ui, r: Rect, t: f32, mirrored: bool, highlight: Color32, ahead
             highlight,
         );
     }
-    let side = h / 2.0;
+    // Buttons fit two rows; taller things get more of the same size.
+    let rows = ((h / 16.0).round() as usize).max(2);
+    let side = h / rows as f32;
     let front = t * (w + 90.0);
     for (col, passing) in [(highlight, false), (ahead, true)] {
-        for row in 0..2 {
+        for row in 0..rows {
             for i in 0..=((w + side) / (side / 2.0)) as usize {
                 let mid = i as f32 * side / 2.0;
                 let z = opened(front, mid);

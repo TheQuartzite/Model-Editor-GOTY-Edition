@@ -11,6 +11,7 @@ pub enum ToolIcon {
     Sticker,
     Brush,
     Puzzle,
+    Vehicle,
     Well,
     Pantograph,
     Camera,
@@ -97,6 +98,15 @@ impl ToolIcon {
                 (17.0, 22.0),
                 (3.0, 22.0),
             ]),
+            ToolIcon::Vehicle => {
+                // A coach from the side.
+                outline(&[(2.0, 5.0), (22.0, 5.0), (22.0, 16.5), (2.0, 16.5)]);
+                line(&[(2.0, 11.5), (22.0, 11.5)]);
+                line(&[(8.7, 5.0), (8.7, 11.5)]);
+                line(&[(15.3, 5.0), (15.3, 11.5)]);
+                dot((7.0, 19.0), 2.6);
+                dot((17.0, 19.0), 2.6);
+            }
             ToolIcon::Well => {
                 // The roof from the side, with a recess, and an arrow into it.
                 line(&[

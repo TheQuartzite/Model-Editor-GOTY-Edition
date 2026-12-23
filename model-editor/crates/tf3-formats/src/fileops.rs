@@ -128,6 +128,12 @@ impl Done {
         }
         done
     }
+
+    /// Add files of any kind that were newly made along with the ones above.
+    pub fn with_created(mut self, files: Vec<(PathBuf, Vec<u8>)>) -> Self {
+        self.created.extend(files);
+        self
+    }
 }
 
 /// Kinds this module will copy or rename.
@@ -704,7 +710,7 @@ fn target_of(ws: &Workspace, s: &str, from: &str) -> Option<Target> {
 
 /// A string that names a file: no spaces or line breaks, and ends in a short
 /// alphabetic extension after a non-empty name.
-fn looks_like_file(s: &str) -> bool {
+pub(crate) fn looks_like_file(s: &str) -> bool {
     if s.is_empty() || s.len() > 300 || s.chars().any(|c| c.is_whitespace()) {
         return false;
     }

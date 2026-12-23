@@ -6,7 +6,8 @@
 #   `model-editor-vX.Y.Z` or `malen-vX.Y.Z`, with its AppImage, .zsync
 #   file and .exe. The apps update themselves from there, and so does Gear Lever.
 #   So: bump the version in a PR, merge it, and the release follows.
-# - On a pull request that touches packaging, or run by hand from the Actions
+# - On a pull request that touches packaging, the updater or an app's version,
+#   or run by hand from the Actions
 #   tab, both apps are only built; download them from the run's "Artifacts".
 name: Builds and releases
 
@@ -22,6 +23,9 @@ on:
       - ".github/workflows/appimage.yml"
   pull_request:
     paths:
+      - "malen/Cargo.toml"
+      - "model-editor/Cargo.toml"
+      - "shared/updater/**"
       - "packaging/appimage/**"
       - "packaging/windows/**"
       - ".github/workflows/appimage.yml"

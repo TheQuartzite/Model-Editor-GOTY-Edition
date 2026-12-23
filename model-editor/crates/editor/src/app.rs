@@ -14,6 +14,7 @@ use tf3_formats::workspace::{Location, Workspace};
 
 use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
+use crate::decals::{DecalEvent, DecalTool};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::desktop;
 use crate::embellish::Embellishments;
@@ -116,6 +117,8 @@ pub struct App {
     mods_rows: Option<(u64, Vec<ModRow>)>,
     /// Bumped whenever the workspace is rebuilt.
     ws_gen: u64,
+    /// The [`App::ws_gen`] the Decals panel last read the model at.
+    decals_gen: u64,
     /// The selected material, read from disk once rather than every frame.
     material_detail: Option<(u64, MaterialDetail)>,
     model_filter: String,
@@ -209,6 +212,7 @@ impl App {
             focus_model_filter: false,
             mods_rows: None,
             ws_gen: 0,
+            decals_gen: 0,
             material_detail: None,
             model_filter: String::new(),
             mod_filter: String::new(),
@@ -260,6 +264,14 @@ impl App {
                     if let Ok(mdl) = &m.mdl {
                         app.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
                     }
+                }
+            } else if arg == "--decals" || arg.starts_with("--decals=") {
+                // `--decals=logo.png` starts placing that image.
+                app.open_decals();
+                if let (Some(t), Some((_, f))) =
+                    (app.viewport.decal_tool.as_mut(), arg.split_once('='))
+                {
+                    t.start(Path::new(f));
                 }
             } else if arg == "--settings" || arg == "--embellishments" {
                 app.settings_open = true;
@@ -424,6 +436,13 @@ impl App {
                     self.status =
                         "Open a vehicle model first, then press Screenshot to make its icons."
                             .into();
+                }
+            }
+            Cmd::Decals => {
+                if self.viewport.decal_tool.is_some() {
+                    self.viewport.decal_tool = None;
+                } else {
+                    self.open_decals();
                 }
             }
             Cmd::ToggleProblems => self.show_problems = !self.show_problems,
@@ -710,6 +729,7 @@ impl App {
                 });
                 theme::menu(ui, "Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
+                    item(ui, Cmd::Decals, &mut cmd);
                     item(ui, Cmd::ModDetails, &mut cmd);
                     item(ui, Cmd::Dependencies, &mut cmd);
                     item(ui, Cmd::ExportMod, &mut cmd);
@@ -1801,7 +1821,11 @@ if theme::button(ui, "Add mods folder…")
     fn model_summary_inner(&mut self, ui: &mut egui::Ui, pending: &mut Option<(Op, PathBuf)>) {
         let editable = self.editable_model();
         let mut open_edit = false;
-        self.model_summary_head(ui, pending, editable, &mut open_edit);
+        let mut open_decals = false;
+        self.model_summary_head(ui, pending, editable, &mut open_edit, &mut open_decals);
+        if open_decals {
+            self.open_decals();
+        }
         if open_edit {
             if let Some(m) = &self.model {
                 if let Ok(mdl) = &m.mdl {
@@ -1818,6 +1842,7 @@ if theme::button(ui, "Add mods folder…")
         pending: &mut Option<(Op, PathBuf)>,
         editable: bool,
         open_edit: &mut bool,
+        open_decals: &mut bool,
     ) {
         let Some(m) = &self.model else { return };
         ui.horizontal(|ui| {
@@ -1863,6 +1888,15 @@ if theme::button(ui, "Rename…")
             let at = at.to_string();
             ui.label(RichText::new(&at).small().color(theme::p().muted))
                 .on_hover_text(at);
+        }
+        if editable
+            && theme::button(ui, "Decals…")
+                .on_hover_text(
+                    "Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)",
+                )
+                .clicked()
+        {
+            *open_decals = true;
         }
     }
 
@@ -2298,6 +2332,94 @@ if theme::button(ui, "Rename…")
                 self.undo_swap();
             }
         });
+    }
+
+    /// Open the Decals panel for the open model.
+    fn open_decals(&mut self) {
+        if !self.editable_model() {
+            self.status = if self.model.is_none() {
+                "Open a model first to put decals on it.".into()
+            } else {
+                "Decals can only go on a model in your own mod. Copy this one first (Livery Wizard, Ctrl+L, or Copy to edit).".into()
+            };
+            return;
+        }
+        let Some(OpenModel {
+            file, mdl: Ok(mdl), ..
+        }) = &self.model
+        else {
+            return;
+        };
+        self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
+        self.decals_gen = self.ws_gen;
+    }
+
+    fn decals_panel(&mut self, ui: &mut egui::Ui) {
+        // Follow the open model: another one closes the panel, a changed one is re-read.
+        let Some(mut tool) = self.viewport.decal_tool.take() else {
+            return;
+        };
+        let Some(OpenModel {
+            file, mdl: Ok(mdl), ..
+        }) = &self.model
+        else {
+            return;
+        };
+        if tool.file() != file {
+            return;
+        }
+        if self.decals_gen != self.ws_gen {
+            self.decals_gen = self.ws_gen;
+            tool.refresh(self.ws.clone(), mdl.clone());
+        }
+        let mut event = DecalEvent::None;
+        egui::Panel::right("decals")
+            .resizable(true)
+            .default_size(320.0)
+            .frame(theme::panel_frame())
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("decals-scroll")
+                    .show(ui, |ui| event = tool.show(ui, &self.viewport.hidden));
+            });
+        match event {
+            DecalEvent::Close => return,
+            DecalEvent::None => {}
+            DecalEvent::Write(message, files) => {
+                crashlog::action(format!("{message}: {} files", files.len()));
+                match fileops::write_files(
+                    message,
+                    files,
+                    &config::backup_dir(),
+                    self.cfg.protected_dirs(),
+                ) {
+                    Ok(done) => {
+                        self.status = done.message.clone();
+                        self.last_file_op = Some(done);
+                        self.reread_model();
+                        tool.written();
+                        if let Some(Ok(mdl)) = self.model.as_ref().map(|m| &m.mdl) {
+                            tool.refresh(self.ws.clone(), mdl.clone());
+                        }
+                        self.validate();
+                    }
+                    Err(e) => tool.fail(format!("Couldn't save: {e}")),
+                }
+            }
+        }
+        self.viewport.decal_tool = Some(tool);
+    }
+
+    /// Read the open model again after an edit, keeping the camera and the rest
+    /// of the window as they are.
+    fn reread_model(&mut self) {
+        if let Some(m) = &mut self.model {
+            m.mdl = std::fs::read_to_string(&m.file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| Mdl::parse(t).map_err(|e| e.to_string()));
+        }
+        self.material_detail = None;
+        self.viewport.refresh();
     }
 
     /// The file a material path of the open model points at, if it's on disk.
@@ -3008,7 +3130,11 @@ impl eframe::App for App {
         if let Some(c) = self.tree_panel(ui) {
             self.run(c, &ctx);
         }
-        self.details_panel(ui);
+        if self.viewport.decal_tool.is_some() {
+            self.decals_panel(ui);
+        } else {
+            self.details_panel(ui);
+        }
         self.preview_panel(ui);
 
         if let Some(c) = self.palette_window(&ctx) {

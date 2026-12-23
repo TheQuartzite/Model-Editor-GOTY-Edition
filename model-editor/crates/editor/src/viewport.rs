@@ -28,6 +28,7 @@ use tf3_formats::scene::{self, ConsistCar, LightKind, LightShape, ModelLocation,
 use tf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tf3_formats::workspace::Workspace;
 
+use crate::decals::{self, DecalTool};
 use crate::icons::{self, Family, IconKind};
 use crate::view::{self, ViewMode, ViewSettings};
 
@@ -154,6 +155,8 @@ pub struct Viewport {
     labels_drawn: Option<crate::labels::LabelTexts>,
     /// The in-game icons window.
     icons: IconsUi,
+    /// The Decals tool, when its panel is open.
+    pub decal_tool: Option<DecalTool>,
     /// Why icons can't be saved beside this model (game or Mod Hub files), if so.
     pub icons_read_only: Option<String>,
 }
@@ -354,6 +357,7 @@ impl Viewport {
                 notes: Vec::new(),
                 error: None,
             },
+            decal_tool: None,
             icons_read_only: None,
         }
     }
@@ -703,6 +707,16 @@ if theme::button(ui, "Frame")
         }
 
         let ctrl = ui.input(|i| i.modifiers.ctrl);
+        // The decal being placed gets the mouse first.
+        let mut on_decal = false;
+        if let Some(cam) = self.camera.as_ref().filter(|_| !ctrl && !self.sun_drag) {
+            let view_proj = self.view_proj(cam, rect);
+            let v = decals::View::new(rect, ui.clip_rect(), view_proj, cam.eye());
+            let animated = self.anim.event.is_some();
+            if let Some(t) = &mut self.decal_tool {
+                on_decal = t.interact(&ctx, &response, &v, self.lod, &self.hidden, animated);
+            }
+        }
         if response.drag_started_by(egui::PointerButton::Primary) {
             self.sun_drag = ctrl;
         }
@@ -711,7 +725,7 @@ if theme::button(ui, "Frame")
             self.sun_drag = true;
         }
         if let Some(cam) = self.camera.as_mut() {
-            if response.dragged_by(egui::PointerButton::Primary) {
+            if response.dragged_by(egui::PointerButton::Primary) && !on_decal {
                 let d = response.drag_delta();
                 if self.sun_drag {
                     // Sideways turns the sun round the model, up and down raises it.
@@ -760,15 +774,6 @@ if theme::button(ui, "Frame")
         }
 
         if let (Some(cam), Some(r)) = (&self.camera, &self.renderer) {
-            let aspect = rect.width() / rect.height().max(1.0);
-            let near = (cam.distance * 0.01).max(0.01);
-            let proj = perspective(
-                self.view.fov.clamp(10.0, 120.0).to_radians(),
-                aspect,
-                near,
-                cam.distance * 20.0 + 100.0,
-            );
-            let view = look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]);
             let node_pose = self.current_node_pose();
             let pose = node_pose.as_ref().and_then(|np| {
                 let sc = self.anim_scene.as_ref()?;
@@ -844,7 +849,7 @@ if theme::button(ui, "Frame")
             if lights.on[3] && self.has_lights().0.contains(&LightKind::Blink) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-            let view_proj = mul(&proj, &view);
+            let view_proj = self.view_proj(cam, rect);
             let lines = self
                 .anim_scene
                 .as_ref()
@@ -918,8 +923,25 @@ if theme::button(ui, "Frame")
                 }
                 _ => None,
             };
+            let decal = self.decal_tool.as_ref().and_then(DecalTool::drawn);
+            if let (Some(d), Some(gl)) = (&decal, &self.gl) {
+                r.lock().unwrap().set_decal_picture(gl, d);
+            }
             let frame = Frame {
-                hidden: Arc::new(self.hidden.clone()),
+                hidden: Arc::new({
+                    let mut h = self.hidden.clone();
+                    if let Some(t) = &self.decal_tool {
+                        h.extend(t.replaced_meshes().iter().cloned());
+                    }
+                    h
+                }),
+                decal: decal.as_ref().map(|d| {
+                    let runs = d.runs.iter().map(|(node, n)| {
+                        let m = node_pose.as_ref().and_then(|p| p.get(*node));
+                        (m.copied().unwrap_or(IDENTITY_F32), *n)
+                    });
+                    (d.verts.clone(), runs.collect())
+                }),
                 label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
@@ -1030,6 +1052,10 @@ if theme::button(ui, "Frame")
             centered_text(ui, rect, "Putting the model together…");
         }
 
+        if let (Some(t), Some(cam)) = (&self.decal_tool, &self.camera) {
+            let v = decals::View::new(rect, ui.clip_rect(), self.view_proj(cam, rect), cam.eye());
+            t.paint_handles(ui, &v, self.anim.event.is_some());
+        }
         self.overlay(ui, rect);
         self.name_plate(ui, rect);
         self.poll_icons(&ctx);
@@ -1223,6 +1249,19 @@ if theme::button(ui, "Frame")
                 ui.checkbox(&mut self.anim.looping, "Loop");
             });
         });
+    }
+
+    /// The camera as a matrix for a view of `rect`.
+    fn view_proj(&self, cam: &Camera, rect: egui::Rect) -> [f32; 16] {
+        let aspect = rect.width() / rect.height().max(1.0);
+        let near = (cam.distance * 0.01).max(0.01);
+        let proj = perspective(
+            self.view.fov.clamp(10.0, 120.0).to_radians(),
+            aspect,
+            near,
+            cam.distance * 20.0 + 100.0,
+        );
+        mul(&proj, &look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]))
     }
 
     /// Which light switches this model has, and whether it has interior surfaces.
@@ -1506,6 +1545,7 @@ if theme::button(ui, "Frame")
             view,
             lines: Arc::new(Vec::new()),
             hidden: Arc::new(self.hidden.clone()),
+            decal: None,
             label_pose: None,
             see_through: true,
             mask,
@@ -1875,6 +1915,9 @@ struct Reveal {
     band: f32,
 }
 
+/// Vertices, and a matrix and length per run of them.
+type DecalDraw = (Arc<Vec<f32>>, Vec<([f32; 16], usize)>);
+
 #[derive(Clone)]
 struct Frame {
     /// Brightness of sunlit surfaces (1 for the preview; icons are brighter,
@@ -1905,6 +1948,9 @@ struct Frame {
     hidden: Arc<std::collections::HashSet<String>>,
     /// Per label: where the playing animation has moved it. None hides labels.
     label_pose: Option<Arc<Vec<[f32; 16]>>>,
+    /// The decal being placed: position, normal, uv per vertex, and where the
+    /// animation has moved each run of vertices.
+    decal: Option<DecalDraw>,
     /// Icons: clear to fully see-through instead of the background colour.
     see_through: bool,
     /// Icons: draw the recolour mask instead of the model's colours.
@@ -1978,6 +2024,10 @@ pub struct Renderer {
     ground: Option<(glow::VertexArray, glow::Buffer)>,
     /// For overlay lines rebuilt every frame.
     lines: Option<(glow::VertexArray, glow::Buffer)>,
+    /// For the decal being placed, also rebuilt every frame.
+    decal: Option<(glow::VertexArray, glow::Buffer)>,
+    /// Its picture, and which one that is.
+    decal_picture: Option<(glow::Texture, u64)>,
     /// OpenGL ES has no wireframe mode.
     pub is_es: bool,
     /// Compressed texture formats the GPU takes as they are.
@@ -2185,6 +2235,8 @@ impl Renderer {
                 grid: None,
                 ground: None,
                 lines: None,
+                decal: None,
+                decal_picture: None,
                 is_es: sv.version_declaration().contains(" es"),
                 gpu_formats: gpu_formats(gl),
                 uniforms: Default::default(),
@@ -2207,6 +2259,7 @@ impl Renderer {
             }
             r.ground = Some(make_vao(gl, &q)?);
             r.lines = Some(make_vao(gl, &[0.0; 16])?);
+            r.decal = Some(make_vao(gl, &[0.0; 24])?);
             Ok(r)
         }
     }
@@ -2315,9 +2368,12 @@ impl Renderer {
                 gl.delete_vertex_array(vao);
                 gl.delete_buffer(vbo);
             }
-            if let Some((vao, vbo)) = self.lines.take() {
+            for (vao, vbo) in [self.lines.take(), self.decal.take()].into_iter().flatten() {
                 gl.delete_vertex_array(vao);
                 gl.delete_buffer(vbo);
+            }
+            if let Some((t, _)) = self.decal_picture.take() {
+                gl.delete_texture(t);
             }
             gl.delete_texture(self.white);
             gl.delete_program(self.program);
@@ -2410,6 +2466,21 @@ impl Renderer {
                 }
                 Err(e) => crashlog::action(format!("icons: {}: {e}", path.display())),
             }
+        }
+    }
+
+    /// Put the picture of the decal being placed on the GPU, if it's a new one.
+    fn set_decal_picture(&mut self, gl: &glow::Context, d: &decals::Drawn) {
+        if self.decal_picture.is_some_and(|(_, id)| id == d.picture_id) {
+            return;
+        }
+        match unsafe { upload_texture(gl, &d.picture) } {
+            Ok(t) => {
+                if let Some((old, _)) = self.decal_picture.replace((t, d.picture_id)) {
+                    unsafe { gl.delete_texture(old) };
+                }
+            }
+            Err(e) => crashlog::action(format!("decal picture: {e}")),
         }
     }
 
@@ -2921,6 +2992,38 @@ impl Renderer {
             gl.depth_mask(false);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
             glass.into_iter().for_each(|p| draw(p, (0.004, 0.98)));
+            // The decal being placed: like a saved one, last so it's on top of glass.
+            if let (Some((v, runs)), Some((vao, vbo)), Some((tex, _))) =
+                (&f.decal, &self.decal, &self.decal_picture)
+            {
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(-1.0, -2.0);
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(*vbo));
+                let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
+                gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
+                gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
+                gl.uniform_4_f32(u("u_tint").as_ref(), 1.0, 1.0, 1.0, 1.0);
+                gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_flip").as_ref(), 0.0);
+                gl.uniform_1_f32(u("u_alpha_min").as_ref(), 0.004);
+                gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
+                gl.bind_vertex_array(Some(*vao));
+                let mut first = 0;
+                for (m, n) in runs {
+                    gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, m);
+                    gl.draw_arrays(glow::TRIANGLES, first, *n as i32);
+                    first += *n as i32;
+                }
+                gl.disable(glow::POLYGON_OFFSET_FILL);
+                gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
+            }
             if wire {
                 gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
             }
@@ -3141,6 +3244,7 @@ unsafe fn upload_compressed(gl: &glow::Context, c: &Compressed) -> Result<glow::
         glow::TEXTURE_MAG_FILTER,
         glow::LINEAR as i32,
     );
+    anisotropic(gl);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
     gl.bind_texture(glow::TEXTURE_2D, None);
@@ -3153,6 +3257,21 @@ unsafe fn upload_compressed(gl: &glow::Context, c: &Compressed) -> Result<glow::
         ));
     }
     Ok(t)
+}
+
+/// Keep the bound texture sharp where it's seen at a slant, if the driver can.
+unsafe fn anisotropic(gl: &glow::Context) {
+    let ext = gl.supported_extensions();
+    if ext.contains("GL_EXT_texture_filter_anisotropic")
+        || ext.contains("GL_ARB_texture_filter_anisotropic")
+    {
+        let max = gl.get_parameter_f32(glow::MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+        gl.tex_parameter_f32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAX_ANISOTROPY_EXT,
+            max.clamp(1.0, 8.0),
+        );
+    }
 }
 
 /// Halve `img` (2x2 box filter) until both sides fit in `max`.
@@ -3216,6 +3335,7 @@ unsafe fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture
         glow::TEXTURE_MAG_FILTER,
         glow::LINEAR as i32,
     );
+    anisotropic(gl);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
     gl.bind_texture(glow::TEXTURE_2D, None);
@@ -3225,7 +3345,7 @@ unsafe fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture
 // ----- Small column-major matrix helpers -----
 
 /// Where a model-space point lands on screen, if it's in front of the camera.
-fn project(view_proj: &[f32; 16], p: [f32; 3], rect: egui::Rect) -> Option<egui::Pos2> {
+pub(crate) fn project(view_proj: &[f32; 16], p: [f32; 3], rect: egui::Rect) -> Option<egui::Pos2> {
     let m = view_proj;
     let c: [f32; 4] =
         std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
@@ -3262,6 +3382,15 @@ fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> [f32; 16] {
     m[14] = -(f + n) / (f - n);
     m[15] = 1.0;
     m
+}
+
+/// A camera for other modules' tests.
+#[cfg(test)]
+pub(crate) fn camera_for_tests(eye: [f32; 3], target: [f32; 3], aspect: f32) -> [f32; 16] {
+    mul(
+        &perspective(0.8, aspect, 0.1, 500.0),
+        &look_at(eye, target, [0.0, 0.0, 1.0]),
+    )
 }
 
 fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {

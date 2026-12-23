@@ -1286,7 +1286,7 @@ fn load_nodes(ws: &Workspace, model: &ModelLocation, mdl: &Mdl, lod: usize, sc: 
     }
 }
 
-fn load_material(
+pub(crate) fn load_material(
     ws: &Workspace,
     model: &ModelLocation,
     at: Option<&Resolved>,

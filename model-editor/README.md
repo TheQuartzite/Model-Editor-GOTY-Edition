@@ -91,6 +91,12 @@ first time a packed file is needed, its whole archive is unpacked once into
 folder is only a cache and can be deleted at any time. The game folder is never
 written to.
 
+Validate only calls a base-game file missing when it's sure. If an archive can't be
+read or unpacked, if the game folder looks incomplete, or if the game's default dirt
+and rust textures (`::/vehicle/shared/mat/tex/`) don't turn up, it adds one note that
+says why instead of an error for every material. A wrong base-game path is still an
+error.
+
 ## The Livery Wizard
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.

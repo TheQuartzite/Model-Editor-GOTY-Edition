@@ -392,14 +392,8 @@ impl Ctx<'_> {
                 ) {
                     let rel = self
                         .ws
-                        .content_root(&resolved.scope)
-                        .ok()
-                        .and_then(|r| {
-                            found
-                                .strip_prefix(&r)
-                                .ok()
-                                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        })
+                        .resolve_file(&found)
+                        .map(|r| r.content_path)
                         .unwrap_or_else(|| found.display().to_string());
                     let tf2 = how.contains("TF2");
                     self.report.push(
@@ -414,6 +408,8 @@ impl Ctx<'_> {
                         }),
                     );
                     return Some((resolved, found));
+                } else if let Some(why) = self.ws.base_file_doubt(&resolved) {
+                    *self.unchecked.entry(why).or_default() += 1;
                 } else {
                     let place = if self.ws.is_current(&resolved.scope) {
                         String::new()

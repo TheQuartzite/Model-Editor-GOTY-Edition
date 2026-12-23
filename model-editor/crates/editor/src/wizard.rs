@@ -453,21 +453,14 @@ impl Wizard {
         } else {
             ui.horizontal(|ui| {
                 ui.label("From:");
-                egui::ComboBox::from_id_salt("source")
-                    .selected_text(
-                        self.sources
-                            .get(self.source_idx)
-                            .map_or("", |s| s.label.as_str()),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (i, s) in self.sources.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut self.source_idx,
-                                i,
-                                format!("{} ({})", s.label, s.models.len()),
-                            );
-                        }
-                    });
+                let names: Vec<String> = (self.sources.iter())
+                    .map(|s| format!("{} ({})", s.label, s.models.len()))
+                    .collect();
+                if let Some(i) =
+                    theme::dropdown(ui, "source", 240.0, &names, Some(self.source_idx), "")
+                {
+                    self.source_idx = i;
+                }
                 ui.label("Search:");
                 ui.text_edit_singleline(&mut self.search);
             });
@@ -572,24 +565,17 @@ impl Wizard {
                 }
             }
             if !parents.is_empty() {
-                ui.menu_button("Quick picks…", |ui| {
-                    for (what, parent) in &parents {
-                        let target =
-                            mod_folder_in(parent, &self.draft.mod_root, &self.draft.mod_id);
-                        if ui
-                            .selectable_label(
-                                Path::new(self.draft.mod_root.trim()).parent()
-                                    == Some(parent.as_path()),
-                                format!("{}  ({what})", parent.display()),
-                            )
-                            .on_hover_text(format!("Put the mod in {}", target.display()))
-                            .clicked()
-                        {
-                            self.draft.mod_root = target.display().to_string();
-                            ui.close();
-                        }
-                    }
-                });
+                let options: Vec<String> = (parents.iter())
+                    .map(|(what, parent)| format!("{}  ({what})", parent.display()))
+                    .collect();
+                let now = Path::new(self.draft.mod_root.trim()).parent();
+                let here = parents.iter().position(|(_, p)| now == Some(p.as_path()));
+                if let Some(i) = theme::pick_list(ui, "Quick picks…", &options, here) {
+                    self.draft.mod_root =
+                        mod_folder_in(&parents[i].1, &self.draft.mod_root, &self.draft.mod_id)
+                            .display()
+                            .to_string();
+                }
             }
         });
         if self.root_protected(cfg) {
@@ -707,8 +693,7 @@ impl Wizard {
                                         }
                                     }
                                     if self.draft.chosen(&key, &t.map).is_some()
-                                        && ui
-                                            .small_button("Clear")
+                                        && theme::small_button(ui, "Clear")
                                             .on_hover_text("Keep the original")
                                             .clicked()
                                     {

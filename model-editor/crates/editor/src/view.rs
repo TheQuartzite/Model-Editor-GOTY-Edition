@@ -11,6 +11,8 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 use tf3_formats::scene::Scene;
 
+use crate::theme;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ViewMode {
     /// Textured and shaded.
@@ -357,7 +359,7 @@ pub fn options_window(
                         ui.end_row();
                     }
                 });
-                if ui.button("Reset demo texts").clicked() {
+                if theme::button(ui, "Reset demo texts").clicked() {
                     v.label_texts = Default::default();
                 }
                 ui.add_space(6.0);
@@ -398,7 +400,7 @@ pub fn options_window(
                             .logarithmic(true)
                             .suffix("×"),
                     );
-                    if ui.small_button("1×").clicked() {
+                    if theme::small_button(ui, "1×").clicked() {
                         v.anim_speed = 1.0;
                     }
                 });
@@ -407,14 +409,14 @@ pub fn options_window(
                 ui.horizontal(|ui| {
                     ui.label("Field of view");
                     ui.add(egui::Slider::new(&mut v.fov, 15.0..=100.0).suffix("°"));
-                    if ui.small_button("Reset").clicked() {
+                    if theme::small_button(ui, "Reset").clicked() {
                         v.fov = 43.0;
                     }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Background");
                     ui.color_edit_button_srgb(&mut v.background);
-                    if ui.small_button("Reset").clicked() {
+                    if theme::small_button(ui, "Reset").clicked() {
                         v.background = BACKGROUND;
                     }
                 });
@@ -446,24 +448,19 @@ pub fn options_window(
                         v.sun_yaw.to_degrees().rem_euclid(360.0)
                     ))
                     .on_hover_text("Ctrl + left-drag in the view moves the sun");
-                    if ui.button("Reset sun").clicked() {
+                    if theme::button(ui, "Reset sun").clicked() {
                         v.sun_yaw = SUN_YAW;
                         v.sun_pitch = SUN_PITCH;
                     }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Anti-aliasing");
-                    egui::ComboBox::from_id_salt("aa")
-                        .selected_text(match v.anti_aliasing {
-                            0 => "Off".to_string(),
-                            n => format!("{n}x"),
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in [0u16, 2, 4, 8] {
-                                let l = if n == 0 { "Off".into() } else { format!("{n}x") };
-                                ui.selectable_value(&mut v.anti_aliasing, n, l);
-                            }
-                        });
+                    const STEPS: [u16; 4] = [0, 2, 4, 8];
+                    let here = STEPS.iter().position(|n| *n == v.anti_aliasing);
+                    let names = ["Off", "2x", "4x", "8x"];
+                    if let Some(i) = theme::dropdown(ui, "aa", 90.0, &names, here, "") {
+                        v.anti_aliasing = STEPS[i];
+                    }
                 });
                 if v.anti_aliasing != started {
                     ui.colored_label(
@@ -477,7 +474,7 @@ pub fn options_window(
                 ui.weak("Bloom, reflections and screen-space effects aren't part of the preview.");
             }
             ui.add_space(8.0);
-            if ui.button("Reset to default").clicked() {
+            if theme::button(ui, "Reset to default").clicked() {
                 let mode = v.mode;
                 *v = ViewSettings {
                     mode,

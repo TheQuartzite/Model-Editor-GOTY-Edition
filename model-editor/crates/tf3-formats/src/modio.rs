@@ -291,6 +291,26 @@ pub fn detect_staging_dirs(home: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Folders named `staging_area` that people make for themselves: in home, in
+/// Documents, or one folder further down (`~/Documents/tpf3/staging_area`).
+pub fn own_staging_dirs(home: &Path) -> Vec<PathBuf> {
+    let docs = home.join("Documents");
+    let mut parents = vec![docs.clone(), home.to_path_buf()];
+    let mut inside: Vec<PathBuf> = fs::read_dir(&docs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    inside.sort();
+    parents.extend(inside);
+    parents
+        .into_iter()
+        .map(|p| p.join("staging_area"))
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
 fn read_name(root: &Path) -> Option<String> {
     let text = fs::read_to_string(ModFolder::new(root).mod_info_path()).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;

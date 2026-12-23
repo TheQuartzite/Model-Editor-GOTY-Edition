@@ -194,8 +194,8 @@ impl TexBrowser {
                 // Where we are, and quick jumps.
                 ui.horizontal_wrapped(|ui| {
                     let up = self.dir.parent().map(Path::to_path_buf);
-                    if ui
-                        .add_enabled(up.is_some(), egui::Button::new("‹ Up"))
+                    theme::button_group(ui, |ui| {
+if theme::button_ex(ui, "‹ Up", theme::Kind::Normal, up.is_some())
                         .on_hover_text("The folder above")
                         .clicked()
                     {
@@ -204,7 +204,7 @@ impl TexBrowser {
                         }
                     }
                     if self.dir != self.start_dir
-                        && ui.button("Its folder").on_hover_text("Back to the folder the texture is in now").clicked()
+                        && theme::button(ui, "Its folder").on_hover_text("Back to the folder the texture is in now").clicked()
                     {
                         self.go(ws, self.start_dir.clone());
                     }
@@ -215,15 +215,16 @@ impl TexBrowser {
                             // Other mods are reached by browsing; too many to list.
                             Scope::Mod(_) => continue,
                         };
-                        if ui.button(name).on_hover_text(root.display().to_string()).clicked() {
+                        if theme::button(ui, name).on_hover_text(root.display().to_string()).clicked() {
                             self.go(ws, root);
                         }
                     }
-                    if ui.button("Elsewhere…").on_hover_text("Pick a folder anywhere on this computer").clicked() {
+                    if theme::button(ui, "Elsewhere…").on_hover_text("Pick a folder anywhere on this computer").clicked() {
                         if let Some(d) = rfd::FileDialog::new().set_directory(&self.dir).pick_folder() {
                             self.go(ws, d);
                         }
                     }
+});
                 });
                 if let Some(to) = breadcrumb(ui, ws, &self.dir) {
                     self.go(ws, to);

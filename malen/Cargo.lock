@@ -592,6 +592,7 @@ name = "blueprint"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "serde",
 ]
 
 [[package]]
@@ -2221,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "malen"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "blueprint",
  "bytemuck",
@@ -4230,6 +4231,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "updater"
 version = "0.1.0"
 dependencies = [
+ "blueprint",
  "egui",
  "platform",
  "rustls",

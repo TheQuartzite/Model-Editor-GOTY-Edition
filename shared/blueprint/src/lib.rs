@@ -5,6 +5,16 @@
 //! Also holds the few custom widgets that carry the look: square [`button`]s with
 //! a short hover and press animation, mono section labels and count pills.
 
+pub mod art;
+pub mod tour;
+mod wall;
+pub mod welcome;
+
+mod controls;
+mod motion;
+pub use controls::*;
+pub use motion::*;
+
 use std::sync::Arc;
 
 use egui::{
@@ -286,6 +296,9 @@ pub fn primary(ui: &mut Ui, text: impl Into<RichText>) -> Response {
 const SKEW: f32 = 10.0;
 
 pub fn button_ex(ui: &mut Ui, text: impl Into<RichText>, kind: Kind, enabled: bool) -> Response {
+    if motion(ui.ctx()).is_some_and(|m| !m.button_slant) {
+        return joined_button(ui, text.into(), kind, enabled);
+    }
     let c = p();
     let pad = Vec2::new(14.0, 4.0);
     let text: WidgetText = match kind {
@@ -430,9 +443,62 @@ pub fn button_ex(ui: &mut Ui, text: impl Into<RichText>, kind: Kind, enabled: bo
     }
 }
 
+/// An on/off switch with a label: a block that slides across and lights up.
+pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let c = p();
+    let track = Vec2::new(40.0, 18.0);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(13.5),
+        Color32::PLACEHOLDER,
+    );
+    let size = Vec2::new(
+        track.x + 10.0 + galley.size().x,
+        track.y.max(galley.size().y),
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let now = *on;
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), now, label)
+    });
+    let t = egui::emath::easing::cubic_out(ui.ctx().animate_bool_with_time(resp.id, now, 0.18));
+    let painter = ui.painter();
+    let slot = Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - track.y / 2.0),
+        track,
+    );
+    let edge = if resp.hovered() || resp.has_focus() {
+        c.accent
+    } else {
+        c.line_strong.lerp_to_gamma(c.accent, t)
+    };
+    painter.rect(
+        slot,
+        RADIUS,
+        c.chrome,
+        Stroke::new(1.0, edge),
+        StrokeKind::Inside,
+    );
+    let block = Rect::from_min_size(
+        slot.min + Vec2::new(3.0 + (track.x - 24.0) * t, 3.0),
+        Vec2::new(18.0, track.y - 6.0),
+    );
+    painter.rect_filled(block, 1.0, c.muted.lerp_to_gamma(c.accent, t));
+    let at = egui::pos2(
+        rect.left() + track.x + 10.0,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(at, galley, c.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A leaning four-sided shape: `x` is its bottom-left corner, `lean` how far the
 /// top is pushed right.
-fn parallelogram(p: &egui::Painter, x: f32, top: f32, w: f32, h: f32, lean: f32, col: Color32) {
+pub fn parallelogram(p: &egui::Painter, x: f32, top: f32, w: f32, h: f32, lean: f32, col: Color32) {
     if col.a() == 0 {
         return;
     }
@@ -491,6 +557,9 @@ fn corner_marks(p: &egui::Painter, r: Rect, t: f32, col: Color32) {
 /// When `key` changes, sweep a striped slanted band across `rect` (about a third
 /// of a second). Use it to make a panel "land" when its content changes.
 pub fn change_sweep(ui: &Ui, salt: &str, key: u64, rect: Rect) {
+    if motion(ui.ctx()).is_some_and(|m| !m.panel_sweep) {
+        return;
+    }
     let id = ui.scope_id().with(salt);
     let ctx = ui.ctx();
     let now = ctx.input(|i| i.time);
@@ -549,7 +618,12 @@ pub fn tag(ui: &mut Ui, salt: &str, key: u64, text: &str, col: Color32) {
         .unwrap_or((key, now));
     let start = if old != key { now } else { start };
     ctx.data_mut(|m| m.insert_temp(id, (key, start)));
-    let t = (((now - start) / 0.28) as f32).clamp(0.0, 1.0);
+    let still = motion(&ctx).is_some_and(|m| !m.status_tag);
+    let t = if still {
+        1.0
+    } else {
+        (((now - start) / 0.28) as f32).clamp(0.0, 1.0)
+    };
     if t < 1.0 {
         ctx.request_repaint();
     }

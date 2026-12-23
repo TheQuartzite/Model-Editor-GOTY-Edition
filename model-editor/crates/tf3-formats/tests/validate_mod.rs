@@ -284,3 +284,142 @@ fn a_texture_only_mod_is_told_about_cosmetic() {
         r.issues
     );
 }
+
+/// Textures of the base game that materials name, as `MTL` files do.
+fn mtl_with(textures: &[&str]) -> String {
+    let maps: String = textures
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            format!("map_{i} = {{ fragmentSamplers = {{ aTex = {{ fileName = \"{t}\" }} }} }},\n")
+        })
+        .collect();
+    format!("function data() return {{ params = {{ {maps} }}, type = \"PHYSICAL_NRML_MAP\" }} end")
+}
+
+fn zip_of(path: &Path, entries: &[(&str, &[u8])]) {
+    use std::io::Write;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut w = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, data) in entries {
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file(*name, o).unwrap();
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+#[test]
+fn the_games_own_textures_are_not_errors() {
+    let d = tempfile::tempdir().unwrap();
+    std::env::set_var("TF3ME_UNPACK_DIR", d.path().join("cache"));
+    let my = d.path().join("my_mod");
+    let dirt = "::/vehicle/shared/mat/tex/dirt_albedo.dds";
+    let rust = "::/vehicle/shared/mat/tex/rust_albedo.dds";
+    let set = |textures: &[&str]| {
+        base_mod(&my, "my_mod");
+        write(
+            &my,
+            "content/vehicle/bus/mat/glass.mtl",
+            &mtl_with(textures),
+        );
+    };
+    // Validates against a fresh game folder made by `make`: (errors, notes).
+    let run = |name: &str, make: &dyn Fn(&Path)| {
+        let game = d.path().join(name);
+        fs::create_dir_all(game.join("base/content")).unwrap();
+        make(&game.join("base/content"));
+        let mut ws = Workspace::new(&my);
+        assert!(ws.set_game_dir(&game));
+        let r = validate(&ws);
+        let of = |s| -> Vec<String> {
+            r.issues
+                .iter()
+                .filter(|i| i.severity == s)
+                .map(|i| i.message.clone())
+                .collect()
+        };
+        assert_eq!(of(Severity::Warning), Vec::<String>::new(), "{name}");
+        (of(Severity::Error), of(Severity::Info))
+    };
+    let packed = |c: &Path| {
+        zip_of(
+            &c.join("vehicle/shared.zip"),
+            &[
+                ("shared/mat/tex/dirt_albedo.dds", b"dirt-pixels"),
+                ("shared/mat/tex/rust_albedo.dds", b"rust-pixels"),
+            ],
+        )
+    };
+
+    // Packed the way the game ships them: found, nothing to say.
+    set(&[dirt, rust]);
+    assert_eq!(run("packed", &packed), (vec![], vec![]));
+    // Emptied by a cleaning tool, but with the marker left: unpacked again.
+    for e in walk(&d.path().join("cache")) {
+        if e.extension().is_some_and(|x| x == "dds") {
+            fs::remove_file(e).unwrap();
+        }
+    }
+    assert_eq!(run("packed", &|_| {}), (vec![], vec![]));
+
+    // One damaged file: said once, as a note, and the rest still unpacks.
+    let (errors, notes) = run("damaged", &|c| {
+        packed(c);
+        let z = c.join("vehicle/shared.zip");
+        let mut b = fs::read(&z).unwrap();
+        let at = b.windows(4).position(|w| w == b"dirt").unwrap();
+        let at = at
+            + b[at..]
+                .windows(11)
+                .position(|w| w == b"dirt-pixels")
+                .unwrap();
+        b[at] = b'X';
+        fs::write(&z, b).unwrap();
+    });
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].starts_with("1 reference not checked: the archive vehicle/shared.zip"));
+
+    // An archive that can't be read at all.
+    let (errors, notes) = run("unreadable", &|c| {
+        write(c, "vehicle/shared.zip", "not a zip")
+    });
+    assert_eq!(errors, Vec::<String>::new());
+    assert!(notes[0].contains("can't be read"), "{notes:?}");
+
+    // The default textures aren't where they should be.
+    let other = |c: &Path| zip_of(&c.join("vehicle/bus.zip"), &[("bus/a.dds", b"a")]);
+    let (errors, notes) = run("no_defaults", &other);
+    assert_eq!(errors, Vec::<String>::new());
+    assert!(notes[0].starts_with("2 references not checked: the game's default"));
+
+    // A game folder without any vehicles says nothing about vehicles.
+    set(&["::/vehicle/bus/a.dds"]);
+    let (errors, notes) = run("empty", &|_| {});
+    assert_eq!(errors, Vec::<String>::new());
+    assert!(notes[0].contains("no vehicle/"), "{notes:?}");
+
+    // Real mistakes stay errors: a wrong base-game path, and the mod's own files.
+    set(&[
+        dirt,
+        "::/vehicle/shared/mat/tex/dirt_albdo.dds",
+        "tex/gone.dds",
+    ]);
+    let (errors, _) = run("typo", &packed);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    std::env::remove_var("TF3ME_UNPACK_DIR");
+}
+
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            out.extend(walk(&e.path()));
+        } else {
+            out.push(e.path());
+        }
+    }
+    out
+}

@@ -112,24 +112,36 @@ fn zips_in(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// The archive (and the entry name in it) that holds `content_path`, if any.
-/// Archives sit in one of the folders above the file, so only those are checked.
-pub fn find_entry(content_root: &Path, content_path: &str) -> Option<(PathBuf, String)> {
-    let parts: Vec<&str> = content_path.split('/').filter(|s| !s.is_empty()).collect();
+/// The archives that could hold `content_path`, each with the content path of the
+/// folder it sits in (empty, or ending in `/`). Archives sit in one of the
+/// folders above the file, so only those are looked at.
+fn archives_above(content_root: &Path, content_path: &str) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
     let mut dir = content_root.to_path_buf();
-    for k in 0..parts.len() {
-        let entry = parts[k..].join("/");
-        for zip in zips_in(&dir) {
-            if listing(&zip).is_some_and(|l| l.files.contains(&entry)) {
-                return Some((zip, entry));
-            }
-        }
-        dir.push(parts[k]);
+    let mut prefix = String::new();
+    for part in content_path.split('/').filter(|s| !s.is_empty()) {
         if !dir.is_dir() {
             break;
         }
+        out.extend(zips_in(&dir).into_iter().map(|z| (z, prefix.clone())));
+        dir.push(part);
+        prefix.push_str(part);
+        prefix.push('/');
     }
-    None
+    out
+}
+
+/// The archive (and the entry name in it) that holds `content_path`, if any.
+pub fn find_entry(content_root: &Path, content_path: &str) -> Option<(PathBuf, String)> {
+    archives_above(content_root, content_path)
+        .into_iter()
+        .find_map(|(zip, prefix)| {
+            let entry = content_path.strip_prefix(&prefix)?;
+            listing(&zip)?
+                .files
+                .contains(entry)
+                .then(|| (zip, entry.to_string()))
+        })
 }
 
 /// Every file packed in archives below `content_root` whose content path starts
@@ -176,9 +188,18 @@ fn unpack_lock() -> &'static Mutex<()> {
     L.get_or_init(Default::default)
 }
 
-/// Unpack `zip` (which sits in `content_root`/`rel_dir`) into the shadow folder,
-/// unless it already was and hasn't changed since.
-fn unpack(content_root: &Path, zip: &Path) -> io::Result<()> {
+/// Entries that couldn't be unpacked since the editor started, by the file they'd
+/// have become. Keeps a damaged archive from being unpacked again for every file.
+fn failures() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static F: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+/// Unpack `zip` (which sits somewhere below `content_root`) into the shadow
+/// folder. Nothing is done if it already was, hasn't changed since, and `wanted`
+/// (one of its files) is still there. An entry that can't be unpacked is noted in
+/// [`failures`] and doesn't stop the others.
+fn unpack(content_root: &Path, zip: &Path, wanted: &Path) -> io::Result<()> {
     let _g = unpack_lock().lock().unwrap();
     let rel_dir = zip
         .parent()
@@ -201,42 +222,139 @@ fn unpack(content_root: &Path, zip: &Path) -> io::Result<()> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    if fs::read_to_string(&marker).is_ok_and(|s| s == want) {
+    // The file is checked too: cleaning tools empty cache folders but may leave
+    // the hidden marker behind.
+    if wanted.is_file() && fs::read_to_string(&marker).is_ok_and(|s| s == want) {
+        return Ok(());
+    }
+    if failures().lock().unwrap().contains_key(wanted) {
         return Ok(());
     }
     let file = fs::File::open(zip)?;
     let mut ar = zip::ZipArchive::new(io::BufReader::new(file)).map_err(io::Error::other)?;
+    let mut all_fine = true;
     for i in 0..ar.len() {
-        let mut f = ar.by_index(i).map_err(io::Error::other)?;
-        // enclosed_name refuses entries that would land outside the target.
-        let Some(rel) = f.enclosed_name() else {
-            continue;
-        };
-        let out = target.join(rel);
-        if f.is_dir() {
-            fs::create_dir_all(&out)?;
-            continue;
+        if let Err(e) = unpack_entry(&mut ar, i, &target) {
+            all_fine = false;
+            let name = ar.name_for_index(i).unwrap_or_default();
+            failures()
+                .lock()
+                .unwrap()
+                .insert(target.join(name.replace('\\', "/")), e.to_string());
         }
-        if let Some(p) = out.parent() {
+    }
+    if all_fine {
+        if let Some(p) = marker.parent() {
             fs::create_dir_all(p)?;
         }
-        let tmp = out.with_extension("unpacking");
-        io::copy(&mut f, &mut fs::File::create(&tmp)?)?;
-        fs::rename(&tmp, &out)?;
+        fs::write(&marker, want)?;
     }
-    if let Some(p) = marker.parent() {
+    Ok(())
+}
+
+fn unpack_entry<R: io::Read + io::Seek>(
+    ar: &mut zip::ZipArchive<R>,
+    i: usize,
+    target: &Path,
+) -> io::Result<()> {
+    let mut f = ar.by_index(i).map_err(io::Error::other)?;
+    // enclosed_name refuses entries that would land outside the target.
+    let Some(rel) = f.enclosed_name() else {
+        return Ok(());
+    };
+    let out = target.join(rel);
+    if f.is_dir() {
+        return fs::create_dir_all(&out);
+    }
+    if let Some(p) = out.parent() {
         fs::create_dir_all(p)?;
     }
-    fs::write(&marker, want)
+    let tmp = out.with_extension("unpacking");
+    let written = fs::File::create(&tmp)
+        .and_then(|mut w| io::copy(&mut f, &mut w))
+        .and_then(|_| fs::rename(&tmp, &out));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// What [`extract`] found out about a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Extracted {
+    /// It was packed; this is the unpacked copy.
+    File(PathBuf),
+    /// No archive holds it.
+    NotPacked,
+    /// An archive holds it, or may hold it, but can't be used. Says why.
+    Failed(String),
 }
 
 /// The file at `content_path` as a plain file on disk: unpacked from its archive
-/// into the shadow folder if needed. `None` if no archive holds it.
-pub fn extract(content_root: &Path, content_path: &str) -> Option<PathBuf> {
-    let (zip, _) = find_entry(content_root, content_path)?;
-    unpack(content_root, &zip).ok()?;
+/// into the shadow folder if needed.
+pub fn extract(content_root: &Path, content_path: &str) -> Extracted {
+    let name = |zip: &Path| {
+        zip.strip_prefix(content_root)
+            .unwrap_or(zip)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let Some((zip, _)) = find_entry(content_root, content_path) else {
+        // It may well be in an archive that can't be read.
+        return match archives_above(content_root, content_path)
+            .into_iter()
+            .find(|(zip, _)| listing(zip).is_none())
+        {
+            Some((zip, _)) => {
+                Extracted::Failed(format!("the archive {} can't be read", name(&zip)))
+            }
+            None => Extracted::NotPacked,
+        };
+    };
     let p = shadow_root(content_root).join(content_path);
-    p.is_file().then_some(p)
+    let unpacked = unpack(content_root, &zip, &p);
+    if p.is_file() {
+        return Extracted::File(p);
+    }
+    let why = match unpacked {
+        Err(e) => e.to_string(),
+        Ok(()) => failures()
+            .lock()
+            .unwrap()
+            .get(&p)
+            .cloned()
+            .unwrap_or_else(|| "the file didn't come out".into()),
+    };
+    Extracted::Failed(format!(
+        "the archive {} has them but can't be unpacked ({why})",
+        name(&zip)
+    ))
+}
+
+/// Like [`find_entry`], but without regard to upper/lower case, and a `.dds` may
+/// also turn up as a `.tga` or the other way round. Returns the content path as
+/// it's really written.
+pub fn find_loosely(content_root: &Path, content_path: &str) -> Option<String> {
+    let swapped = crate::validate::swap_texture_ext(Path::new(&content_path.to_ascii_lowercase()))
+        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    let mut other = None;
+    for (zip, prefix) in archives_above(content_root, content_path) {
+        let Some(l) = listing(&zip) else { continue };
+        for e in &l.files {
+            let full = format!("{prefix}{e}");
+            if full.eq_ignore_ascii_case(content_path) {
+                return Some(full);
+            }
+            if other.is_none()
+                && swapped
+                    .as_deref()
+                    .is_some_and(|s| full.eq_ignore_ascii_case(s))
+            {
+                other = Some(full);
+            }
+        }
+    }
+    other
 }
 
 #[cfg(test)]
@@ -285,7 +403,9 @@ mod tests {
             ]
         );
 
-        let p = extract(&content, "vehicle/bus/ecitaro/ecitaro.mdl").unwrap();
+        let Extracted::File(p) = extract(&content, "vehicle/bus/ecitaro/ecitaro.mdl") else {
+            panic!("not unpacked")
+        };
         assert_eq!(fs::read(&p).unwrap(), b"model");
         assert!(p.starts_with(shadow_root(&content)));
         // Siblings come along, so relative paths keep working.

@@ -125,7 +125,7 @@ pub fn since_change(ctx: &egui::Context, id: Id, key: u64, at_first: bool) -> f3
 }
 
 /// Fill of something lit up: a hovered button, the picked row.
-const LIT: Color32 = Color32::from_rgb(0x17, 0x40, 0x5F);
+pub(crate) const LIT: Color32 = Color32::from_rgb(0x17, 0x40, 0x5F);
 
 /// A rectangle fading from `a` on the left to `b` on the right.
 fn fade_right(r: Rect, a: Color32, b: Color32) -> Mesh {

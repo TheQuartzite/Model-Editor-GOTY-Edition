@@ -285,6 +285,27 @@ pub fn load(path: &Path) -> Result<(Rgba, PathBuf), String> {
     Ok((img, actual))
 }
 
+/// An uncompressed 32-bit TGA, top row first in `img`, stored bottom row first
+/// (the usual TGA order, which every reader handles).
+pub fn encode_tga(img: &Rgba) -> Vec<u8> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let mut out = Vec::with_capacity(18 + w * h * 4);
+    out.extend_from_slice(&[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&(w as u16).to_le_bytes());
+    out.extend_from_slice(&(h as u16).to_le_bytes());
+    out.push(32);
+    // 8 alpha bits, origin bottom left.
+    out.push(8);
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let p = &img.pixels[i..i + 4];
+            out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+    }
+    out
+}
+
 pub fn decode_tga(bytes: &[u8]) -> Result<Rgba, String> {
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Tga)
         .map_err(|e| format!("not a readable TGA ({e})"))?

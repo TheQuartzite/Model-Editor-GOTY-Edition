@@ -1,7 +1,7 @@
 //! Buttons that join into strips, and the lists and menus that roll down like a
 //! destination blind.
 
-use std::{fmt::Debug, hash::Hash};
+use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use egui::{
     containers::menu::{menu_style, MenuButton, MenuConfig, MenuState, SubMenu},
@@ -10,7 +10,7 @@ use egui::{
     UiBuilder, Vec2, WidgetInfo, WidgetText,
 };
 
-use crate::{button, ease_out, motion, p, semibold, Kind, Motion};
+use crate::{button, button_ex, ease_out, motion, motion::LIT, p, semibold, Kind, Motion};
 
 const STRIP: Color32 = Color32::from_rgb(0x19, 0x2B, 0x47);
 const DIVIDER: Color32 = Color32::from_rgb(0x35, 0x50, 0x6F);
@@ -40,6 +40,8 @@ const FADE: f32 = 0.11;
 enum Size {
     Normal,
     Small,
+    /// As wide as the space it is in.
+    Wide,
 }
 
 /// The buttons drawn so far in the strip being laid out.
@@ -147,6 +149,10 @@ fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Si
             (galley.size().y + 8.0).max(ui.spacing().interact_size.y + 2.0),
         ),
         Size::Small => galley.size() + vec2(16.0, 2.0),
+        Size::Wide => vec2(
+            ui.available_width().max(galley.size().x + 28.0),
+            (galley.size().y + 8.0).max(ui.spacing().interact_size.y + 8.0),
+        ),
     };
     let sense = if enabled {
         Sense::click()
@@ -324,14 +330,123 @@ pub fn plain_button(ui: &mut Ui, text: impl Into<RichText>) -> Response {
     }
 }
 
+/// The one main action of a panel, across its whole width.
+pub fn wide_primary(ui: &mut Ui, text: impl Into<RichText>, enabled: bool) -> Response {
+    match motion(ui.ctx()) {
+        Some(m) if !m.button_slant => {
+            strip_button(ui, text.into(), Kind::Primary, enabled, Size::Wide)
+        }
+        _ => button_ex(ui, text, Kind::Primary, enabled),
+    }
+}
+
+/// A choice between a few options side by side, filling the width. Returns a new
+/// choice.
+pub fn segments(
+    ui: &mut Ui,
+    salt: impl Hash + Debug,
+    options: &[&str],
+    current: usize,
+) -> Option<usize> {
+    let c = p();
+    let n = options.len().max(1) as f32;
+    let size = vec2(ui.available_width(), ui.spacing().interact_size.y + 4.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let id = ui.make_persistent_id(("segments", salt));
+    let slides = motion(ui.ctx()).is_none_or(|m| m.list_lift);
+    let secs = if slides { 0.14 } else { 0.0 };
+    let at = ui
+        .ctx()
+        .animate_value_with_time(id.with("at"), current as f32, secs);
+    let cell = |i: f32| {
+        Rect::from_min_size(
+            pos2(rect.left() + rect.width() / n * i, rect.top()),
+            vec2(rect.width() / n, rect.height()),
+        )
+    };
+    ui.painter().rect_filled(rect, CORNER, BLIND);
+    ui.painter().rect_filled(cell(at).shrink(2.0), CORNER, LIT);
+    let mut picked = None;
+    for (i, name) in options.iter().enumerate() {
+        let r = cell(i as f32);
+        let resp = ui
+            .interact(r, id.with(i), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let on = i == current;
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *name));
+        let col = if on || resp.hovered() || resp.has_focus() {
+            Color32::WHITE
+        } else {
+            c.text_dim
+        };
+        let size = TextStyle::Button.resolve(ui.style()).size;
+        let font = if on {
+            egui::FontId::new(size, semibold())
+        } else {
+            TextStyle::Button.resolve(ui.style())
+        };
+        ui.painter()
+            .text(r.center(), egui::Align2::CENTER_CENTER, name, font, col);
+        if resp.clicked() && !on {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// A row of a list in a panel: `text` on the left, `side` muted on the right,
+/// lit while it is the choice.
+pub fn noted_row(ui: &mut Ui, text: &str, side: &str, chosen: bool) -> Response {
+    let c = p();
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, text));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let hot = resp.hovered() || resp.has_focus();
+    if chosen || hot {
+        let a = if chosen { 1.0 } else { 0.5 };
+        ui.painter()
+            .rect_filled(rect, CORNER, LIT.gamma_multiply(a));
+    }
+    let font = TextStyle::Button.resolve(ui.style());
+    let lay = |text: &str, font, col, room: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, col);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        ui.painter().layout_job(job)
+    };
+    let small = egui::FontId::new(font.size - 2.0, font.family.clone());
+    let side = lay(side, small, c.muted, rect.width() * 0.45);
+    let room = rect.width() - side.size().x - 30.0;
+    let col = if chosen || hot {
+        Color32::WHITE
+    } else {
+        c.text
+    };
+    let name = lay(text, font, col, room);
+    let y = |g: &Galley| rect.center().y - g.size().y / 2.0;
+    ui.painter()
+        .galley(pos2(rect.left() + 10.0, y(&name)), name.clone(), col);
+    ui.painter().galley(
+        pos2(rect.right() - 10.0 - side.size().x, y(&side)),
+        side.clone(),
+        c.muted,
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 // ----- Lists and menus -----
 
 const BLIND: Color32 = Color32::from_rgb(0x05, 0x09, 0x12);
-const HEM: Color32 = Color32::from_rgb(0x4A, 0x78, 0xA0);
-const HEM_HEIGHT: f32 = 4.0;
-const LIFT: Color32 = Color32::from_rgb(0xB9, 0xD5, 0xEC);
-const ON_LIFT: Color32 = Color32::from_rgb(0x07, 0x11, 0x1D);
-const ROW: f32 = 26.0;
+const LIFT: Color32 = Color32::from_rgb(0x1D, 0x33, 0x52);
+const ON_LIFT: Color32 = Color32::WHITE;
+const ROW: f32 = 28.0;
+/// Above the first row of a list and below the last.
+const EDGE: f32 = 6.0;
+/// The two halves of an explained menu: its list, and the panel beside it.
+const LIST_WIDTH: f32 = 206.0;
+const CARD_WIDTH: f32 = 254.0;
+const CARD_HEIGHT: f32 = 206.0;
 /// How long a list takes to roll down, in seconds.
 const ROLL: f32 = 0.2;
 /// How hard the lift is pulled to its floor, per second.
@@ -387,6 +502,16 @@ struct Here {
     /// The row pointed at, and the row of the current choice.
     hot: Option<(f32, f32)>,
     home: Option<(f32, f32)>,
+    /// Where the rows of an explained menu leave the [`Card`] of its panel.
+    card: Option<Id>,
+}
+
+/// What the panel of an explained menu shows: the last command pointed at, or
+/// the first in the list.
+#[derive(Clone)]
+struct Card {
+    pass: u64,
+    entry: Entry,
 }
 
 fn here_id() -> Id {
@@ -395,6 +520,11 @@ fn here_id() -> Id {
 
 /// Lays out an open list. `up` is for a list that opens above its box.
 fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    blind_ex(ui, up, None, add)
+}
+
+/// [`blind`]; with `card`, it is the list half of an explained menu.
+fn blind_ex<R>(ui: &mut Ui, up: bool, card: Option<Id>, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let m = motion(&ctx).unwrap_or(Motion::NONE);
     let id = ui.scope_id().with("blind");
@@ -420,7 +550,7 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let rolled = if m.list_roll { ease_out(t) } else { 1.0 };
     let space = ui.available_rect_before_wrap();
     let hidden = b.height * (1.0 - rolled) * if up { 1.0 } else { -1.0 };
-    let top = space.top() + if up { HEM_HEIGHT } else { 0.0 };
+    let top = space.top();
     // The list comes out from behind its box.
     let mut clip = ui.clip_rect();
     if up {
@@ -441,8 +571,13 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let back = child.painter().add(Shape::Noop);
     let origin = child.max_rect().top();
     let outer = ctx.data(|d| d.get_temp::<Here>(here_id()));
+    let row_width = if card.is_some() {
+        LIST_WIDTH
+    } else {
+        space.width()
+    };
     let lift = b.lift.zip(b.floor).map(|(l, (_, h))| {
-        Rect::from_min_size(pos2(space.left(), origin + l.y), vec2(space.width(), h))
+        Rect::from_min_size(pos2(space.left(), origin + l.y), vec2(row_width, h))
     });
     ctx.data_mut(|d| {
         d.insert_temp(
@@ -452,10 +587,15 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
                 lift,
                 hot: None,
                 home: None,
+                card,
             },
         )
     });
+    child.add_space(EDGE);
     let r = add(&mut child);
+    if card.is_none() {
+        child.add_space(EDGE);
+    }
     let here = ctx.data_mut(|d| {
         let here = d.get_temp::<Here>(here_id());
         match outer {
@@ -468,23 +608,12 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     });
     let floor = here.and_then(|h| h.hot.or(h.home));
     let body = child.min_rect();
-    let hem = if up {
-        Rect::from_min_max(pos2(body.left(), body.top() - HEM_HEIGHT), body.right_top())
-    } else {
-        Rect::from_min_max(
-            body.left_bottom(),
-            pos2(body.right(), body.bottom() + HEM_HEIGHT),
-        )
-    };
-    let mut shapes = vec![
-        Shape::rect_filled(body, 0, BLIND),
-        Shape::rect_filled(hem, 0, HEM),
-    ];
+    let mut shapes = vec![Shape::rect_filled(body, 0, BLIND)];
     if let Some(l) = lift {
         shapes.push(Shape::rect_filled(l.intersect(body), 0, LIFT));
     }
     child.painter().set(back, Shape::Vec(shapes));
-    let size = vec2(body.width(), body.height() + HEM_HEIGHT);
+    let size = body.size();
     ui.allocate_rect(Rect::from_min_size(space.min, size), Sense::hover());
 
     let settled = b.lift.zip(floor).map(|(l, (y, _))| l == Lift::at(y));
@@ -510,8 +639,24 @@ fn blind_config() -> MenuConfig {
     MenuConfig::new().style(blind_style)
 }
 
+/// Draws a small picture into a square, in one colour.
+pub type PaintIcon = Arc<dyn Fn(&egui::Painter, Rect, Color32) + Send + Sync>;
+
+/// A command in an [`explained_menu`].
+#[derive(Clone)]
+pub struct Entry {
+    pub icon: PaintIcon,
+    pub name: String,
+    pub shortcut: String,
+    /// What it does, in a sentence.
+    pub about: String,
+}
+
 #[derive(Clone, Copy, Default)]
-struct RowLook {
+struct RowLook<'a> {
+    /// The command, in an explained menu. Its picture goes before the text and
+    /// its shortcut into the panel.
+    entry: Option<&'a Entry>,
     /// The current choice, where the highlight rests.
     home: bool,
     /// Opens another menu to the side.
@@ -520,7 +665,7 @@ struct RowLook {
     lit: bool,
 }
 
-fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook) -> Response {
+fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
     let font = if look.home {
         egui::FontId::new(TextStyle::Button.resolve(ui.style()).size, semibold())
     } else {
@@ -532,7 +677,8 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook) -> Response {
     };
     let name = lay(text, font);
     let keys = lay(shortcut, TextStyle::Button.resolve(ui.style()));
-    let mut need = name.size().x + 24.0;
+    let indent = if look.entry.is_some() { 27.0 } else { 0.0 };
+    let mut need = name.size().x + 24.0 + indent;
     if !shortcut.is_empty() {
         need += keys.size().x + 26.0;
     }
@@ -556,6 +702,14 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook) -> Response {
         if look.home && ui.clip_rect().contains(rect.center()) {
             h.home = at;
         }
+        if let (Some(id), Some(e)) = (h.card, look.entry) {
+            let shown = d.get_temp::<Card>(id);
+            if hot || shown.as_ref().is_none_or(|c| c.entry.name == e.name) {
+                h.home = at;
+                let (pass, entry) = (0, e.clone());
+                d.insert_temp(id, Card { pass, entry });
+            }
+        }
         d.insert_temp(here_id(), h);
         Some(h)
     });
@@ -565,7 +719,16 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook) -> Response {
     let c = p();
     let draw = |painter: &egui::Painter, name_col: Color32, keys_col: Color32| {
         let y = |g: &Galley| rect.center().y - g.size().y / 2.0;
-        painter.galley(pos2(rect.left() + 12.0, y(&name)), name.clone(), name_col);
+        if let Some(e) = look.entry {
+            let mid = pos2(rect.left() + 20.0, rect.center().y);
+            (e.icon)(
+                painter,
+                Rect::from_center_size(mid, vec2(17.0, 17.0)),
+                name_col,
+            );
+        }
+        let x = rect.left() + 12.0 + indent;
+        painter.galley(pos2(x, y(&name)), name.clone(), name_col);
         painter.galley(
             pos2(rect.right() - 12.0 - keys.size().x, y(&keys)),
             keys.clone(),
@@ -603,6 +766,20 @@ pub fn menu_item(ui: &mut Ui, text: &str, shortcut: &str) -> Response {
     row(ui, text, shortcut, RowLook::default())
 }
 
+/// A command in an [`explained_menu`].
+pub fn menu_entry(ui: &mut Ui, entry: &Entry) -> Response {
+    let look = RowLook {
+        entry: Some(entry),
+        ..Default::default()
+    };
+    row(ui, &entry.name, "", look)
+}
+
+/// The space between two groups of commands in a menu.
+pub fn menu_gap(ui: &mut Ui) {
+    ui.add_space(9.0);
+}
+
 /// A line of text in a menu that can't be picked.
 pub fn menu_note(ui: &mut Ui, text: impl Into<RichText>) -> Response {
     egui::Frame::new()
@@ -618,15 +795,79 @@ pub fn menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
         .ui(ui, |ui| blind(ui, false, content));
 }
 
-/// A menu that opens to the side of a row in another menu.
-pub fn submenu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+/// A menu that opens from the menu bar, with a panel beside its list that says
+/// what the command pointed at does. Fill it with [`menu_entry`].
+pub fn explained_menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+    MenuButton::new(text).config(blind_config()).ui(ui, |ui| {
+        let ctx = ui.ctx().clone();
+        let id = ui.scope_id().with("card");
+        let pass = ctx.cumulative_pass_nr();
+        // Each time the menu opens it starts at the first command again.
+        if ctx.data(|d| d.get_temp::<Card>(id).is_some_and(|c| c.pass + 2 < pass)) {
+            ctx.data_mut(|d| d.remove::<Card>(id));
+        }
+        blind_ex(ui, false, Some(id), |ui| {
+            let top = ui.max_rect().left_top();
+            let list = Rect::from_min_size(ui.cursor().min, vec2(LIST_WIDTH, 0.0));
+            let list = ui
+                .scope_builder(UiBuilder::new().max_rect(list), |ui| {
+                    content(ui);
+                    ui.min_rect()
+                })
+                .inner;
+            let height = (list.bottom() + EDGE - top.y).max(CARD_HEIGHT);
+            let panel = Rect::from_min_size(top + vec2(LIST_WIDTH, 0.0), vec2(CARD_WIDTH, height));
+            ui.allocate_rect(panel, Sense::hover());
+            if let Some(mut card) = ctx.data(|d| d.get_temp::<Card>(id)) {
+                paint_card(ui, panel, &card.entry);
+                card.pass = pass;
+                ctx.data_mut(|d| d.insert_temp(id, card));
+            }
+        });
+    });
+}
+
+fn paint_card(ui: &Ui, rect: Rect, e: &Entry) {
+    let c = p();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0, LIFT);
+    let inner = rect.shrink(20.0);
+    (e.icon)(
+        painter,
+        Rect::from_min_size(inner.min, vec2(52.0, 52.0)),
+        c.accent,
+    );
+    let body = TextStyle::Body.resolve(ui.style());
+    let mut y = inner.top() + 66.0;
+    let name = e.name.trim_end_matches('…').to_owned();
+    for (text, font, colour) in [
+        (name, egui::FontId::new(18.0, semibold()), c.text),
+        (e.about.clone(), body.clone(), c.text_dim),
+    ] {
+        let g = painter.layout(text, font, colour, inner.width());
+        let high = g.size().y;
+        painter.galley(pos2(inner.left(), y), g, colour);
+        y += high + 6.0;
+    }
+    painter.text(
+        inner.left_bottom(),
+        egui::Align2::LEFT_BOTTOM,
+        &e.shortcut,
+        body,
+        c.muted,
+    );
+}
+
+/// A menu that opens to the side of a row in an [`explained_menu`].
+pub fn submenu(ui: &mut Ui, entry: &Entry, content: impl FnOnce(&mut Ui)) {
     let id = SubMenu::id_from_widget_id(ui.next_auto_id());
     let open = MenuState::from_ui(ui, |s, _| s.open_item == Some(id));
     let resp = row(
         ui,
-        text,
+        &entry.name,
         "",
         RowLook {
+            entry: Some(entry),
             arrow: true,
             lit: open,
             ..Default::default()
@@ -827,7 +1068,6 @@ fn paint_box(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::button_ex;
 
     /// Heights of the lift over `secs`, 60 times a second.
     fn ride(mut l: Lift, to: f32, secs: f32) -> Vec<Lift> {

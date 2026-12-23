@@ -447,6 +447,9 @@ model and cut to the shape of the surface underneath, live as you move it.
   side curves into the roof. Untick it to wrap it around the curve.
 - A decal across a door is split, so the door takes its piece along when it opens.
   To move a decal, set **Animation** back to **None (at rest)** first.
+- Only surfaces that can be seen take the decal. Parts whose texture is clear there
+  (a bodyside carrying on over a doorway, say) are looked through. The panel lists
+  the parts it sticks to after **On:**.
 
 **Save to the model** writes a thin mesh per LOD, a material and two textures
 (`decal_<name>…`) into the mod and adds them to the `.mdl`. Saved decals are listed in the
@@ -455,8 +458,8 @@ last step back. Models outside your own mods can't be changed: copy them first.
 
 The game is told to always use the texture at full resolution (no streaming), so
 decals stay sharp from further away. If a decal flickers, raise **More → Gap**; if
-it is upside down, tick **Store the texture upside down**. Decals made with 0.5.12
-get the sharper texture and the door fixes when they're saved again: **Change…**,
+it is upside down, tick **Store the texture upside down**. Decals made with 0.5.18
+or earlier get the latest fixes when they're saved again: **Change…**,
 then **Save to the model**.
 
 ![Placing a decal](docs/screenshots/decals.png)

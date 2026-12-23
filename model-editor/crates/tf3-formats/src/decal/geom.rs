@@ -3,6 +3,9 @@
 use super::{Decal, Fit};
 use crate::msh::{RawAttr, RawMesh, RawSubMesh};
 
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+
 pub type V3 = [f32; 3];
 
 pub fn add(a: V3, b: V3) -> V3 {
@@ -34,7 +37,7 @@ pub fn unit(a: V3) -> V3 {
 }
 
 /// One triangle of the model, in model space.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Tri {
     pub p: [V3; 3],
     pub n: [V3; 3],
@@ -42,6 +45,32 @@ pub struct Tri {
     pub face: V3,
     /// The node it belongs to (index in [`crate::mdl::Mdl::nodes`]).
     pub node: usize,
+    /// The node that carries it: triangles with the same one always move together.
+    pub group: usize,
+    /// Whether an animation (or a script, by the node's name) can move it.
+    pub moves: bool,
+    /// Where its texture lets it be seen, with its texture coordinates. `None` is
+    /// solid all over.
+    pub holes: Option<(Arc<Mask>, [[f32; 2]; 3])>,
+}
+
+/// The alpha of a texture that cuts holes or is see-through. Models often have a
+/// bodyside that carries on, unseen, across windows and doorways.
+#[derive(Debug)]
+pub struct Mask {
+    pub width: usize,
+    pub height: usize,
+    pub alpha: Vec<u8>,
+    /// Alpha from here up can be seen.
+    pub seen: u8,
+}
+
+impl Mask {
+    fn shows(&self, uv: [f32; 2]) -> bool {
+        let at = |v: f32, n: usize| ((v.rem_euclid(1.0) * n as f32) as usize).min(n - 1);
+        let i = at(uv[1], self.height) * self.width + at(uv[0], self.width);
+        self.alpha.get(i).is_none_or(|a| *a >= self.seen)
+    }
 }
 
 impl Tri {
@@ -63,11 +92,22 @@ impl Tri {
             n: n.unwrap_or([face; 3]),
             face,
             node,
+            group: node,
+            moves: false,
+            holes: None,
         })
+    }
+
+    /// Whether its texture shows anything at this point (weights of the corners).
+    fn seen(&self, w: V3) -> bool {
+        let Some((mask, uv)) = &self.holes else {
+            return true;
+        };
+        mask.shows([0, 1].map(|k| w[0] * uv[0][k] + w[1] * uv[1][k] + w[2] * uv[2][k]))
     }
 }
 
-/// Where a ray from `from` along `dir` first meets the surface: distance and
+/// Where a ray from `from` along `dir` first meets something seen: distance and
 /// triangle. Seen from behind counts too, as the preview draws both sides.
 pub fn pick(tris: &[Tri], from: V3, dir: V3) -> Option<(f32, usize)> {
     let mut best: Option<(f32, usize)> = None;
@@ -89,7 +129,7 @@ pub fn pick(tris: &[Tri], from: V3, dir: V3) -> Option<(f32, usize)> {
             continue;
         }
         let d = dot(e2, q) / det;
-        if d > 1e-4 && best.is_none_or(|(b, _)| d < b) {
+        if d > 1e-4 && best.is_none_or(|(b, _)| d < b) && t.seen([1.0 - u - v, u, v]) {
             best = Some((d, i));
         }
     }
@@ -273,7 +313,7 @@ fn piece_of(pieces: &mut Vec<Piece>, node: usize) -> &mut Piece {
 fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piece> {
     let front = HeightMap::new(near, frame, d.reach, FRONT_CELLS, FRONT_CELLS);
     let mut pieces: Vec<Piece> = Vec::new();
-    for t in near {
+    for (i, t) in near.iter().enumerate() {
         let start: Vec<Corner> = (0..3).map(|i| (frame.local(t.p[i]), t.n[i])).collect();
         for r in cover {
             let mut poly = start.clone();
@@ -293,42 +333,32 @@ fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec
             if poly.len() < 3 {
                 continue;
             }
-            // The wall behind a door mustn't show the decal once the door opens.
-            // Corners are drawn in a little: they often touch the next surface.
-            let n = poly.len() as f32;
-            let mid = scale(poly.iter().fold([0.0; 3], |a, c| add(a, c.0)), 1.0 / n);
-            let mut points: Vec<V3> = poly
-                .iter()
-                .map(|c| add(mid, scale(sub(c.0, mid), 0.95)))
-                .collect();
-            points.push(mid);
-            if front.covers(&points) {
-                continue;
-            }
-            let corners: Vec<(V3, V3, [f32; 2])> = poly
-                .iter()
-                .map(|(l, n)| {
-                    let n = unit(*n);
-                    (
-                        add(frame.world(*l), scale(n, d.offset)),
-                        n,
-                        [l[0].clamp(0.0, 1.0), l[1].clamp(0.0, 1.0)],
-                    )
-                })
-                .collect();
-            let piece = piece_of(&mut pieces, t.node);
-            for k in 1..corners.len() - 1 {
-                let (a, mut b, mut c) = (corners[0], corners[k], corners[k + 1]);
-                let area = cross(sub(b.0, a.0), sub(c.0, a.0));
-                // Slivers from clipping along an edge.
-                if dot(area, area) < 1e-16 {
-                    continue;
-                }
-                if dot(area, t.face) < 0.0 {
-                    std::mem::swap(&mut b, &mut c);
-                }
-                for v in [a, b, c] {
-                    piece.corner(v.0, v.1, v.2);
+            for poly in front.trim(poly, i, t) {
+                let corners: Vec<(V3, V3, [f32; 2])> = poly
+                    .iter()
+                    .map(|(l, n)| {
+                        let n = unit(*n);
+                        (
+                            add(frame.world(*l), scale(n, d.offset)),
+                            n,
+                            [l[0].clamp(0.0, 1.0), l[1].clamp(0.0, 1.0)],
+                        )
+                    })
+                    .collect();
+                let piece = piece_of(&mut pieces, t.node);
+                for k in 1..corners.len() - 1 {
+                    let (a, mut b, mut c) = (corners[0], corners[k], corners[k + 1]);
+                    let area = cross(sub(b.0, a.0), sub(c.0, a.0));
+                    // Slivers from clipping along an edge.
+                    if dot(area, area) < 1e-16 {
+                        continue;
+                    }
+                    if dot(area, t.face) < 0.0 {
+                        std::mem::swap(&mut b, &mut c);
+                    }
+                    for v in [a, b, c] {
+                        piece.corner(v.0, v.1, v.2);
+                    }
                 }
             }
         }
@@ -339,7 +369,8 @@ fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec
 
 /// Squares along each side of the grid that tells what's in front.
 const FRONT_CELLS: usize = 96;
-/// Surface this far (metres) behind another one is hidden by it.
+/// Surface further than this (metres) behind another one is hidden by it; closer
+/// together they're in the same place.
 const HIDDEN: f32 = 0.004;
 /// Squares along the longer side of a sheet.
 const SHEET_CELLS: f32 = 48.0;
@@ -348,14 +379,71 @@ const BRIDGE: f32 = 0.06;
 /// A sheet isn't joined between two nodes over a step deeper than this (metres).
 const FLAP: f32 = 0.05;
 
-/// The outermost surface seen through the decal, on a grid of points.
+/// A triangle flattened onto the decal's grid.
+struct Flat([V3; 3], f32);
+
+impl Flat {
+    fn new(t: &Tri, frame: &Frame, nx: usize, ny: usize) -> Option<Flat> {
+        let l = t.p.map(|p| {
+            let l = frame.local(p);
+            [l[0] * nx as f32, l[1] * ny as f32, l[2]]
+        });
+        let area =
+            (l[1][0] - l[0][0]) * (l[2][1] - l[0][1]) - (l[2][0] - l[0][0]) * (l[1][1] - l[0][1]);
+        (area.abs() >= 1e-9).then_some(Flat(l, area))
+    }
+
+    /// Weights of the corners at a grid point, all positive inside.
+    fn weights(&self, x: f32, y: f32) -> V3 {
+        let l = &self.0;
+        let edge =
+            |a: V3, b: V3| ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / self.1;
+        [edge(l[1], l[2]), edge(l[2], l[0]), edge(l[0], l[1])]
+    }
+
+    fn height(&self, w: V3) -> f32 {
+        w[0] * self.0[0][2] + w[1] * self.0[1][2] + w[2] * self.0[2][2]
+    }
+}
+
+/// What the decal sees at one grid point.
+#[derive(Clone, Copy)]
+struct Top {
+    /// Index of the triangle.
+    tri: usize,
+    node: usize,
+    group: usize,
+    moves: bool,
+    z: f32,
+}
+
+impl Top {
+    /// Whether this one takes the decal rather than `other`: the outermost. Of two in the same place, the one that
+    /// moves, so nothing is left hanging in a doorway.
+    fn beats(&self, other: &Top) -> bool {
+        if self.moves != other.moves && (self.z - other.z).abs() <= HIDDEN {
+            return self.moves;
+        }
+        self.z > other.z
+    }
+}
+
+/// How a triangle fares at a grid point.
+#[derive(Clone, Copy, PartialEq)]
+enum Claim {
+    Takes,
+    /// Behind something that moves with it.
+    Hidden,
+    /// Another surface takes the decal here, or it's see-through.
+    Lost,
+}
+
+/// The surface the decal lands on, on a grid of points.
 struct HeightMap {
     nx: usize,
     ny: usize,
-    /// Per point: the height, or minus infinity where there's no surface.
-    h: Vec<f32>,
-    /// Per point: the node that surface belongs to.
-    owner: Vec<Option<usize>>,
+    top: Vec<Option<Top>>,
+    flat: Vec<Option<Flat>>,
 }
 
 impl HeightMap {
@@ -364,56 +452,37 @@ impl HeightMap {
     }
 
     fn new(near: &[&Tri], frame: &Frame, reach: f32, nx: usize, ny: usize) -> HeightMap {
-        let count = (nx + 1) * (ny + 1);
         let mut m = HeightMap {
             nx,
             ny,
-            h: vec![f32::NEG_INFINITY; count],
-            owner: vec![None; count],
+            top: vec![None; (nx + 1) * (ny + 1)],
+            flat: near.iter().map(|t| Flat::new(t, frame, nx, ny)).collect(),
         };
-        for t in near {
-            let l = t.p.map(|p| {
-                let l = frame.local(p);
-                [l[0] * nx as f32, l[1] * ny as f32, l[2]]
-            });
-            let lo = |k: usize| {
-                l.iter()
-                    .map(|v| v[k])
-                    .fold(f32::MAX, f32::min)
-                    .ceil()
-                    .max(0.0) as usize
-            };
-            let hi = |k: usize, n: usize| {
-                let far = l.iter().map(|v| v[k]).fold(f32::MIN, f32::max).floor();
-                if far < 0.0 {
-                    None
-                } else {
-                    Some((far as usize).min(n))
-                }
-            };
-            let (Some(x1), Some(y1)) = (hi(0, nx), hi(1, ny)) else {
+        for (tri, t) in near.iter().enumerate() {
+            let Some(f) = &m.flat[tri] else { continue };
+            let Some((xs, ys)) = m.span(f.0.iter().copied()) else {
                 continue;
             };
-            let area = (l[1][0] - l[0][0]) * (l[2][1] - l[0][1])
-                - (l[2][0] - l[0][0]) * (l[1][1] - l[0][1]);
-            if area.abs() < 1e-9 {
-                continue;
-            }
-            for y in lo(1)..=y1 {
-                for x in lo(0)..=x1 {
-                    let (px, py) = (x as f32, y as f32);
-                    let edge = |a: V3, b: V3| {
-                        ((b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1])) / area
-                    };
-                    let w = [edge(l[1], l[2]), edge(l[2], l[0]), edge(l[0], l[1])];
+            for y in ys {
+                for x in xs.clone() {
+                    let w = f.weights(x as f32, y as f32);
                     if w.iter().any(|v| *v < -1e-4) {
                         continue;
                     }
-                    let z = w[0] * l[0][2] + w[1] * l[1][2] + w[2] * l[2][2];
-                    if z.abs() <= reach && z > m.h[m.at(x, y)] {
-                        let i = m.at(x, y);
-                        m.h[i] = z;
-                        m.owner[i] = Some(t.node);
+                    let z = f.height(w);
+                    if z.abs() > reach || !t.seen(w) {
+                        continue;
+                    }
+                    let new = Top {
+                        tri,
+                        node: t.node,
+                        group: t.group,
+                        moves: t.moves,
+                        z,
+                    };
+                    let i = m.at(x, y);
+                    if m.top[i].is_none_or(|old| new.beats(&old)) {
+                        m.top[i] = Some(new);
                     }
                 }
             }
@@ -421,16 +490,129 @@ impl HeightMap {
         m
     }
 
-    /// Whether every one of `points` (u, v, height) lies behind another surface.
-    fn covers(&self, points: &[V3]) -> bool {
-        let cell = |v: f32, n: usize| ((v * n as f32).max(0.0) as usize).min(n - 1);
-        points.iter().all(|p| {
-            let (x, y) = (cell(p[0], self.nx), cell(p[1], self.ny));
-            [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
-                .iter()
-                .all(|(x, y)| self.h[self.at(*x, *y)] > p[2] + HIDDEN)
-        })
+    /// The grid points in the box around `points`, given in grid units.
+    fn span(
+        &self,
+        points: impl Iterator<Item = V3>,
+    ) -> Option<(RangeInclusive<usize>, RangeInclusive<usize>)> {
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in points {
+            for k in 0..2 {
+                (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(p[k]));
+            }
+        }
+        let range = |k: usize, n: usize| {
+            (hi[k] >= 0.0).then(|| lo[k].ceil().max(0.0) as usize..=(hi[k].floor() as usize).min(n))
+        };
+        Some((range(0, self.nx)?, range(1, self.ny)?))
     }
+
+    fn claim(&self, tri: usize, t: &Tri, f: &Flat, x: usize, y: usize) -> Claim {
+        let w = f.weights(x as f32, y as f32);
+        if !t.seen(w) {
+            return Claim::Lost;
+        }
+        let Some(top) = self.top[self.at(x, y)].filter(|top| top.tri != tri) else {
+            return Claim::Takes;
+        };
+        let z = f.height(w);
+        if top.group == t.group {
+            if top.z > z + HIDDEN {
+                Claim::Hidden
+            } else {
+                Claim::Takes
+            }
+        } else if top.z >= z - HIDDEN {
+            Claim::Lost
+        } else {
+            Claim::Takes
+        }
+    }
+
+    /// The parts of `poly`, cut from triangle `tri`, that take the decal.
+    fn trim(&self, poly: Vec<Corner>, tri: usize, t: &Tri) -> Vec<Vec<Corner>> {
+        let Some(f) = &self.flat[tri] else {
+            return vec![poly];
+        };
+        let grid = |p: V3| [p[0] * self.nx as f32, p[1] * self.ny as f32, p[2]];
+        let mut out = Vec::new();
+        let mut todo = vec![poly];
+        while let Some(poly) = todo.pop() {
+            let on_grid: Vec<V3> = poly.iter().map(|c| grid(c.0)).collect();
+            let Some((xs, ys)) = self.span(on_grid.iter().copied()) else {
+                continue;
+            };
+            // How many points of the grid inside it make each claim.
+            let (mut takes, mut hidden, mut lost) = (0, 0, 0);
+            let mut count = |c: Claim| match c {
+                Claim::Takes => takes += 1,
+                Claim::Hidden => hidden += 1,
+                Claim::Lost => lost += 1,
+            };
+            for y in ys {
+                for x in xs.clone() {
+                    if inside(&on_grid, [x as f32, y as f32]) {
+                        count(self.claim(tri, t, f, x, y));
+                    }
+                }
+            }
+            let size = |k: usize| {
+                let v = poly.iter().map(|c| c.0[k]);
+                let (lo, hi) = (
+                    v.clone().fold(f32::MAX, f32::min),
+                    v.fold(f32::MIN, f32::max),
+                );
+                (hi - lo, (hi + lo) * 0.5)
+            };
+            let (w, h) = (size(0), size(1));
+            let (gw, gh) = (w.0 * self.nx as f32, h.0 * self.ny as f32);
+            if takes + hidden + lost == 0 {
+                // Smaller than the grid: it goes when all four points around do.
+                let mid = scale(
+                    poly.iter().fold([0.0; 3], |a, c| add(a, c.0)),
+                    1.0 / poly.len() as f32,
+                );
+                let cell = |v: f32, n: usize| ((v * n as f32).max(0.0) as usize).min(n - 1);
+                let (x, y) = (cell(mid[0], self.nx), cell(mid[1], self.ny));
+                if [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .iter()
+                    .any(|(x, y)| self.claim(tri, t, f, *x, *y) == Claim::Takes)
+                {
+                    out.push(poly);
+                }
+            } else if takes == 0 {
+            } else if lost == 0 || gw.max(gh) <= 1.0 {
+                out.push(poly);
+            } else {
+                let (axis, middle) = if gw >= gh { (0, w.1) } else { (1, h.1) };
+                for sign in [1.0, -1.0] {
+                    let half = clip(&poly, axis, sign, middle);
+                    if half.len() >= 3 {
+                        todo.push(half);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether a point is well inside a convex polygon, both in grid units. Points
+/// along the edges don't count: the next panel starts there.
+fn inside(poly: &[V3], p: [f32; 2]) -> bool {
+    let (mut left, mut right) = (false, false);
+    for (i, a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        if len < 1e-4 {
+            continue;
+        }
+        let away = (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / len;
+        left |= away > -0.1;
+        right |= away < 0.1;
+    }
+    !(left && right)
 }
 
 fn press_sheet(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piece> {
@@ -439,7 +621,12 @@ fn press_sheet(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<P
     let ny = (frame.height / step).ceil().max(1.0) as usize;
     let at = |x: usize, y: usize| y * (nx + 1) + x;
     let count = (nx + 1) * (ny + 1);
-    let HeightMap { h, owner, .. } = HeightMap::new(near, frame, d.reach, nx, ny);
+    let top = HeightMap::new(near, frame, d.reach, nx, ny).top;
+    let h: Vec<f32> = top
+        .iter()
+        .map(|t| t.map_or(f32::NEG_INFINITY, |t| t.z))
+        .collect();
+    let owner: Vec<Option<usize>> = top.iter().map(|t| t.map(|t| t.node)).collect();
     let r = ((BRIDGE * 0.5 / step).ceil() as usize).clamp(1, 6);
     // Closing: spread the high points, then pull back. Narrow dips and small holes
     // fill in, everything else keeps its height.
@@ -783,6 +970,78 @@ mod tests {
             assert_eq!(nodes, [2], "{fit:?}");
             assert!((area(&p[0]) - 0.32).abs() < 1e-3);
         }
+    }
+
+    /// A bodyside that carries on over the doorway, where its texture is clear, a
+    /// little in front of (or behind) a door that covers x -0.5..0.5.
+    fn painted_doorway(gap: f32) -> Vec<Tri> {
+        let wall = |y: f32, x: f32, node: usize| {
+            quad([[-x, y, 0.], [x, y, 0.], [x, y, 3.], [-x, y, 3.]], node)
+        };
+        // Four texels across x -2..2: the middle two, x -1..1, are clear.
+        let mask = Arc::new(Mask {
+            width: 4,
+            height: 1,
+            alpha: vec![255, 0, 0, 255],
+            seen: 128,
+        });
+        let mut t = wall(-1.5 - gap, 2.0, 1);
+        for t in &mut t {
+            t.holes = Some((mask.clone(), t.p.map(|p| [p[0] / 4.0 + 0.5, 0.5])));
+        }
+        t.extend(
+            wall(-1.5, 0.98, 2)
+                .into_iter()
+                .map(|t| Tri { moves: true, ..t }),
+        );
+        t
+    }
+
+    #[test]
+    fn an_unseen_bodyside_over_a_door_takes_nothing() {
+        for fit in [Fit::Surface, Fit::Sheet] {
+            for gap in [-0.02, 0.0, 0.001, 0.02] {
+                let mut d = decal(fit);
+                d.center = [0.0, -1.5, 1.5];
+                (d.width, d.height) = (0.8, 0.4);
+                let t = painted_doorway(gap);
+                let p = press(&t, &d, &d.frames()[0], WHOLE);
+                let nodes: Vec<_> = p.iter().map(|p| p.node).collect();
+                assert_eq!(nodes, [2], "{fit:?} {gap}");
+                assert!((area(&p[0]) - 0.32).abs() < 1e-3);
+                // Half over the bodyside's painted part: each takes its own half.
+                d.center[0] = 1.0;
+                let p = press(&t, &d, &d.frames()[0], WHOLE);
+                assert_eq!(p.len(), 2, "{fit:?} {gap}");
+                for q in &p {
+                    assert!((area(q) - 0.16).abs() < 0.02, "{fit:?} {gap} {}", area(q));
+                }
+            }
+        }
+        let (_, i) = pick(&painted_doorway(0.02), [0., -20., 1.], [0., 1., 0.]).unwrap();
+        assert_eq!(painted_doorway(0.02)[i].node, 2);
+    }
+
+    #[test]
+    fn of_two_surfaces_in_one_place_the_moving_one_wins() {
+        let mut t = door_over_walls();
+        t.extend(quad(
+            [
+                [-2., -1.501, 0.],
+                [2., -1.501, 0.],
+                [2., -1.501, 3.],
+                [-2., -1.501, 3.],
+            ],
+            3,
+        ));
+        for t in &mut t {
+            t.moves = t.node == 2;
+        }
+        let mut d = decal(Fit::Surface);
+        d.center = [0.0, -1.5, 1.5];
+        (d.width, d.height) = (0.8, 0.4);
+        let p = press(&t, &d, &d.frames()[0], WHOLE);
+        assert_eq!(p.iter().map(|p| p.node).collect::<Vec<_>>(), [2]);
     }
 
     #[test]

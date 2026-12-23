@@ -1,4 +1,4 @@
-//! The "Pan well" window: cut a box-shaped recess into the open vehicle's roof.
+//! The Pan well panel: cut a box-shaped recess into the open vehicle's roof.
 //!
 //! The well is placed in the 3D view (click the roof, drag the outline or its
 //! edges) or by number, and the view shows the cut as it will be saved. The work
@@ -18,6 +18,7 @@ use tf3_formats::workspace::Workspace;
 use tf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
+use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
 use crate::viewport::{Viewport, WellInput, WellOutline, WellPreview};
 
 pub enum WellEvent {
@@ -325,7 +326,7 @@ impl PanWellWindow {
 
     pub fn show(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
         ws: &Workspace,
         mdl: &Mdl,
         view: &mut Viewport,
@@ -335,62 +336,41 @@ impl PanWellWindow {
         if mdl.file.src != self.mdl_src {
             self.load(ws, mdl);
         }
-        self.update(ctx, view);
+        let ctx = ui.ctx().clone();
+        self.update(&ctx, view);
         let mut open = true;
         let mut ev = WellEvent::None;
-        egui::Window::new("Pan well")
-            .open(&mut open)
-            .default_width(330.0)
-            .default_pos([ctx.content_rect().right() - 370.0, 190.0])
-            .resizable(false)
-            .collapsible(true)
-            .show(ctx, |ui| {
-                ui.set_width(330.0);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                if self.loading.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Reading the meshes…");
-                    });
-                    return;
-                }
-                ui.label("Click the roof to put the well there. Drag the outline to move it, or its square handles to resize it.");
-                ui.add_space(6.0);
-                self.numbers(ui);
-                ui.add_space(6.0);
-                self.parts(ui);
-                ui.add_space(6.0);
-                self.looks(ui);
-                ui.add_space(8.0);
-                let ready = self.result.is_ok() && self.survey.is_some();
-                match &self.result {
-                    Ok(notes) => {
-                        for n in notes {
-                            ui.colored_label(theme::p().warn, n);
+        egui::Panel::right("pan-well-panel")
+            .resizable(true)
+            .default_size(370.0)
+            .frame(theme::panel_frame())
+            .show(ui, |ui| {
+                open = panel_title(ui, ToolIcon::Well, "Cut a pan well");
+                clear_of_scroll_bar(ui);
+                let mut cut = false;
+                egui::Panel::bottom("pan-well-foot")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+                    .show_separator_line(false)
+                    .show(ui, |ui| cut = self.foot(ui));
+                egui::ScrollArea::vertical()
+                    .id_salt("pan-well-body")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        if self.loading.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Reading the meshes…");
+                            });
+                            return;
                         }
-                    }
-                    Err(e) => {
-                        ui.colored_label(theme::p().warn, e);
-                    }
-                }
-                if let Some(m) = &self.model {
-                    for p in &m.problems {
-                        ui.label(RichText::new(format!("Can't cut {p}")).small().color(theme::p().muted));
-                    }
-                }
-                if let Some(e) = &self.error {
-                    ui.colored_label(theme::p().err, e);
-                }
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(ready, |ui| {
-                        if theme::primary(ui, "Cut the well")
-                            .on_hover_text("Save the cut meshes as new files in this mod and point the model at them. The original meshes stay as they are, and Undo is in the status bar.")
-                            .clicked()
-                        {
-                            ev = self.save(ws, mdl, protected, backup);
-                        }
+                        self.place(ui);
+                        self.parts(ui);
+                        self.looks(ui);
                     });
-                });
+                if cut {
+                    ev = self.save(ws, mdl, protected, backup);
+                }
             });
         if !open && matches!(ev, WellEvent::None) {
             ev = WellEvent::Close;
@@ -398,65 +378,73 @@ impl PanWellWindow {
         ev
     }
 
-    fn numbers(&mut self, ui: &mut egui::Ui) {
+    /// The bottom of the panel: what's wrong, and the button. True if clicked.
+    fn foot(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        if self.loading.is_none() {
+            match &self.result {
+                Ok(notes) => {
+                    for n in notes {
+                        ui.colored_label(theme::p().warn, n);
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(theme::p().warn, e);
+                }
+            }
+        }
+        for p in self.model.iter().flat_map(|m| &m.problems) {
+            ui.label(
+                RichText::new(format!("Can't cut {p}"))
+                    .small()
+                    .color(theme::p().muted),
+            );
+        }
+        if let Some(e) = &self.error {
+            ui.colored_label(theme::p().err, e);
+        }
+        ui.checkbox(&mut self.then_panto, "Choose a pantograph for it next")
+            .on_hover_text("Once the well is cut, pick a pantograph from the game's or a mod's vehicles to stand in it");
+        let ready = self.loading.is_none() && self.result.is_ok() && self.survey.is_some();
+        theme::wide_primary(ui, "Cut the well", ready)
+            .on_hover_text("Save the cut meshes as new files in this mod and point the model at them. The original meshes stay as they are, and Undo is in the status bar.")
+            .clicked()
+    }
+
+    fn place(&mut self, ui: &mut egui::Ui) {
+        step(ui, "1  Place it");
+        ui.label(RichText::new("Click the roof to put the well there. Drag the outline to move it, or its square handles to resize it.").color(theme::p().text_dim));
         let before = self.well;
         let w = &mut self.well;
-        egui::Grid::new("well-size").num_columns(4).show(ui, |ui| {
-            let field = |ui: &mut egui::Ui, name: &str, hint: &str, v: &mut f64, lo, hi| {
-                ui.add(egui::Label::new(name).extend()).on_hover_text(hint);
-                ui.add(
-                    egui::DragValue::new(v)
-                        .speed(0.01)
-                        .range(lo..=hi)
-                        .max_decimals(3)
-                        .suffix(" m"),
+        form_row(
+            ui,
+            "Position",
+            "Its middle. Along: + is towards the front of the vehicle. Across: 0 is the middle.",
+            |ui| {
+                numbers(
+                    ui,
+                    &mut [
+                        ("along  ", &mut w.x, 0.01, -200.0..=200.0, " m"),
+                        ("across  ", &mut w.y, 0.01, -20.0..=20.0, " m"),
+                    ],
                 )
-                .on_hover_text(hint);
-            };
-            field(
+            },
+        );
+        form_row(ui, "Size", "Along and across the vehicle", |ui| {
+            numbers(
                 ui,
-                "Along",
-                "Centre of the well along the vehicle; + is the front",
-                &mut w.x,
-                -200.0,
-                200.0,
-            );
-            field(
-                ui,
-                "Across",
-                "Centre of the well across the vehicle; 0 is the middle",
-                &mut w.y,
-                -20.0,
-                20.0,
-            );
-            ui.end_row();
-            field(
-                ui,
-                "Length",
-                "Size along the vehicle",
-                &mut w.length,
-                0.1,
-                50.0,
-            );
-            field(
-                ui,
-                "Width",
-                "Size across the vehicle",
-                &mut w.width,
-                0.1,
-                10.0,
-            );
-            ui.end_row();
-            field(
-                ui,
-                "Depth",
-                "From the roof down to the floor of the well",
-                &mut w.depth,
-                0.02,
-                3.0,
-            );
-            ui.end_row();
+                &mut [
+                    ("length  ", &mut w.length, 0.01, 0.1..=50.0, " m"),
+                    ("width  ", &mut w.width, 0.01, 0.1..=10.0, " m"),
+                ],
+            )
         });
+        form_row(
+            ui,
+            "Depth",
+            "From the roof down to the floor of the well",
+            |ui| numbers(ui, &mut [("", &mut w.depth, 0.01, 0.02..=3.0, " m")]),
+        );
         if *w != before {
             self.dirty = true;
         }
@@ -464,7 +452,7 @@ impl PanWellWindow {
 
     fn parts(&mut self, ui: &mut egui::Ui) {
         let Some(s) = &self.survey else { return };
-        ui.strong("Parts to cut");
+        step(ui, "2  Tick the parts to cut through");
         let mut change = None;
         egui::ScrollArea::vertical()
             .max_height(130.0)
@@ -502,24 +490,27 @@ impl PanWellWindow {
     }
 
     fn looks(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Walls and floor");
+        step(ui, "3  Walls and floor");
         let before = (self.own, self.colour);
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut self.own, true, "Own texture").on_hover_text(
-                "A new material and texture in this mod, in the colour on the right, which you can paint over in Malen",
-            );
-            if self.own {
-                ui.color_edit_button_srgb(&mut self.colour);
-            }
-        });
-        ui.radio_value(&mut self.own, false, "Same as the roof")
-            .on_hover_text("The roof's own materials: its colours run down the walls, and the floor is the piece that was cut out. Needs no new textures.");
+        let ways = ["Own texture", "Same as the roof"];
+        if let Some(i) = theme::segments(ui, "finish", &ways, usize::from(!self.own)) {
+            self.own = i == 0;
+        }
+        let what = if self.own {
+            "A new material and texture in this mod, in one colour, which you can paint over in Malen."
+        } else {
+            "The roof's colours run down the walls, and the floor is the piece that was cut out. Adds no textures."
+        };
+        ui.label(RichText::new(what).color(theme::p().text_dim));
+        if self.own {
+            form_row(ui, "Colour", "The colour the new texture starts in", |ui| {
+                ui.color_edit_button_srgb(&mut self.colour)
+            });
+        }
         if (self.own, self.colour) != before {
             self.dirty = true;
         }
         ui.checkbox(&mut self.every_lod, "Cut every LOD")
             .on_hover_text("Also cut the simpler versions of the model shown from further away, so the well doesn't vanish");
-        ui.checkbox(&mut self.then_panto, "Then add a pantograph")
-            .on_hover_text("Once the well is cut, choose a pantograph from the game's or a mod's vehicles to stand in it");
     }
 }

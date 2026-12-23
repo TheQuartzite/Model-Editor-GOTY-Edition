@@ -24,6 +24,7 @@ mod pan_well;
 mod parts_window;
 mod tex_browser;
 mod theme;
+mod tool_icons;
 mod unit_panel;
 mod view;
 mod viewport;

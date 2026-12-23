@@ -489,7 +489,9 @@ fn a_pantograph_brings_what_raises_it() {
     };
     assert!(panto::has_one(&s.ws, &s.donor_at));
     assert!(!panto::has_one(&s.ws, &s.at));
-    let first = panto::first(&s.ws, &source);
+    let mut each = panto::each(&s.ws, &source);
+    assert_eq!(each.len(), 2, "one at each end");
+    let first = each.swap_remove(0);
     let got: Vec<_> = first
         .iter()
         .map(|i| parts::leaf(&from.nodes(0)[*i].node_path).to_string())

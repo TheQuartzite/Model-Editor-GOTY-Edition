@@ -48,9 +48,10 @@ pub fn find(mdl: &Mdl) -> Vec<usize> {
         .collect()
 }
 
-/// The parts of the model's first whole pantograph: a base, arms and head can be
-/// separate parts beside each other, and there may be another at the other end.
-pub fn first(ws: &Workspace, from: &SourceModel) -> Vec<usize> {
+/// The parts of each whole pantograph of the model, front to back. A base, arms
+/// and head can be separate parts beside each other: those that overlap along the
+/// vehicle are one pantograph.
+pub fn each(ws: &Workspace, from: &SourceModel) -> Vec<Vec<usize>> {
     let mut found: Vec<(usize, f64, f64)> = find(from.mdl)
         .into_iter()
         .filter_map(|i| {
@@ -59,18 +60,23 @@ pub fn first(ws: &Workspace, from: &SourceModel) -> Vec<usize> {
         })
         .collect();
     found.sort_by(|a, b| b.2.total_cmp(&a.2));
-    let Some(&(_, mut lo, _)) = found.first() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (i, a, b) in found {
-        if b < lo {
-            break;
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut back = f64::NEG_INFINITY;
+    for (i, lo, hi) in found {
+        match out.last_mut() {
+            Some(p) if hi >= back => {
+                p.push(i);
+                back = back.min(lo);
+            }
+            _ => {
+                out.push(vec![i]);
+                back = lo;
+            }
         }
-        lo = lo.min(a);
-        out.push(i);
     }
-    out.sort_unstable();
+    for p in &mut out {
+        p.sort_unstable();
+    }
     out
 }
 

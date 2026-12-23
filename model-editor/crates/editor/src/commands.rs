@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{Key, KeyboardShortcut, Modifiers};
 
+use crate::tool_icons::ToolIcon;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cmd {
     CommandMenu,
@@ -20,6 +22,7 @@ pub enum Cmd {
     Validate,
     MakeIcons,
     PanWell,
+    Pantograph,
     Decals,
     Parts,
     ModDetails,
@@ -47,6 +50,7 @@ impl Cmd {
         Cmd::Validate,
         Cmd::MakeIcons,
         Cmd::PanWell,
+        Cmd::Pantograph,
         Cmd::Decals,
         Cmd::Parts,
         Cmd::ModDetails,
@@ -75,6 +79,7 @@ impl Cmd {
             Cmd::Validate => "validate",
             Cmd::MakeIcons => "make_icons",
             Cmd::PanWell => "pan_well",
+            Cmd::Pantograph => "pantograph",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::ModDetails => "mod_details",
@@ -97,17 +102,18 @@ impl Cmd {
             Cmd::CopyFile => "Copy model or selected material…",
             Cmd::RenameFile => "Rename model or selected material…",
             Cmd::ModHub => "Mod Hub mods (mod.io)…",
-            Cmd::LiveryWizard => "Livery Wizard…",
-            Cmd::Dependencies => "Mod dependencies…",
-            Cmd::ExportMod => "Export mod without dependency files…",
-            Cmd::Validate => "Validate mod",
-            Cmd::MakeIcons => "Make in-game icons (screenshot)…",
-            Cmd::PanWell => "Cut a pan well into the roof…",
-            Cmd::Decals => "Decals (put an image on the model)…",
-            Cmd::Parts => "Add or remove model parts…",
-            Cmd::ModDetails => "Edit mod name, description and creators…",
+            Cmd::LiveryWizard => "Repaint a vehicle (Livery Wizard)…",
+            Cmd::Dependencies => "List the mods this mod needs (dependencies)…",
+            Cmd::ExportMod => "Export the mod without other mods' files…",
+            Cmd::Validate => "Check the mod for problems (Validate)",
+            Cmd::MakeIcons => "Make store and list icons (Screenshot)…",
+            Cmd::PanWell => "Cut a recess into the roof (Pan well)…",
+            Cmd::Pantograph => "Add a pantograph…",
+            Cmd::Decals => "Put images on the model (Decals)…",
+            Cmd::Parts => "Add or remove parts…",
+            Cmd::ModDetails => "Edit the mod's name, description and creators…",
             Cmd::ToggleProblems => "Show/hide problems",
-            Cmd::OpenInArtApp => "Open selected texture in art app",
+            Cmd::OpenInArtApp => "Open the selected texture in your art app",
             Cmd::Settings => "Settings…",
             Cmd::OpenCrashLogs => "Open crash logs folder",
             Cmd::Welcome => "First-start setup…",
@@ -115,6 +121,48 @@ impl Cmd {
             Cmd::Quit => "Quit",
         }
     }
+
+    /// The picture beside its name. Only tools have one.
+    pub fn icon(self) -> Option<ToolIcon> {
+        Some(match self {
+            Cmd::LiveryWizard => ToolIcon::Roller,
+            Cmd::Decals => ToolIcon::Sticker,
+            Cmd::OpenInArtApp => ToolIcon::Brush,
+            Cmd::Parts => ToolIcon::Puzzle,
+            Cmd::PanWell => ToolIcon::Well,
+            Cmd::Pantograph => ToolIcon::Pantograph,
+            Cmd::MakeIcons => ToolIcon::Camera,
+            Cmd::ModDetails => ToolIcon::Page,
+            Cmd::Dependencies => ToolIcon::Linked,
+            Cmd::Validate => ToolIcon::Tick,
+            Cmd::ExportMod => ToolIcon::Export,
+            Cmd::Settings => ToolIcon::Sliders,
+            _ => return None,
+        })
+    }
+
+    /// The Tools menu, group by group.
+    pub const TOOLS: &'static [(&'static str, &'static [Cmd])] = &[
+        (
+            "Paint",
+            &[Cmd::LiveryWizard, Cmd::Decals, Cmd::OpenInArtApp],
+        ),
+        (
+            "Change the model",
+            &[Cmd::Parts, Cmd::PanWell, Cmd::Pantograph],
+        ),
+        (
+            "Finish the mod",
+            &[
+                Cmd::ModDetails,
+                Cmd::MakeIcons,
+                Cmd::Dependencies,
+                Cmd::Validate,
+                Cmd::ExportMod,
+            ],
+        ),
+        ("Editor", &[Cmd::Settings]),
+    ];
 
     pub fn default_shortcut(self) -> &'static str {
         match self {
@@ -131,6 +179,7 @@ impl Cmd {
             Cmd::Validate => "F5",
             Cmd::MakeIcons => "Ctrl+Shift+I",
             Cmd::PanWell => "Ctrl+Shift+W",
+            Cmd::Pantograph => "Ctrl+Shift+G",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::ModDetails => "Ctrl+I",
@@ -215,6 +264,22 @@ mod tests {
         for c in Cmd::ALL {
             let d = c.default_shortcut();
             assert!(d.is_empty() || parse_shortcut(d).is_some(), "{d}");
+        }
+    }
+
+    #[test]
+    fn default_shortcuts_are_all_different() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in Cmd::ALL {
+            let d = c.default_shortcut();
+            assert!(d.is_empty() || seen.insert(d), "{d} is used twice");
+        }
+    }
+
+    #[test]
+    fn every_tool_has_an_icon() {
+        for c in Cmd::TOOLS.iter().flat_map(|(_, c)| *c) {
+            assert!(c.icon().is_some(), "{c:?}");
         }
     }
 

@@ -18,6 +18,7 @@ mod hub;
 mod icons;
 mod labels;
 mod mod_details;
+mod model_details;
 mod model_edit;
 mod model_tree;
 mod tex_browser;

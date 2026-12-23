@@ -402,22 +402,32 @@ to be in a mod you can edit; copy it there first if it isn't.
   so. Click the roof to move it, drag the outline, or drag its square handles to
   resize it. Length, width, depth and position can also be typed. The view shows
   the cut as it will be saved.
-- **Parts to cut.** Roof and ceiling are ticked; pantographs, insulators, horns and
-  anything that covers under a quarter of the outline are not, and stay whole.
+- **Parts to cut.** Roof and ceiling are ticked, and so are small parts lying on
+  them such as grilles. Pantographs, insulators, horns and small things standing
+  more than 12 cm above the roof are not, and stay whole.
   Parts are kept or cut by ticking them.
 - **Walls and floor.** *Own texture* makes a new material and texture in the colour
   you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.tga`). The
   material is a copy of the roof's, so it has the shape the game accepts for that
   vehicle. *Same as the roof* uses the roof's own materials and adds no textures.
+- **Then add a pantograph** opens the Parts panel once the well is cut, listing the
+  game's and your mods' models that have one. Choosing a model ticks its first
+  pantograph and stands it on the well's floor.
 - **Cut every LOD** cuts the simpler models for further away too, to the same floor.
 
 The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on) and the `.mdl`
 is pointed at them. The original meshes aren't changed, so liveries that share them
-keep their roof. **Undo** in the status bar takes it all back. A pantograph isn't
-lowered into the well by itself: use **Edit… › Nodes** for that.
+keep their roof. **Undo** in the status bar takes it all back. A pantograph the
+vehicle already has isn't lowered into the well by itself: use **Edit… › Nodes** for
+that.
 
-Not confirmed yet: that TF3 loads meshes written by this editor. Please try one in
-game before building on it.
+With its own texture the floor is two triangles and each wall one flat piece, and the
+roof is cut straight across at the well's ends and along its sides.
+
+![A pantograph from another model in the well](docs/screenshots/pan-well-pantograph.png)
+
+Not confirmed yet: that TF3 loads a cut body mesh. (It does load the decals this
+editor writes.) Please try one in game before building on it.
 
 ## The window
 
@@ -619,6 +629,12 @@ a part from another mod makes that mod a dependency (added to `mod.json`), so as
 author before publishing. Every change is backed up and **Undo** in the status bar
 reverses it.
 
+**Only models with a pantograph** narrows the list to those. What raises a pantograph
+comes along with it: its `pantograph` animation, and the wire heights it moves
+between (`pantographMin` and `pantographMax` in `metadata.transformatorConfig`),
+raised or lowered by as much as the pantograph was. Heights the model already has are
+kept. Not tried in game yet.
+
 Not possible yet: skinned or script-driven parts, true mirroring (copies are turned),
 and taking a fused piece out of another model.
 
@@ -716,7 +732,7 @@ model-editor/
   crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs)
   crates/crashlog/      verbose crash logs
   crates/tf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)

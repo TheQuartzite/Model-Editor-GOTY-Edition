@@ -23,8 +23,9 @@ use crate::viewport::{Viewport, WellInput, WellOutline, WellPreview};
 pub enum WellEvent {
     None,
     Close,
-    /// The well was cut and saved.
-    Saved(Done),
+    /// The well was cut and saved. If a pantograph is wanted in it: the middle of
+    /// its floor, and the part that was cut.
+    Saved(Done, Option<([f64; 3], String)>),
 }
 
 pub struct PanWellWindow {
@@ -40,6 +41,8 @@ pub struct PanWellWindow {
     own: bool,
     colour: [u8; 3],
     every_lod: bool,
+    /// Choose a pantograph for it once it's cut.
+    then_panto: bool,
     /// Something changed since the well was last worked out.
     dirty: bool,
     survey: Option<Survey>,
@@ -62,6 +65,7 @@ impl PanWellWindow {
             own: true,
             colour: [74, 76, 80],
             every_lod: true,
+            then_panto: false,
             dirty: true,
             survey: None,
             result: Ok(Vec::new()),
@@ -300,7 +304,16 @@ impl PanWellWindow {
                     Some(mdl.file.src.clone()),
                     p.mdl_text.clone(),
                 );
-                WellEvent::Saved(Done::written(msg, vec![changed]).with_created(p.files))
+                let panto = self.survey.as_ref().filter(|_| self.then_panto).map(|s| {
+                    (
+                        [w.x, w.y, s.floor_z],
+                        s.main_part().map(|k| k.0.clone()).unwrap_or_default(),
+                    )
+                });
+                WellEvent::Saved(
+                    Done::written(msg, vec![changed]).with_created(p.files),
+                    panto,
+                )
             }
             Err(e) => {
                 crashlog::action(format!("pan well failed: {e}"));
@@ -506,5 +519,7 @@ impl PanWellWindow {
         }
         ui.checkbox(&mut self.every_lod, "Cut every LOD")
             .on_hover_text("Also cut the simpler versions of the model shown from further away, so the well doesn't vanish");
+        ui.checkbox(&mut self.then_panto, "Then add a pantograph")
+            .on_hover_text("Once the well is cut, choose a pantograph from the game's or a mod's vehicles to stand in it");
     }
 }

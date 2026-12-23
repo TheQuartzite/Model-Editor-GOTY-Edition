@@ -8,6 +8,7 @@ use tf3_formats::fileops;
 use tf3_formats::mdl::{Mdl, IDENTITY};
 use tf3_formats::mdl_edit::world_of;
 use tf3_formats::msh;
+use tf3_formats::panto;
 use tf3_formats::parts::{self, AddSpec, Copy, RemoveOptions, SourceModel, Target};
 use tf3_formats::path::{Resolved, Scope};
 use tf3_formats::scene::{self, ModelLocation};
@@ -453,4 +454,91 @@ fn finds_the_other_bogie_and_places_the_other_side() {
         assert!((p[1] - if side { -1.2 } else { 1.2 }).abs() < 1e-9);
         assert_eq!(o[0] < 0.0, turned);
     }
+}
+
+/// A loco with a two-part pantograph and what raises it, and one at the back.
+const ELECTRIC: &str = r#"function data() return {
+	version = 2,
+	lods = { { node = { name = "RootNode", children = {
+		{ name = "body", mesh = "msh/a.msh", materials = { "mat/a.mtl", "mat/a.mtl" } },
+		{ name = "arm_low", mesh = "msh/a.msh", materials = { "mat/a.mtl", "mat/a.mtl" },
+			transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 3,0,4,1 },
+			animations = { pantograph = { type = "FILE_REF", params = { id = "ani/x.ani" } } },
+			children = { { name = "arm_high", mesh = "msh/a.msh", materials = { "mat/a.mtl", "mat/a.mtl" },
+				animations = { pantograph = { type = "FILE_REF", params = { id = "ani/x.ani" } } } } } },
+		{ name = "panto_base", mesh = "msh/a.msh", materials = { "mat/a.mtl", "mat/a.mtl" },
+			transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 3,0,3.9,1 } },
+		{ name = "Pantograph_2", mesh = "msh/a.msh", materials = { "mat/a.mtl", "mat/a.mtl" },
+			transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, -9,0,3.9,1 } },
+	} }, visibleFrom = 0, visibleTo = 500 } },
+	metadata = { transformatorConfig = {
+		transformator = { name = "/vehicle/train/donor/raise.trf" },
+		params = { pantographMin = 4.5, pantographMax = 6.0, pantographOffsetFromCenter = 5 },
+	} },
+} end"#;
+
+#[test]
+fn a_pantograph_brings_what_raises_it() {
+    let s = setup();
+    fs::write(&s.donor, ELECTRIC).unwrap();
+    let from = Mdl::parse(ELECTRIC).unwrap();
+    let source = SourceModel {
+        file: &s.donor,
+        at: &s.donor_at,
+        mdl: &from,
+    };
+    assert!(panto::has_one(&s.ws, &s.donor_at));
+    assert!(!panto::has_one(&s.ws, &s.at));
+    let first = panto::first(&s.ws, &source);
+    let got: Vec<_> = first
+        .iter()
+        .map(|i| parts::leaf(&from.nodes(0)[*i].node_path).to_string())
+        .collect();
+    assert_eq!(got, ["arm_low", "panto_base"]);
+
+    let car = Mdl::parse(CAR).unwrap();
+    // 2 m further back and 0.4 m lower than on its own loco.
+    let mut place = IDENTITY;
+    (place[12], place[14]) = (-2.0, -0.4);
+    let spec = AddSpec {
+        from: source,
+        nodes: first,
+        with_children: true,
+        lods: vec![0],
+        copies: vec![Copy {
+            place,
+            parent: "body".into(),
+            other_end: false,
+            other_side: false,
+        }],
+        lights: false,
+    };
+    let c = parts::add_parts(&s.ws, &s.at, &car, &spec).unwrap();
+    let m = Mdl::parse(c.text.clone()).unwrap();
+    let conf = m
+        .table()
+        .get_table("metadata")
+        .and_then(|m| m.get_table("transformatorConfig"))
+        .unwrap();
+    let p = conf.get_table("params").unwrap();
+    let n = |k: &str| p.get(k).unwrap().as_number().unwrap();
+    assert_eq!(
+        [
+            n("pantographMin"),
+            n("pantographMax"),
+            n("pantographOffsetFromCenter")
+        ],
+        [4.1, 5.6, 3.0]
+    );
+    assert_eq!(
+        conf.get_table("transformator").unwrap().get_str("name"),
+        Some("donor::/vehicle/train/donor/raise.trf")
+    );
+    let ids: Vec<_> = m.nodes(0);
+    assert_eq!(ids.iter().filter(|n| !n.animations.is_empty()).count(), 2);
+
+    // Settings the model already has are kept.
+    let again = parts::add_parts(&s.ws, &s.at, &m, &spec).unwrap();
+    assert_eq!(again.text.matches("pantographMin").count(), 1);
+    assert!(again.notes.iter().any(|n| n.contains("were kept")));
 }

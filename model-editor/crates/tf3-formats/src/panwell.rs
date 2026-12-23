@@ -111,6 +111,13 @@ pub struct Survey {
     main: usize,
 }
 
+impl Survey {
+    /// The part that makes up most of the roof here.
+    pub fn main_part(&self) -> Option<&PartKey> {
+        self.candidates.get(self.main).map(|c| &c.key)
+    }
+}
+
 /// How the walls and floor look.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Finish {

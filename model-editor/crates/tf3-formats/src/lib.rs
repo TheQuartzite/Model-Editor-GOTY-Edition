@@ -17,6 +17,7 @@
 //! - [`moddetails`]: a mod's name, description and creators, edited in place.
 //! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
+//! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
@@ -42,6 +43,7 @@ pub mod msh;
 pub mod mtl;
 pub mod mu;
 pub mod names;
+pub mod panto;
 pub mod panwell;
 pub mod parts;
 pub mod path;

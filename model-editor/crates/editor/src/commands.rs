@@ -98,10 +98,10 @@ impl Cmd {
             Cmd::CommandMenu => "Command menu",
             Cmd::OpenModel => "Open model…",
             Cmd::OpenMod => "Open mod folder…",
-            Cmd::FindModel => "Find a model in this mod",
-            Cmd::CopyFile => "Copy model or selected material…",
-            Cmd::RenameFile => "Rename model or selected material…",
-            Cmd::ModHub => "Mod Hub mods (mod.io)…",
+            Cmd::FindModel => "Find a model",
+            Cmd::CopyFile => "Copy file…",
+            Cmd::RenameFile => "Rename file…",
+            Cmd::ModHub => "Mod Hub mods…",
             Cmd::LiveryWizard => "Livery Wizard…",
             Cmd::Dependencies => "Dependencies…",
             Cmd::ExportMod => "Export mod…",
@@ -112,10 +112,10 @@ impl Cmd {
             Cmd::Parts => "Add or remove parts…",
             Cmd::ModelDetails => "Model details…",
             Cmd::ModDetails => "Mod details…",
-            Cmd::ToggleProblems => "Show/hide problems",
+            Cmd::ToggleProblems => "Problems list",
             Cmd::OpenInArtApp => "Open in art app",
             Cmd::Settings => "Settings…",
-            Cmd::OpenCrashLogs => "Open crash logs folder",
+            Cmd::OpenCrashLogs => "Crash logs",
             Cmd::Welcome => "First-start setup…",
             Cmd::Tour => "Tour of the window",
             Cmd::Quit => "Quit",
@@ -137,6 +137,11 @@ impl Cmd {
             Cmd::Dependencies => "mods this mod needs",
             Cmd::Validate => "check the mod for problems",
             Cmd::ExportMod => "without dependency files",
+            Cmd::CopyFile => "duplicate model selected material",
+            Cmd::RenameFile => "model selected material",
+            Cmd::ModHub => "mod.io",
+            Cmd::ToggleProblems => "show hide problems",
+            Cmd::OpenCrashLogs => "open crash logs folder",
             _ => "",
         }
     }
@@ -151,9 +156,43 @@ impl Cmd {
         by_name.into_iter().chain(by_use).min()
     }
 
-    /// The picture beside its name. Only tools have one.
-    pub fn icon(self) -> Option<ToolIcon> {
-        Some(match self {
+    /// What it does, for the panel beside the menus.
+    pub fn about(self) -> &'static str {
+        match self {
+            Cmd::CommandMenu => "Type part of a command's name to find it and run it.",
+            Cmd::OpenModel => "Open an .mdl file, and the mod it belongs to.",
+            Cmd::OpenMod => "Open a whole mod and list its models.",
+            Cmd::FindModel => "Search the models of the open mod by name.",
+            Cmd::CopyFile => "Copy the selected material, or the open model if none is selected.",
+            Cmd::RenameFile => {
+                "Rename the selected material, or the open model, and correct every path to it."
+            }
+            Cmd::ModHub => "List the mods installed from mod.io, to open or copy.",
+            Cmd::LiveryWizard => "Repaint a vehicle, step by step, as a new mod.",
+            Cmd::Dependencies => "List the other mods this mod needs.",
+            Cmd::ExportMod => "Save a copy of the mod without other mods' files.",
+            Cmd::Validate => "Check the mod for problems.",
+            Cmd::MakeIcons => "Make the vehicle's store picture and list icons.",
+            Cmd::PanWell => "Cut a box-shaped recess into the roof.",
+            Cmd::Decals => "Put an image on the model's surface.",
+            Cmd::Parts => "Take parts off, or add parts and pantographs from other models.",
+            Cmd::ModelDetails => {
+                "Edit the model's name, years, particles and every other value in its file."
+            }
+            Cmd::ModDetails => "Edit the mod's name, description and creators.",
+            Cmd::ToggleProblems => "Show or hide the list of problems below the 3D view.",
+            Cmd::OpenInArtApp => "Open the selected texture in your art app.",
+            Cmd::Settings => "Set the folders, shortcuts and animations.",
+            Cmd::OpenCrashLogs => "Open the folder where the editor saves its crash logs.",
+            Cmd::Welcome => "Go through the questions of the first start again.",
+            Cmd::Tour => "Point out each part of the window in turn.",
+            Cmd::Quit => "Close the editor.",
+        }
+    }
+
+    /// The picture beside its name.
+    pub fn icon(self) -> ToolIcon {
+        match self {
             Cmd::LiveryWizard => ToolIcon::Roller,
             Cmd::Decals => ToolIcon::Sticker,
             Cmd::OpenInArtApp => ToolIcon::Brush,
@@ -166,31 +205,40 @@ impl Cmd {
             Cmd::Validate => ToolIcon::Tick,
             Cmd::ExportMod => ToolIcon::Export,
             Cmd::Settings => ToolIcon::Sliders,
-            _ => return None,
-        })
+            Cmd::CommandMenu => ToolIcon::Prompt,
+            Cmd::OpenModel => ToolIcon::Cube,
+            Cmd::OpenMod => ToolIcon::Folder,
+            Cmd::FindModel => ToolIcon::Magnifier,
+            Cmd::CopyFile => ToolIcon::Copies,
+            Cmd::RenameFile => ToolIcon::TextBox,
+            Cmd::ModHub => ToolIcon::Download,
+            Cmd::ToggleProblems => ToolIcon::Warning,
+            Cmd::OpenCrashLogs => ToolIcon::Fault,
+            Cmd::Welcome => ToolIcon::Flag,
+            Cmd::Tour => ToolIcon::Compass,
+            Cmd::Quit => ToolIcon::Door,
+        }
     }
 
-    /// The Tools menu, group by group.
-    pub const TOOLS: &'static [(&'static str, &'static [Cmd])] = &[
-        (
-            "Paint",
-            &[Cmd::LiveryWizard, Cmd::Decals, Cmd::OpenInArtApp],
-        ),
-        (
-            "Change the model",
-            &[Cmd::ModelDetails, Cmd::Parts, Cmd::PanWell],
-        ),
-        (
-            "Finish the mod",
-            &[
-                Cmd::ModDetails,
-                Cmd::MakeIcons,
-                Cmd::Dependencies,
-                Cmd::Validate,
-                Cmd::ExportMod,
-            ],
-        ),
-        ("Editor", &[Cmd::Settings]),
+    /// The File menu, group by group. Recent files go after the second.
+    pub const FILE: &'static [&'static [Cmd]] = &[
+        &[Cmd::OpenModel, Cmd::OpenMod, Cmd::FindModel, Cmd::ModHub],
+        &[Cmd::CopyFile, Cmd::RenameFile],
+    ];
+
+    /// The Tools menu: painting, changing the model, finishing the mod, and the
+    /// editor itself.
+    pub const TOOLS: &'static [&'static [Cmd]] = &[
+        &[Cmd::LiveryWizard, Cmd::Decals, Cmd::OpenInArtApp],
+        &[Cmd::ModelDetails, Cmd::Parts, Cmd::PanWell],
+        &[
+            Cmd::ModDetails,
+            Cmd::MakeIcons,
+            Cmd::Dependencies,
+            Cmd::Validate,
+            Cmd::ExportMod,
+        ],
+        &[Cmd::Settings],
     ];
 
     pub fn default_shortcut(self) -> &'static str {
@@ -305,10 +353,12 @@ mod tests {
         }
     }
 
+    /// The panel beside the menus has room for three lines.
     #[test]
-    fn every_tool_has_an_icon() {
-        for c in Cmd::TOOLS.iter().flat_map(|(_, c)| *c) {
-            assert!(c.icon().is_some(), "{c:?}");
+    fn explanations_are_short_sentences() {
+        for c in Cmd::ALL {
+            let about = c.about();
+            assert!(about.ends_with('.') && about.len() <= 84, "{about}");
         }
     }
 

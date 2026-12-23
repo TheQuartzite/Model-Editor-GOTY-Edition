@@ -27,6 +27,7 @@ use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
+use crate::tool_icons::{menu_entry, ToolIcon};
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
 use crate::welcome::{self, FirstStart};
@@ -713,13 +714,8 @@ impl App {
         let mut menu_action = None;
         let mut check_updates = false;
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
-            let sc = c.shortcut_text(b);
-            let r = match c.icon() {
-                Some(i) => {
-                    theme::menu_item_with_icon(ui, &|p, r, col| i.paint(p, r, col), c.label(), &sc)
-                }
-                None => theme::menu_item(ui, c.label(), &sc),
-            };
+            let e = menu_entry(c.icon(), c.label(), &c.shortcut_text(b), c.about());
+            let r = theme::menu_entry(ui, &e);
             if r.clicked() {
                 *out = Some(c);
                 ui.close();
@@ -736,15 +732,16 @@ impl App {
                 );
                 ui.add_space(10.0);
                 let menus = ui.cursor().min;
-                theme::menu(ui, "File", |ui| {
-                    item(ui, Cmd::OpenModel, &mut cmd);
-                    item(ui, Cmd::OpenMod, &mut cmd);
-                    item(ui, Cmd::FindModel, &mut cmd);
-                    item(ui, Cmd::ModHub, &mut cmd);
-                    ui.separator();
-                    item(ui, Cmd::CopyFile, &mut cmd);
-                    item(ui, Cmd::RenameFile, &mut cmd);
-                    theme::submenu(ui, "Recent", |ui| {
+                theme::explained_menu(ui, "File", |ui| {
+                    for cmds in Cmd::FILE {
+                        for c in *cmds {
+                            item(ui, *c, &mut cmd);
+                        }
+                        theme::menu_gap(ui);
+                    }
+                    let about = "Open a model or mod you had open before.";
+                    let e = menu_entry(ToolIcon::Clock, "Recent", "", about);
+                    theme::submenu(ui, &e, |ui| {
                         if recent.is_empty() {
                             theme::menu_note(ui, "nothing yet");
                         }
@@ -755,38 +752,47 @@ impl App {
                             }
                         }
                     });
-                    ui.separator();
                     item(ui, Cmd::Quit, &mut cmd);
                 });
-                theme::menu(ui, "Tools", |ui| {
-                    for (group, cmds) in Cmd::TOOLS {
-                        theme::menu_heading(ui, group);
+                theme::explained_menu(ui, "Tools", |ui| {
+                    for (i, cmds) in Cmd::TOOLS.iter().enumerate() {
+                        if i > 0 {
+                            theme::menu_gap(ui);
+                        }
                         for c in *cmds {
                             item(ui, *c, &mut cmd);
                         }
                     }
-                    ui.add_space(4.0);
                 });
-                theme::menu(ui, "View", |ui| {
+                theme::explained_menu(ui, "View", |ui| {
                     item(ui, Cmd::ToggleProblems, &mut cmd);
                     item(ui, Cmd::CommandMenu, &mut cmd);
                 });
-                theme::menu(ui, "Help", |ui| {
+                theme::explained_menu(ui, "Help", |ui| {
+                    let other = |ui: &mut egui::Ui, icon, name: &str, about: &str| {
+                        let clicked =
+                            theme::menu_entry(ui, &menu_entry(icon, name, "", about)).clicked();
+                        if clicked {
+                            ui.close();
+                        }
+                        clicked
+                    };
                     item(ui, Cmd::Tour, &mut cmd);
                     item(ui, Cmd::Welcome, &mut cmd);
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
+                    theme::menu_gap(ui);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
                         desktop::MenuEntry::Missing => {
-                            if theme::menu_item(ui, "Add to app menu", "").clicked() {
+                            let about = "List the editor among your desktop's apps.";
+                            if other(ui, ToolIcon::Plus, "Add to app menu", about) {
                                 menu_action = Some(true);
-                                ui.close();
                             }
                         }
                         desktop::MenuEntry::Ours => {
-                            if theme::menu_item(ui, "Remove from app menu", "").clicked() {
+                            let about = "Take the editor off your desktop's list of apps.";
+                            if other(ui, ToolIcon::Minus, "Remove from app menu", about) {
                                 menu_action = Some(false);
-                                ui.close();
                             }
                         }
                         desktop::MenuEntry::OtherTool(p) => {
@@ -796,9 +802,9 @@ impl App {
                             ));
                         }
                     }
-                    if theme::menu_item(ui, "Check for updates…", "").clicked() {
+                    let about = "Look for a newer version of the editor.";
+                    if other(ui, ToolIcon::Refresh, "Check for updates…", about) {
                         check_updates = true;
-                        ui.close();
                     }
                     theme::menu_note(ui, format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
@@ -3043,10 +3049,7 @@ if theme::button(ui, "Rename…")
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 for (i, (_, c)) in matches.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        match c.icon() {
-                            Some(icon) => icon.show(ui, 16.0, theme::p().accent),
-                            None => ui.add_space(16.0 + ui.spacing().item_spacing.x),
-                        }
+                        c.icon().show(ui, 16.0, theme::p().accent);
                         if ui.selectable_label(i == pal.selected, c.label()).clicked() {
                             chosen = Some(*c);
                         }

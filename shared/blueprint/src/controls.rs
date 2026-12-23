@@ -1,7 +1,7 @@
 //! Buttons that join into strips, and the lists and menus that roll down like a
 //! destination blind.
 
-use std::{fmt::Debug, hash::Hash};
+use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use egui::{
     containers::menu::{menu_style, MenuButton, MenuConfig, MenuState, SubMenu},
@@ -438,11 +438,15 @@ pub fn noted_row(ui: &mut Ui, text: &str, side: &str, chosen: bool) -> Response 
 // ----- Lists and menus -----
 
 const BLIND: Color32 = Color32::from_rgb(0x05, 0x09, 0x12);
-const HEM: Color32 = Color32::from_rgb(0x4A, 0x78, 0xA0);
-const HEM_HEIGHT: f32 = 4.0;
-const LIFT: Color32 = Color32::from_rgb(0xB9, 0xD5, 0xEC);
-const ON_LIFT: Color32 = Color32::from_rgb(0x07, 0x11, 0x1D);
-const ROW: f32 = 26.0;
+const LIFT: Color32 = Color32::from_rgb(0x1D, 0x33, 0x52);
+const ON_LIFT: Color32 = Color32::WHITE;
+const ROW: f32 = 28.0;
+/// Above the first row of a list and below the last.
+const EDGE: f32 = 6.0;
+/// The two halves of an explained menu: its list, and the panel beside it.
+const LIST_WIDTH: f32 = 206.0;
+const CARD_WIDTH: f32 = 254.0;
+const CARD_HEIGHT: f32 = 206.0;
 /// How long a list takes to roll down, in seconds.
 const ROLL: f32 = 0.2;
 /// How hard the lift is pulled to its floor, per second.
@@ -498,6 +502,16 @@ struct Here {
     /// The row pointed at, and the row of the current choice.
     hot: Option<(f32, f32)>,
     home: Option<(f32, f32)>,
+    /// Where the rows of an explained menu leave the [`Card`] of its panel.
+    card: Option<Id>,
+}
+
+/// What the panel of an explained menu shows: the last command pointed at, or
+/// the first in the list.
+#[derive(Clone)]
+struct Card {
+    pass: u64,
+    entry: Entry,
 }
 
 fn here_id() -> Id {
@@ -506,6 +520,11 @@ fn here_id() -> Id {
 
 /// Lays out an open list. `up` is for a list that opens above its box.
 fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    blind_ex(ui, up, None, add)
+}
+
+/// [`blind`]; with `card`, it is the list half of an explained menu.
+fn blind_ex<R>(ui: &mut Ui, up: bool, card: Option<Id>, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let m = motion(&ctx).unwrap_or(Motion::NONE);
     let id = ui.scope_id().with("blind");
@@ -531,7 +550,7 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let rolled = if m.list_roll { ease_out(t) } else { 1.0 };
     let space = ui.available_rect_before_wrap();
     let hidden = b.height * (1.0 - rolled) * if up { 1.0 } else { -1.0 };
-    let top = space.top() + if up { HEM_HEIGHT } else { 0.0 };
+    let top = space.top();
     // The list comes out from behind its box.
     let mut clip = ui.clip_rect();
     if up {
@@ -552,8 +571,13 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let back = child.painter().add(Shape::Noop);
     let origin = child.max_rect().top();
     let outer = ctx.data(|d| d.get_temp::<Here>(here_id()));
+    let row_width = if card.is_some() {
+        LIST_WIDTH
+    } else {
+        space.width()
+    };
     let lift = b.lift.zip(b.floor).map(|(l, (_, h))| {
-        Rect::from_min_size(pos2(space.left(), origin + l.y), vec2(space.width(), h))
+        Rect::from_min_size(pos2(space.left(), origin + l.y), vec2(row_width, h))
     });
     ctx.data_mut(|d| {
         d.insert_temp(
@@ -563,10 +587,15 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
                 lift,
                 hot: None,
                 home: None,
+                card,
             },
         )
     });
+    child.add_space(EDGE);
     let r = add(&mut child);
+    if card.is_none() {
+        child.add_space(EDGE);
+    }
     let here = ctx.data_mut(|d| {
         let here = d.get_temp::<Here>(here_id());
         match outer {
@@ -579,23 +608,12 @@ fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     });
     let floor = here.and_then(|h| h.hot.or(h.home));
     let body = child.min_rect();
-    let hem = if up {
-        Rect::from_min_max(pos2(body.left(), body.top() - HEM_HEIGHT), body.right_top())
-    } else {
-        Rect::from_min_max(
-            body.left_bottom(),
-            pos2(body.right(), body.bottom() + HEM_HEIGHT),
-        )
-    };
-    let mut shapes = vec![
-        Shape::rect_filled(body, 0, BLIND),
-        Shape::rect_filled(hem, 0, HEM),
-    ];
+    let mut shapes = vec![Shape::rect_filled(body, 0, BLIND)];
     if let Some(l) = lift {
         shapes.push(Shape::rect_filled(l.intersect(body), 0, LIFT));
     }
     child.painter().set(back, Shape::Vec(shapes));
-    let size = vec2(body.width(), body.height() + HEM_HEIGHT);
+    let size = body.size();
     ui.allocate_rect(Rect::from_min_size(space.min, size), Sense::hover());
 
     let settled = b.lift.zip(floor).map(|(l, (y, _))| l == Lift::at(y));
@@ -622,12 +640,23 @@ fn blind_config() -> MenuConfig {
 }
 
 /// Draws a small picture into a square, in one colour.
-pub type PaintIcon<'a> = &'a dyn Fn(&egui::Painter, Rect, Color32);
+pub type PaintIcon = Arc<dyn Fn(&egui::Painter, Rect, Color32) + Send + Sync>;
+
+/// A command in an [`explained_menu`].
+#[derive(Clone)]
+pub struct Entry {
+    pub icon: PaintIcon,
+    pub name: String,
+    pub shortcut: String,
+    /// What it does, in a sentence.
+    pub about: String,
+}
 
 #[derive(Clone, Copy, Default)]
 struct RowLook<'a> {
-    /// Drawn before the text.
-    icon: Option<PaintIcon<'a>>,
+    /// The command, in an explained menu. Its picture goes before the text and
+    /// its shortcut into the panel.
+    entry: Option<&'a Entry>,
     /// The current choice, where the highlight rests.
     home: bool,
     /// Opens another menu to the side.
@@ -648,7 +677,7 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
     };
     let name = lay(text, font);
     let keys = lay(shortcut, TextStyle::Button.resolve(ui.style()));
-    let indent = if look.icon.is_some() { 27.0 } else { 0.0 };
+    let indent = if look.entry.is_some() { 27.0 } else { 0.0 };
     let mut need = name.size().x + 24.0 + indent;
     if !shortcut.is_empty() {
         need += keys.size().x + 26.0;
@@ -673,6 +702,14 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
         if look.home && ui.clip_rect().contains(rect.center()) {
             h.home = at;
         }
+        if let (Some(id), Some(e)) = (h.card, look.entry) {
+            let shown = d.get_temp::<Card>(id);
+            if hot || shown.as_ref().is_none_or(|c| c.entry.name == e.name) {
+                h.home = at;
+                let (pass, entry) = (0, e.clone());
+                d.insert_temp(id, Card { pass, entry });
+            }
+        }
         d.insert_temp(here_id(), h);
         Some(h)
     });
@@ -682,9 +719,9 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
     let c = p();
     let draw = |painter: &egui::Painter, name_col: Color32, keys_col: Color32| {
         let y = |g: &Galley| rect.center().y - g.size().y / 2.0;
-        if let Some(icon) = look.icon {
+        if let Some(e) = look.entry {
             let mid = pos2(rect.left() + 20.0, rect.center().y);
-            icon(
+            (e.icon)(
                 painter,
                 Rect::from_center_size(mid, vec2(17.0, 17.0)),
                 name_col,
@@ -729,32 +766,18 @@ pub fn menu_item(ui: &mut Ui, text: &str, shortcut: &str) -> Response {
     row(ui, text, shortcut, RowLook::default())
 }
 
-/// [`menu_item`] with a picture before its name.
-pub fn menu_item_with_icon(
-    ui: &mut Ui,
-    icon: PaintIcon<'_>,
-    text: &str,
-    shortcut: &str,
-) -> Response {
+/// A command in an [`explained_menu`].
+pub fn menu_entry(ui: &mut Ui, entry: &Entry) -> Response {
     let look = RowLook {
-        icon: Some(icon),
+        entry: Some(entry),
         ..Default::default()
     };
-    row(ui, text, shortcut, look)
+    row(ui, &entry.name, "", look)
 }
 
-/// The name of a group of commands in a menu.
-pub fn menu_heading(ui: &mut Ui, text: &str) {
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 12,
-            right: 12,
-            top: 9,
-            bottom: 3,
-        })
-        .show(ui, |ui| {
-            crate::section_label(ui, text);
-        });
+/// The space between two groups of commands in a menu.
+pub fn menu_gap(ui: &mut Ui) {
+    ui.add_space(9.0);
 }
 
 /// A line of text in a menu that can't be picked.
@@ -772,15 +795,79 @@ pub fn menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
         .ui(ui, |ui| blind(ui, false, content));
 }
 
-/// A menu that opens to the side of a row in another menu.
-pub fn submenu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+/// A menu that opens from the menu bar, with a panel beside its list that says
+/// what the command pointed at does. Fill it with [`menu_entry`].
+pub fn explained_menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+    MenuButton::new(text).config(blind_config()).ui(ui, |ui| {
+        let ctx = ui.ctx().clone();
+        let id = ui.scope_id().with("card");
+        let pass = ctx.cumulative_pass_nr();
+        // Each time the menu opens it starts at the first command again.
+        if ctx.data(|d| d.get_temp::<Card>(id).is_some_and(|c| c.pass + 2 < pass)) {
+            ctx.data_mut(|d| d.remove::<Card>(id));
+        }
+        blind_ex(ui, false, Some(id), |ui| {
+            let top = ui.max_rect().left_top();
+            let list = Rect::from_min_size(ui.cursor().min, vec2(LIST_WIDTH, 0.0));
+            let list = ui
+                .scope_builder(UiBuilder::new().max_rect(list), |ui| {
+                    content(ui);
+                    ui.min_rect()
+                })
+                .inner;
+            let height = (list.bottom() + EDGE - top.y).max(CARD_HEIGHT);
+            let panel = Rect::from_min_size(top + vec2(LIST_WIDTH, 0.0), vec2(CARD_WIDTH, height));
+            ui.allocate_rect(panel, Sense::hover());
+            if let Some(mut card) = ctx.data(|d| d.get_temp::<Card>(id)) {
+                paint_card(ui, panel, &card.entry);
+                card.pass = pass;
+                ctx.data_mut(|d| d.insert_temp(id, card));
+            }
+        });
+    });
+}
+
+fn paint_card(ui: &Ui, rect: Rect, e: &Entry) {
+    let c = p();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0, LIFT);
+    let inner = rect.shrink(20.0);
+    (e.icon)(
+        painter,
+        Rect::from_min_size(inner.min, vec2(52.0, 52.0)),
+        c.accent,
+    );
+    let body = TextStyle::Body.resolve(ui.style());
+    let mut y = inner.top() + 66.0;
+    let name = e.name.trim_end_matches('…').to_owned();
+    for (text, font, colour) in [
+        (name, egui::FontId::new(18.0, semibold()), c.text),
+        (e.about.clone(), body.clone(), c.text_dim),
+    ] {
+        let g = painter.layout(text, font, colour, inner.width());
+        let high = g.size().y;
+        painter.galley(pos2(inner.left(), y), g, colour);
+        y += high + 6.0;
+    }
+    painter.text(
+        inner.left_bottom(),
+        egui::Align2::LEFT_BOTTOM,
+        &e.shortcut,
+        body,
+        c.muted,
+    );
+}
+
+/// A menu that opens to the side of a row in an [`explained_menu`].
+pub fn submenu(ui: &mut Ui, entry: &Entry, content: impl FnOnce(&mut Ui)) {
     let id = SubMenu::id_from_widget_id(ui.next_auto_id());
     let open = MenuState::from_ui(ui, |s, _| s.open_item == Some(id));
     let resp = row(
         ui,
-        text,
+        &entry.name,
         "",
         RowLook {
+            entry: Some(entry),
             arrow: true,
             lit: open,
             ..Default::default()

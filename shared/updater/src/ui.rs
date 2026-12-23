@@ -137,17 +137,17 @@ impl Updates {
                             self.updater.current()
                         ));
                         if r.asset.is_some() && running_app().is_some() {
-                            if ui.button("Update and restart").clicked() {
+                            if blueprint::plain_button(ui, "Update and restart").clicked() {
                                 self.restart_when_installed = true;
                                 self.install(ctx, r.clone());
                             }
-                        } else if ui.button("Download page").clicked() {
+                        } else if blueprint::plain_button(ui, "Download page").clicked() {
                             open_in_browser(&r.page);
                         }
-                        if ui.button("What's new").clicked() {
+                        if blueprint::plain_button(ui, "What's new").clicked() {
                             open_in_browser(&r.page);
                         }
-                        if ui.small_button("Hide").clicked() {
+                        if blueprint::small_button(ui, "Hide").clicked() {
                             self.banner_hidden = true;
                         }
                     }
@@ -168,16 +168,15 @@ impl Updates {
                             ui.label(format!(
                                 "{name} {version} will start when this window closes."
                             ));
-                            if ui.button("Don't restart").clicked() {
+                            if blueprint::plain_button(ui, "Don't restart").clicked() {
                                 request_relaunch(false);
                             }
                         } else {
                             ui.label(format!("Updated to {name} {version}. Restart to use it."));
-                            if ui.button("Restart now").clicked() {
+                            if blueprint::plain_button(ui, "Restart now").clicked() {
                                 self.restart(ctx);
                             }
-                            if ui
-                                .small_button("Later")
+                            if blueprint::small_button(ui, "Later")
                                 .on_hover_text("The new version starts next time you open the app")
                                 .clicked()
                             {
@@ -187,10 +186,10 @@ impl Updates {
                     }
                     State::Failed(why) => {
                         ui.label(format!("Couldn't update: {why}."));
-                        if ui.button("Details").clicked() {
+                        if blueprint::plain_button(ui, "Details").clicked() {
                             self.window_open = true;
                         }
-                        if ui.small_button("Hide").clicked() {
+                        if blueprint::small_button(ui, "Hide").clicked() {
                             self.banner_hidden = true;
                         }
                     }
@@ -235,21 +234,20 @@ impl Updates {
                         );
                         ui.horizontal(|ui| {
                             if can_update && r.asset.is_some() {
-                                if ui.button("Update and restart").clicked() {
+                                if blueprint::plain_button(ui, "Update and restart").clicked() {
                                     self.restart_when_installed = true;
                                     self.install(ctx, r.clone());
                                 }
-                                if ui
-                                    .button("Update")
+                                if blueprint::plain_button(ui, "Update")
                                     .on_hover_text("Use the new version from the next start")
                                     .clicked()
                                 {
                                     self.install(ctx, r.clone());
                                 }
-                            } else if ui.button("Download page").clicked() {
+                            } else if blueprint::plain_button(ui, "Download page").clicked() {
                                 open_in_browser(&r.page);
                             }
-                            if ui.button("What's new").clicked() {
+                            if blueprint::plain_button(ui, "What's new").clicked() {
                                 open_in_browser(&r.page);
                             }
                         });
@@ -268,7 +266,7 @@ impl Updates {
                     }
                     State::Installed { version } => {
                         ui.label(format!("{version} is installed. Restart to use it."));
-                        if ui.button("Restart now").clicked() {
+                        if blueprint::plain_button(ui, "Restart now").clicked() {
                             self.restart(ctx);
                         }
                     }
@@ -298,7 +296,7 @@ impl Updates {
                 }
                 if !self.updater.busy()
                     && !matches!(self.updater.state, State::Installed { .. })
-                    && ui.button("Check again").clicked()
+                    && blueprint::plain_button(ui, "Check again").clicked()
                 {
                     self.quiet = false;
                     let ctx = ui.ctx().clone();

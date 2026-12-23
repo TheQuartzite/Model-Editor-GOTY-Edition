@@ -11,6 +11,7 @@ use tf3_formats::modio::{self, HubMod, PortOptions, PortPlan};
 
 use crate::commands::fuzzy_score;
 use crate::config::Config;
+use crate::theme;
 
 pub enum HubEvent {
     None,
@@ -188,7 +189,7 @@ impl HubWindow {
                     for d in &cfg.hub_dirs {
                         ui.monospace(d.display().to_string());
                     }
-                    if ui.button("Rescan").clicked() {
+                    if theme::button(ui, "Rescan").clicked() {
                         self.rescan(cfg);
                     }
                 });
@@ -222,7 +223,7 @@ impl HubWindow {
         }
         ui.add_space(6.0);
         ui.label("Subscribe to a mod in the game's Mod Hub first, or pick the folder yourself (the one holding numbered folders, one per mod).");
-        if ui.button("Choose folder…").clicked() {
+        if theme::button(ui, "Choose folder…").clicked() {
             if let Some(d) = rfd::FileDialog::new().pick_folder() {
                 return Some(HubEvent::SetHubDir(d));
             }
@@ -303,7 +304,7 @@ impl HubWindow {
             ui.label("Folder");
             ui.horizontal(|ui| {
                 ui.monospace(m.root.display().to_string());
-                if ui.small_button("Show").clicked() {
+                if theme::small_button(ui, "Show").clicked() {
                     platform::open(&m.root);
                 }
             });
@@ -317,11 +318,10 @@ impl HubWindow {
         }
         for v in &m.vehicles {
             ui.horizontal(|ui| {
-                if ui.small_button("Open").clicked() {
+                if theme::small_button(ui, "Open").clicked() {
                     event = Some(HubEvent::OpenModel(m.root.join("content").join(v)));
                 }
-                if ui
-                    .small_button("Repaint…")
+                if theme::small_button(ui, "Repaint…")
                     .on_hover_text("Start the Livery Wizard on this vehicle. The repaint mod depends on this one; nothing is copied.")
                     .clicked()
                 {
@@ -347,7 +347,7 @@ impl HubWindow {
                 } else {
                     ui.monospace(&self.dest);
                 }
-                if ui.button("Choose folder…").clicked() {
+                if theme::button(ui, "Choose folder…").clicked() {
                     let mut dlg = rfd::FileDialog::new().set_title("Where should the copy go?");
                     if !self.dest.is_empty() {
                         dlg = dlg.set_directory(self.dest.trim());
@@ -358,27 +358,22 @@ impl HubWindow {
                     }
                 }
                 if !self.picks.is_empty() {
-                    ui.menu_button("Quick picks…", |ui| {
-                        for (what, d) in &self.picks {
-                            let s = d.display().to_string();
-                            if ui
-                                .selectable_label(self.dest == s, format!("{s}  ({what})"))
-                                .clicked()
-                            {
-                                self.dest = s;
-                                changed = true;
-                                ui.close();
-                            }
-                        }
-                    });
+                    let options: Vec<String> = (self.picks.iter())
+                        .map(|(what, d)| format!("{}  ({what})", d.display()))
+                        .collect();
+                    let here =
+                        (self.picks.iter()).position(|(_, d)| self.dest == d.display().to_string());
+                    if let Some(i) = theme::pick_list(ui, "Quick picks…", &options, here) {
+                        self.dest = self.picks[i].1.display().to_string();
+                        changed = true;
+                    }
                 }
             });
             ui.end_row();
             ui.label("New mod id");
             ui.horizontal(|ui| {
                 changed |= ui.text_edit_singleline(&mut self.new_id).changed();
-                if ui
-                    .small_button("Keep original")
+                if theme::small_button(ui, "Keep original")
                     .on_hover_text(
                         "The copy replaces the Mod Hub mod in game; turn the Mod Hub one off.",
                     )
@@ -417,10 +412,7 @@ impl HubWindow {
         }
         let ready = matches!(self.plan, Some(Ok(_))) && self.job.is_none();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(ready, egui::Button::new(RichText::new("Copy").strong()))
-                .clicked()
-            {
+            if theme::button_ex(ui, "Copy", theme::Kind::Primary, ready).clicked() {
                 if let Some(Ok(plan)) = self.plan.clone() {
                     crashlog::action(format!(
                         "mod hub: copy {} -> {}",
@@ -450,7 +442,7 @@ impl HubWindow {
             ui.horizontal(|ui| {
                 ui.colored_label(c, msg);
                 if let Some(p) = self.last_copy.as_ref().filter(|_| *ok) {
-                    if ui.small_button("Show in file manager").clicked() {
+                    if theme::small_button(ui, "Show in file manager").clicked() {
                         platform::open(p);
                     }
                 }

@@ -247,6 +247,7 @@ name = "blueprint"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "serde",
 ]
 
 [[package]]
@@ -518,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "crashlog"
-version = "0.5.10"
+version = "0.5.16"
 dependencies = [
  "platform",
  "tempfile",
@@ -2721,7 +2722,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-formats"
-version = "0.5.10"
+version = "0.5.16"
 dependencies = [
  "bcdec_rs",
  "image",
@@ -2734,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-model-editor"
-version = "0.5.10"
+version = "0.5.16"
 dependencies = [
  "ab_glyph",
  "blueprint",
@@ -2754,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "tf3me"
-version = "0.5.10"
+version = "0.5.16"
 dependencies = [
  "clap",
  "crashlog",
@@ -3004,6 +3005,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "updater"
 version = "0.1.0"
 dependencies = [
+ "blueprint",
  "egui",
  "platform",
  "rustls",

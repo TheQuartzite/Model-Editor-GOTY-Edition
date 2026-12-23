@@ -1,0 +1,903 @@
+//! Buttons that join into strips, and the lists and menus that roll down like a
+//! destination blind.
+
+use std::{fmt::Debug, hash::Hash};
+
+use egui::{
+    containers::menu::{menu_style, MenuButton, MenuConfig, MenuState, SubMenu},
+    pos2, vec2, Align, Color32, CursorIcon, Galley, Id, Popup, PopupCloseBehavior, Rect, Response,
+    RichText, Role, ScrollArea, Sense, Shape, Stroke, Style, TextStyle, TextWrapMode, Ui,
+    UiBuilder, Vec2, WidgetInfo, WidgetText,
+};
+
+use crate::{button, ease_out, motion, p, semibold, Kind, Motion};
+
+const STRIP: Color32 = Color32::from_rgb(0x19, 0x2B, 0x47);
+const DIVIDER: Color32 = Color32::from_rgb(0x35, 0x50, 0x6F);
+const CORNER: u8 = 2;
+
+/// Colours of a button that is pointed at: the highlight, and the triangles
+/// that open ahead of it.
+fn sweep_colours(kind: Kind) -> (Color32, Color32) {
+    match kind {
+        Kind::Normal => (
+            Color32::from_rgb(0x2D, 0x4A, 0x72),
+            Color32::from_rgb(0x4D, 0x7F, 0xB3),
+        ),
+        Kind::Primary => (
+            Color32::from_rgb(0x8A, 0xDC, 0xF5),
+            Color32::from_rgb(0xC4, 0xEE, 0xFB),
+        ),
+    }
+}
+
+/// How long the triangles take to cross a button, in seconds.
+const SWEEP: f32 = 0.44;
+/// How long the highlight takes to fade once the pointer has left.
+const FADE: f32 = 0.11;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Size {
+    Normal,
+    Small,
+}
+
+/// The buttons drawn so far in the strip being laid out.
+#[derive(Clone, Default)]
+struct Strip(Vec<(Rect, Kind, bool)>);
+
+fn strip_id() -> Id {
+    Id::unique("blueprint-button-strip")
+}
+
+/// Joins the buttons that `add` draws into one strip.
+pub fn button_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if motion(ui.ctx()).is_none_or(|m| m.button_slant) {
+        return add(ui);
+    }
+    let slot = ui.painter().add(Shape::Noop);
+    let gap = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let outer = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<Strip>(strip_id()).unwrap_or_default());
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(strip_id(), Strip(Vec::new())));
+    let r = add(ui);
+    let strip = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<Strip>(strip_id()).unwrap_or_default());
+    if !outer.0.is_empty() {
+        ui.ctx().data_mut(|d| d.insert_temp(strip_id(), outer));
+    }
+    ui.spacing_mut().item_spacing.x = gap;
+    if !strip.0.is_empty() {
+        ui.add_space(gap);
+        ui.painter().set(slot, strip_shape(strip.0));
+    }
+    r
+}
+
+/// The back of a strip and the lines between its buttons. A strip that wraps is
+/// drawn as one piece per row.
+fn strip_shape(mut buttons: Vec<(Rect, Kind, bool)>) -> Shape {
+    buttons.sort_by(|a, b| {
+        (a.0.top(), a.0.left())
+            .partial_cmp(&(b.0.top(), b.0.left()))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut backs: Vec<Rect> = Vec::new();
+    let mut over = Vec::new();
+    for (r, kind, enabled) in buttons {
+        match backs.last_mut() {
+            Some(b) if (b.top() - r.top()).abs() < 1.0 && (b.right() - r.left()).abs() < 1.5 => {
+                over.push(Shape::line_segment(
+                    [
+                        pos2(r.left(), r.top() + 7.0),
+                        pos2(r.left(), r.bottom() - 7.0),
+                    ],
+                    Stroke::new(1.0, DIVIDER),
+                ));
+                *b = b.union(r);
+            }
+            _ => backs.push(r),
+        }
+        if kind == Kind::Primary {
+            let col = p().accent.gamma_multiply(if enabled { 1.0 } else { 0.5 });
+            over.push(Shape::rect_filled(r, CORNER, col));
+        }
+    }
+    let mut shapes: Vec<Shape> = backs
+        .into_iter()
+        .map(|b| Shape::rect_filled(b, CORNER, STRIP))
+        .collect();
+    shapes.append(&mut over);
+    Shape::Vec(shapes)
+}
+
+#[derive(Clone, Copy)]
+struct Sweep {
+    start: f64,
+    /// It came in from the right.
+    mirrored: bool,
+    hovered: bool,
+}
+
+/// A button from the app's own set; see [`button`].
+pub(crate) fn joined_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool) -> Response {
+    strip_button(ui, text, kind, enabled, Size::Normal)
+}
+
+fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Size) -> Response {
+    let c = p();
+    let label = text.text().to_owned();
+    let text: WidgetText = match kind {
+        Kind::Primary => text.family(semibold()).into(),
+        Kind::Normal => text.into(),
+    };
+    let galley = text.into_galley(
+        ui,
+        Some(TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let want = match size {
+        Size::Normal => vec2(
+            galley.size().x + 28.0,
+            (galley.size().y + 8.0).max(ui.spacing().interact_size.y + 2.0),
+        ),
+        Size::Small => galley.size() + vec2(16.0, 2.0),
+    };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(want, sense);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &label));
+    let ctx = ui.ctx().clone();
+    let joined = ctx.data_mut(|d| {
+        let strip = d.get_temp::<Strip>(strip_id());
+        let joined = strip.is_some();
+        if let Some(mut s) = strip {
+            s.0.push((rect, kind, enabled));
+            d.insert_temp(strip_id(), s);
+        }
+        joined
+    });
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    if !joined {
+        ui.painter().add(strip_shape(vec![(rect, kind, enabled)]));
+    }
+
+    // Keyboard focus shows the same as the pointer.
+    let hovered = enabled && (resp.hovered() || resp.has_focus());
+    let m = motion(&ctx).unwrap_or(Motion::NONE);
+    let now = ctx.input(|i| i.time);
+    let id = resp.id.with("sweep");
+    let old = ctx.data(|d| d.get_temp::<Sweep>(id));
+    let arrived = hovered && !old.is_some_and(|s| s.hovered);
+    let start = match old {
+        Some(s) if !arrived && !resp.clicked() => s.start,
+        _ if arrived || resp.clicked() => now,
+        _ => f64::NEG_INFINITY,
+    };
+    let sweep = Sweep {
+        start,
+        mirrored: match old {
+            Some(s) if !arrived => s.mirrored,
+            _ => ctx
+                .pointer_hover_pos()
+                .is_some_and(|at| rect.contains(at) && at.x > rect.center().x),
+        },
+        hovered,
+    };
+    ctx.data_mut(|d| d.insert_temp(id, sweep));
+    let t = ((now - sweep.start) as f32 / SWEEP).min(1.0);
+    let t = if m.button_sweep { t } else { 1.0 };
+    // A sweep that has begun finishes, even if the pointer has already gone.
+    let running = t < 1.0;
+    let lit = if m.button_sweep {
+        ctx.animate_bool_with_time(
+            id.with("lit"),
+            hovered || running,
+            if hovered || running { 0.0 } else { FADE },
+        )
+    } else {
+        hovered as u8 as f32
+    };
+    let (highlight, ahead) = sweep_colours(kind);
+    if running {
+        ctx.request_repaint();
+        triangles(ui, rect, t, sweep.mirrored, highlight, ahead);
+    } else if lit > 0.0 {
+        ui.painter()
+            .rect_filled(rect, CORNER, highlight.gamma_multiply(lit));
+    }
+    let col = match kind {
+        Kind::Primary => c.on_accent,
+        Kind::Normal if !enabled => c.muted.gamma_multiply(0.7),
+        Kind::Normal => c.text_dim.lerp_to_gamma(Color32::WHITE, lit),
+    };
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, col);
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Where a triangle's size is in its life: 0 closed, 1 fully open. `front` is
+/// how far the sweep has got and `mid` the middle of the triangle.
+fn opened(front: f32, mid: f32) -> f32 {
+    ((front - mid) / 46.0).clamp(0.0, 1.0)
+}
+
+/// Small triangles open one after another and close up into the highlight.
+fn triangles(ui: &Ui, r: Rect, t: f32, mirrored: bool, highlight: Color32, ahead: Color32) {
+    let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    let (w, h) = (r.width(), r.height());
+    let x = |x: f32| {
+        if mirrored {
+            r.right() - x
+        } else {
+            r.left() + x
+        }
+    };
+    let eased = if t < 0.5 {
+        4.0 * t.powi(3)
+    } else {
+        1.0 - (2.0 - 2.0 * t).powi(3) / 2.0
+    };
+    let done = eased * (w + 60.0) - 60.0;
+    if done > 0.0 {
+        painter.rect_filled(
+            Rect::from_two_pos(pos2(x(0.0), r.top()), pos2(x(done.min(w)), r.bottom())),
+            0,
+            highlight,
+        );
+    }
+    let side = h / 2.0;
+    let front = t * (w + 90.0);
+    for (col, passing) in [(highlight, false), (ahead, true)] {
+        for row in 0..2 {
+            for i in 0..=((w + side) / (side / 2.0)) as usize {
+                let mid = i as f32 * side / 2.0;
+                let z = opened(front, mid);
+                let size = if passing {
+                    (z * std::f32::consts::PI).sin() * 0.92
+                } else {
+                    z
+                };
+                if size < 0.04 {
+                    continue;
+                }
+                let up = if (i + row) % 2 == 0 { 1.0 } else { -1.0 };
+                let cy = r.top() + (row as f32 + 0.5) * side;
+                let half = side / 2.0 * size;
+                painter.add(Shape::convex_polygon(
+                    vec![
+                        pos2(x(mid - half), cy + up * half),
+                        pos2(x(mid + half), cy + up * half),
+                        pos2(x(mid), cy - up * half),
+                    ],
+                    col,
+                    Stroke::NONE,
+                ));
+            }
+        }
+    }
+}
+
+/// A small button. An app that sets no [`Motion`] gets egui's own.
+pub fn small_button(ui: &mut Ui, text: impl Into<RichText>) -> Response {
+    small_button_ex(ui, text, true)
+}
+
+pub fn small_button_ex(ui: &mut Ui, text: impl Into<RichText>, enabled: bool) -> Response {
+    let text = text.into();
+    match motion(ui.ctx()) {
+        Some(m) if !m.button_slant => strip_button(ui, text, Kind::Normal, enabled, Size::Small),
+        _ => ui.add_enabled(enabled, egui::Button::new(text).small()),
+    }
+}
+
+/// [`button`], except that an app that sets no [`Motion`] gets egui's own.
+pub fn plain_button(ui: &mut Ui, text: impl Into<RichText>) -> Response {
+    if motion(ui.ctx()).is_some() {
+        button(ui, text)
+    } else {
+        ui.button(text.into())
+    }
+}
+
+// ----- Lists and menus -----
+
+const BLIND: Color32 = Color32::from_rgb(0x05, 0x09, 0x12);
+const HEM: Color32 = Color32::from_rgb(0x4A, 0x78, 0xA0);
+const HEM_HEIGHT: f32 = 4.0;
+const LIFT: Color32 = Color32::from_rgb(0xB9, 0xD5, 0xEC);
+const ON_LIFT: Color32 = Color32::from_rgb(0x07, 0x11, 0x1D);
+const ROW: f32 = 26.0;
+/// How long a list takes to roll down, in seconds.
+const ROLL: f32 = 0.2;
+/// How hard the lift is pulled to its floor, per second.
+const PULL: f32 = 28.0;
+
+/// The highlight of an open list. It travels between rows, and keeps its speed
+/// when it is sent somewhere else on the way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lift {
+    y: f32,
+    speed: f32,
+}
+
+impl Lift {
+    fn at(y: f32) -> Self {
+        Lift { y, speed: 0.0 }
+    }
+
+    /// Travel towards `to` for `dt` seconds: it slows into its stop and never
+    /// runs past it from a standstill.
+    fn step(self, to: f32, dt: f32) -> Self {
+        let off = self.y - to;
+        let pull = (self.speed + PULL * off) * dt;
+        let fade = (-PULL * dt).exp();
+        let next = Lift {
+            y: to + (off + pull) * fade,
+            speed: (self.speed - PULL * pull) * fade,
+        };
+        if (next.y - to).abs() < 0.1 && next.speed.abs() < 2.0 {
+            Lift::at(to)
+        } else {
+            next
+        }
+    }
+}
+
+/// What is remembered of an open list between frames.
+#[derive(Clone, Copy)]
+struct Blind {
+    pass: u64,
+    opened: f64,
+    height: f32,
+    lift: Option<Lift>,
+    /// The row the lift is wanted at: its top (within the list) and height.
+    floor: Option<(f32, f32)>,
+}
+
+/// The list being laid out, for its rows.
+#[derive(Clone, Copy)]
+struct Here {
+    top: f32,
+    lift: Option<Rect>,
+    /// The row pointed at, and the row of the current choice.
+    hot: Option<(f32, f32)>,
+    home: Option<(f32, f32)>,
+}
+
+fn here_id() -> Id {
+    Id::unique("blueprint-blind-here")
+}
+
+/// Lays out an open list. `up` is for a list that opens above its box.
+fn blind<R>(ui: &mut Ui, up: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let m = motion(&ctx).unwrap_or(Motion::NONE);
+    let id = ui.scope_id().with("blind");
+    let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(0.034)));
+    let pass = ctx.cumulative_pass_nr();
+    let mut b = ctx
+        .data(|d| d.get_temp::<Blind>(id))
+        .filter(|b| b.pass + 2 >= pass)
+        .unwrap_or(Blind {
+            pass,
+            opened: now,
+            height: 0.0,
+            lift: None,
+            floor: None,
+        });
+    b.pass = pass;
+    b.lift = match (b.lift, b.floor) {
+        (Some(l), Some((y, _))) if m.list_lift => Some(l.step(y, dt)),
+        (_, floor) => floor.map(|(y, _)| Lift::at(y)),
+    };
+
+    let t = (now - b.opened) as f32 / ROLL;
+    let rolled = if m.list_roll { ease_out(t) } else { 1.0 };
+    let space = ui.available_rect_before_wrap();
+    let hidden = b.height * (1.0 - rolled) * if up { 1.0 } else { -1.0 };
+    let top = space.top() + if up { HEM_HEIGHT } else { 0.0 };
+    // The list comes out from behind its box.
+    let mut clip = ui.clip_rect();
+    if up {
+        clip.max.y = clip.max.y.min(space.top() + b.height.max(1.0));
+    } else {
+        clip.min.y = clip.min.y.max(space.top());
+    }
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(space.left(), top + hidden),
+                pos2(space.right(), space.bottom().max(top) + hidden),
+            ))
+            .layout(egui::Layout::top_down_justified(Align::Min)),
+    );
+    child.set_clip_rect(clip);
+    child.spacing_mut().item_spacing.y = 0.0;
+    let back = child.painter().add(Shape::Noop);
+    let origin = child.max_rect().top();
+    let outer = ctx.data(|d| d.get_temp::<Here>(here_id()));
+    let lift = b.lift.zip(b.floor).map(|(l, (_, h))| {
+        Rect::from_min_size(pos2(space.left(), origin + l.y), vec2(space.width(), h))
+    });
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            here_id(),
+            Here {
+                top: origin,
+                lift,
+                hot: None,
+                home: None,
+            },
+        )
+    });
+    let r = add(&mut child);
+    let here = ctx.data_mut(|d| {
+        let here = d.get_temp::<Here>(here_id());
+        match outer {
+            Some(o) => {
+                d.insert_temp(here_id(), o);
+            }
+            None => d.remove::<Here>(here_id()),
+        }
+        here
+    });
+    let floor = here.and_then(|h| h.hot.or(h.home));
+    let body = child.min_rect();
+    let hem = if up {
+        Rect::from_min_max(pos2(body.left(), body.top() - HEM_HEIGHT), body.right_top())
+    } else {
+        Rect::from_min_max(
+            body.left_bottom(),
+            pos2(body.right(), body.bottom() + HEM_HEIGHT),
+        )
+    };
+    let mut shapes = vec![
+        Shape::rect_filled(body, 0, BLIND),
+        Shape::rect_filled(hem, 0, HEM),
+    ];
+    if let Some(l) = lift {
+        shapes.push(Shape::rect_filled(l.intersect(body), 0, LIFT));
+    }
+    child.painter().set(back, Shape::Vec(shapes));
+    let size = vec2(body.width(), body.height() + HEM_HEIGHT);
+    ui.allocate_rect(Rect::from_min_size(space.min, size), Sense::hover());
+
+    let settled = b.lift.zip(floor).map(|(l, (y, _))| l == Lift::at(y));
+    if rolled < 1.0 || b.floor != floor || settled == Some(false) {
+        ctx.request_repaint();
+    }
+    b.floor = floor;
+    b.height = size.y;
+    ctx.data_mut(|d| d.insert_temp(id, b));
+    r
+}
+
+/// The popup itself draws nothing: [`blind`] does.
+fn blind_style(s: &mut Style) {
+    menu_style(s);
+    s.spacing.menu_margin = egui::Margin::ZERO;
+    s.visuals.window_fill = Color32::TRANSPARENT;
+    s.visuals.window_stroke = Stroke::NONE;
+    s.visuals.popup_shadow = egui::Shadow::NONE;
+}
+
+fn blind_config() -> MenuConfig {
+    MenuConfig::new().style(blind_style)
+}
+
+#[derive(Clone, Copy, Default)]
+struct RowLook {
+    /// The current choice, where the highlight rests.
+    home: bool,
+    /// Opens another menu to the side.
+    arrow: bool,
+    /// Lit whether or not it is pointed at.
+    lit: bool,
+}
+
+fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook) -> Response {
+    let font = if look.home {
+        egui::FontId::new(TextStyle::Button.resolve(ui.style()).size, semibold())
+    } else {
+        TextStyle::Button.resolve(ui.style())
+    };
+    let lay = |s: &str, font| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), font, Color32::PLACEHOLDER)
+    };
+    let name = lay(text, font);
+    let keys = lay(shortcut, TextStyle::Button.resolve(ui.style()));
+    let mut need = name.size().x + 24.0;
+    if !shortcut.is_empty() {
+        need += keys.size().x + 26.0;
+    }
+    if look.arrow {
+        need += 22.0;
+    }
+    let width = if ui.is_sizing_pass() {
+        need
+    } else {
+        need.max(ui.available_width())
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let hot = resp.hovered() || resp.has_focus() || look.lit;
+    let here = ui.ctx().data_mut(|d| {
+        let mut h = d.get_temp::<Here>(here_id())?;
+        let at = Some((rect.top() - h.top, rect.height()));
+        if hot {
+            h.hot = at;
+        }
+        if look.home && ui.clip_rect().contains(rect.center()) {
+            h.home = at;
+        }
+        d.insert_temp(here_id(), h);
+        Some(h)
+    });
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let c = p();
+    let draw = |painter: &egui::Painter, name_col: Color32, keys_col: Color32| {
+        let y = |g: &Galley| rect.center().y - g.size().y / 2.0;
+        painter.galley(pos2(rect.left() + 12.0, y(&name)), name.clone(), name_col);
+        painter.galley(
+            pos2(rect.right() - 12.0 - keys.size().x, y(&keys)),
+            keys.clone(),
+            keys_col,
+        );
+        if look.arrow {
+            let m = pos2(rect.right() - 14.0, rect.center().y);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    m + vec2(-3.0, -4.0),
+                    m + vec2(3.0, 0.0),
+                    m + vec2(-3.0, 4.0),
+                ],
+                name_col,
+                Stroke::NONE,
+            ));
+        }
+    };
+    let name_col = if look.home { c.accent } else { c.text_dim };
+    draw(ui.painter(), name_col, c.muted);
+    // The text turns dark where the highlight is behind it.
+    if let Some(over) = here.and_then(|h| h.lift).map(|l| l.intersect(rect)) {
+        if over.is_positive() {
+            let clip = over.intersect(ui.clip_rect());
+            let painter = ui.painter().with_clip_rect(clip);
+            painter.rect_filled(over, 0, LIFT);
+            draw(&painter, ON_LIFT, ON_LIFT);
+        }
+    }
+    resp
+}
+
+/// A command in a menu, with its shortcut on the right.
+pub fn menu_item(ui: &mut Ui, text: &str, shortcut: &str) -> Response {
+    row(ui, text, shortcut, RowLook::default())
+}
+
+/// A line of text in a menu that can't be picked.
+pub fn menu_note(ui: &mut Ui, text: impl Into<RichText>) -> Response {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(12, 5))
+        .show(ui, |ui| ui.label(text.into().color(p().muted)))
+        .inner
+}
+
+/// A menu that opens from the menu bar.
+pub fn menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+    MenuButton::new(text)
+        .config(blind_config())
+        .ui(ui, |ui| blind(ui, false, content));
+}
+
+/// A menu that opens to the side of a row in another menu.
+pub fn submenu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+    let id = SubMenu::id_from_widget_id(ui.next_auto_id());
+    let open = MenuState::from_ui(ui, |s, _| s.open_item == Some(id));
+    let resp = row(
+        ui,
+        text,
+        "",
+        RowLook {
+            arrow: true,
+            lit: open,
+            ..Default::default()
+        },
+    );
+    SubMenu::new()
+        .config(blind_config().submenu_gap(1.0))
+        .show(ui, &resp, |ui| blind(ui, false, content));
+}
+
+/// The menu that opens when `on` is right-clicked.
+pub fn context_menu(on: &Response, content: impl FnOnce(&mut Ui)) {
+    Popup::context_menu(on)
+        .style(blind_style)
+        .show(|ui| blind(ui, false, content));
+}
+
+/// A choice that the box of a drop-down is rolling to.
+#[derive(Clone, Copy)]
+struct Rolling {
+    from: usize,
+    to: usize,
+    start: f64,
+}
+
+/// Seconds the box takes to roll past `steps` choices.
+fn roll_time(steps: usize) -> f32 {
+    (0.12 + 0.07 * steps as f32).min(0.5)
+}
+
+/// A drop-down list. It stays open after a choice, so several can be tried;
+/// clicking its box, clicking elsewhere or Esc closes it. The box shows
+/// `unlisted` while `current` is None. Returns a new choice.
+pub fn dropdown(
+    ui: &mut Ui,
+    salt: impl Hash + Debug,
+    width: f32,
+    options: &[impl AsRef<str>],
+    current: Option<usize>,
+    unlisted: &str,
+) -> Option<usize> {
+    let size = vec2(width, ui.spacing().interact_size.y + 2.0);
+    list_box(
+        ui,
+        salt,
+        size,
+        current.is_none().then_some(unlisted),
+        options,
+        current,
+    )
+}
+
+/// A drop-down whose box always shows `title` rather than the choice.
+pub fn pick_list(
+    ui: &mut Ui,
+    title: &str,
+    options: &[impl AsRef<str>],
+    current: Option<usize>,
+) -> Option<usize> {
+    let font = TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font, Color32::PLACEHOLDER);
+    let size = vec2(text.size().x + 44.0, ui.spacing().interact_size.y + 2.0);
+    list_box(ui, title, size, Some(title), options, current)
+}
+
+fn list_box(
+    ui: &mut Ui,
+    salt: impl Hash + Debug,
+    size: Vec2,
+    title: Option<&str>,
+    options: &[impl AsRef<str>],
+    current: Option<usize>,
+) -> Option<usize> {
+    let ctx = ui.ctx().clone();
+    let id = ui.make_persistent_id(("dropdown", salt));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let shown = current.and_then(|i| options.get(i)).map(|s| s.as_ref());
+    resp.widget_info(|| {
+        WidgetInfo::labeled(Role::ComboBox, true, title.or(shown).unwrap_or_default())
+    });
+
+    let popup = Popup::menu(&resp)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .style(blind_style)
+        .width(rect.width());
+    let open = popup.is_open();
+    if ui.is_rect_visible(rect) {
+        paint_box(
+            ui,
+            rect,
+            id,
+            title,
+            options,
+            current,
+            open || resp.hovered(),
+        );
+    }
+    let up = popup.get_best_align().child.y() == Align::Max;
+    let just_opened = open && resp.clicked();
+    let mut picked = None;
+    popup.show(|ui| {
+        ui.set_min_width(rect.width());
+        blind(ui, up, |ui| {
+            // Half a row at the end shows that a long list goes on.
+            let mut scroll = ScrollArea::vertical().max_height(ROW * 12.5);
+            if just_opened {
+                let above = current.unwrap_or(0).saturating_sub(5);
+                scroll = scroll.vertical_scroll_offset(above as f32 * ROW);
+            }
+            scroll.show(ui, |ui| {
+                for (i, o) in options.iter().enumerate() {
+                    let look = RowLook {
+                        home: current == Some(i),
+                        ..Default::default()
+                    };
+                    if row(ui, o.as_ref(), "", look).clicked() && current != Some(i) {
+                        picked = Some(i);
+                    }
+                }
+            });
+        });
+    });
+    if let (Some(to), Some(from)) = (picked, current) {
+        let start = ctx.input(|i| i.time);
+        ctx.data_mut(|d| d.insert_temp(id.with("rolling"), Rolling { from, to, start }));
+    }
+    picked
+}
+
+fn paint_box(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    title: Option<&str>,
+    options: &[impl AsRef<str>],
+    current: Option<usize>,
+    lit: bool,
+) {
+    let c = p();
+    let ctx = ui.ctx();
+    let col = if lit { Color32::WHITE } else { c.text };
+    ui.painter().rect_filled(rect, CORNER, BLIND);
+    let m = pos2(rect.right() - 15.0, rect.center().y + 0.5);
+    ui.painter().add(Shape::convex_polygon(
+        vec![
+            m + vec2(-4.5, -2.5),
+            m + vec2(4.5, -2.5),
+            m + vec2(0.0, 3.0),
+        ],
+        if lit { c.accent } else { c.text_dim },
+        Stroke::NONE,
+    ));
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + 10.0, rect.top()),
+        pos2(rect.right() - 25.0, rect.bottom()),
+    );
+    let painter = ui.painter().with_clip_rect(inner.intersect(ui.clip_rect()));
+    let font = TextStyle::Button.resolve(ui.style());
+    let line = |text: &str, down: f32| {
+        painter.text(
+            pos2(inner.left(), inner.center().y + down),
+            egui::Align2::LEFT_CENTER,
+            text,
+            font.clone(),
+            col,
+        );
+    };
+    if let Some(t) = title {
+        line(t, 0.0);
+        return;
+    }
+    let Some(current) = current else { return };
+    let mut at = current as f32;
+    let rolling = ctx
+        .data(|d| d.get_temp::<Rolling>(id.with("rolling")))
+        .filter(|r| r.to == current && motion(ctx).is_some_and(|m| m.list_value));
+    if let Some(r) = rolling {
+        let secs = (ctx.input(|i| i.time) - r.start) as f32;
+        let t = (secs / roll_time(r.from.abs_diff(r.to))).clamp(0.0, 1.0);
+        if t < 1.0 {
+            ctx.request_repaint();
+            let e = t * t * (3.0 - 2.0 * t);
+            at = r.from as f32 + (current as f32 - r.from as f32) * e;
+        }
+    }
+    for i in at.floor() as usize..=at.ceil() as usize {
+        if let Some(o) = options.get(i) {
+            line(o.as_ref(), (i as f32 - at) * rect.height());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::button_ex;
+
+    /// Heights of the lift over `secs`, 60 times a second.
+    fn ride(mut l: Lift, to: f32, secs: f32) -> Vec<Lift> {
+        (0..(secs * 60.0) as usize)
+            .map(|_| {
+                l = l.step(to, 1.0 / 60.0);
+                l
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_lift_arrives_without_running_past() {
+        let trip = ride(Lift::at(0.0), 26.0, 0.4);
+        assert!(trip.windows(2).all(|w| w[1].y >= w[0].y));
+        assert!(trip.iter().all(|l| l.y <= 26.0));
+        assert_eq!(trip.last(), Some(&Lift::at(26.0)));
+        // One floor is most of the way there in a fifth of a second.
+        assert!(trip[12].y > 0.95 * 26.0);
+    }
+
+    #[test]
+    fn the_lift_keeps_its_speed_when_sent_elsewhere() {
+        let l = *ride(Lift::at(0.0), 104.0, 0.05).last().unwrap();
+        let on = l.step(130.0, 1.0 / 60.0);
+        assert!(l.speed > 0.0 && on.y > l.y);
+        // Called back, it slows before it turns: no jump.
+        let back = l.step(0.0, 1.0 / 60.0);
+        assert!((back.y - l.y).abs() < 26.0);
+    }
+
+    fn show(ctx: &egui::Context, add: impl FnMut(&mut Ui)) {
+        ctx.run_ui(Default::default(), add).textures_delta.clear();
+    }
+
+    #[test]
+    fn grouped_buttons_touch_and_what_follows_does_not() {
+        let ctx = egui::Context::default();
+        crate::apply(&ctx);
+        crate::set_motion(&ctx, Motion::default());
+        let mut rects = Vec::new();
+        show(&ctx, |ui| {
+            rects.clear();
+            ui.horizontal(|ui| {
+                button_group(ui, |ui| {
+                    rects.push(button(ui, "One").rect);
+                    rects.push(button(ui, "Two").rect);
+                });
+                rects.push(button(ui, "Three").rect);
+            });
+        });
+        assert_eq!(rects[0].right(), rects[1].left());
+        assert!(rects[2].left() - rects[1].right() >= 7.0);
+    }
+
+    #[test]
+    fn a_wrapped_strip_is_drawn_in_pieces() {
+        let at = |x: f32, y: f32| {
+            (
+                Rect::from_min_size(pos2(x, y), vec2(50.0, 26.0)),
+                Kind::Normal,
+                true,
+            )
+        };
+        let Shape::Vec(s) = strip_shape(vec![at(50.0, 0.0), at(0.0, 0.0), at(0.0, 32.0)]) else {
+            panic!("expected several shapes");
+        };
+        let backs = s.iter().filter(|s| matches!(s, Shape::Rect(_))).count();
+        assert_eq!((backs, s.len()), (2, 3));
+    }
+
+    #[test]
+    fn nothing_is_left_of_a_group_for_later_buttons() {
+        let ctx = egui::Context::default();
+        crate::apply(&ctx);
+        crate::set_motion(&ctx, Motion::default());
+        show(&ctx, |ui| {
+            button_group(ui, |ui| button(ui, "One"));
+            assert!(ui.ctx().data(|d| d.get_temp::<Strip>(strip_id())).is_none());
+            button_ex(ui, "Two", Kind::Primary, false);
+        });
+    }
+}

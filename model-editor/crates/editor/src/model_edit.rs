@@ -558,14 +558,10 @@ impl ModelEditWindow {
                     .on_hover_text("Draw order: materials with a higher order are drawn later (useful for glass and decals over a body).");
             });
             ui.label("Type");
-            egui::ComboBox::from_id_salt("mat-type")
-                .selected_text(&self.mat_type)
-                .width(300.0)
-                .show_ui(ui, |ui| {
-                    for t in KNOWN_TYPES {
-                        ui.selectable_value(&mut self.mat_type, t.to_string(), *t);
-                    }
-                });
+            let here = KNOWN_TYPES.iter().position(|t| *t == self.mat_type);
+            if let Some(i) = theme::dropdown(ui, "mat-type", 300.0, KNOWN_TYPES, here, &self.mat_type) {
+                self.mat_type = KNOWN_TYPES[i].to_string();
+            }
             let maps: Vec<String> = mtl.textures().iter().map(|t| t.map.clone()).collect();
             let dropped = mdl_edit::maps_dropped_by(&self.mat_type, &maps);
             if !dropped.is_empty() {

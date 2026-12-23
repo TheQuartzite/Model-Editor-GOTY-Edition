@@ -7,7 +7,8 @@
 //! saved, the preview reloads and keeps the camera where it was.
 //!
 //! Mouse: left-drag orbits, Ctrl + left-drag moves the sun, right- or
-//! middle-drag pans, the wheel zooms, double-click frames the model again.
+//! middle-drag pans, the wheel zooms, double-click frames the model again. While
+//! the Pan well window is open, a click places the well and its outline drags.
 //!
 //! A freshly opened model plays a short build-up: its wireframe sweeps in, then
 //! the surfaces sweep over it. Labels (`labelList`) are drawn with sample text,
@@ -24,6 +25,7 @@ use eframe::glow::{self, HasContext};
 
 use crate::theme;
 use tf3_formats::mdl::Mdl;
+use tf3_formats::panwell::{DrawnPart, Well};
 use tf3_formats::scene::{self, ConsistCar, LightKind, LightShape, ModelLocation, Scene};
 use tf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tf3_formats::workspace::Workspace;
@@ -181,6 +183,14 @@ pub struct Viewport {
     pub decal_tool: Option<DecalTool>,
     /// Why icons can't be saved beside this model (game or Mod Hub files), if so.
     pub icons_read_only: Option<String>,
+    /// The Pan well window's outline, while that window is open.
+    pub well: Option<WellOutline>,
+    /// What the mouse did to it, for the window to act on.
+    pub well_input: Option<WellInput>,
+    well_drag: Option<WellHandle>,
+    well_preview: Option<WellPreview>,
+    /// The last frame's view, to find what's under the mouse.
+    last_view_proj: Option<[f32; 16]>,
     /// Clicks pick a spot on the model (into `picked`) while this is on.
     pub picking: bool,
     pub picked: Option<Pick>,
@@ -188,6 +198,42 @@ pub struct Viewport {
     pub loads: u64,
     /// Emitters of the open Particles tab, drawn over the model.
     pub emitters: Vec<view::EmitterMark>,
+}
+
+/// What the Pan well window shows in the 3D view.
+#[derive(Clone, Copy)]
+pub struct WellOutline {
+    pub well: Well,
+    pub roof_z: f64,
+    pub floor_z: f64,
+    /// The well can be cut as it is.
+    pub ok: bool,
+}
+
+/// The mouse did something to the well in the 3D view.
+pub enum WellInput {
+    /// A click on the view: a ray from the eye through that point.
+    Pick([f64; 3], [f64; 3]),
+    /// The outline was dragged to this.
+    Drag(Well),
+}
+
+/// Changed geometry to show instead of the loaded one, by node and sub-mesh.
+pub struct WellPreview {
+    pub lod: usize,
+    pub parts: Vec<(usize, usize, DrawnPart)>,
+    /// The well itself with its colour and metal/gloss/AO textures, when it has
+    /// a material of its own.
+    pub own: Option<(DrawnPart, Rgba, Rgba)>,
+}
+
+/// Which part of the outline is being dragged.
+#[derive(Clone, Copy, PartialEq)]
+enum WellHandle {
+    /// All of it, held at this offset from the centre.
+    Move([f64; 2]),
+    /// One edge: 0 to 3 for -x, +x, -y, +y.
+    Edge(usize),
 }
 
 /// The plate in the preview's corner: the open model and how its mod validated.
@@ -388,6 +434,11 @@ impl Viewport {
             },
             decal_tool: None,
             icons_read_only: None,
+            well: None,
+            well_input: None,
+            well_drag: None,
+            well_preview: None,
+            last_view_proj: None,
             picking: false,
             picked: None,
             loads: 0,
@@ -506,6 +557,164 @@ impl Viewport {
         self.load_error = None;
         if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
             r.lock().unwrap().clear(gl);
+        }
+    }
+
+    /// The LOD on screen, once it has loaded.
+    pub fn shown_lod(&self) -> Option<usize> {
+        self.loaded.as_ref().map(|l| l.lod)
+    }
+
+    /// Turn the camera to look down at something `size` metres across.
+    pub fn look_down_at(&mut self, target: [f64; 3], size: f64) {
+        self.camera = Some(Camera {
+            target: target.map(|v| v as f32),
+            yaw: 0.6,
+            pitch: 0.75,
+            distance: (size as f32 * 2.8).max(1.0),
+        });
+        self.intro = None;
+        self.intro_pending = false;
+    }
+
+    /// Show a well in the loaded model, or (`None`) the model as it is.
+    pub fn set_well_preview(&mut self, preview: Option<WellPreview>) {
+        if preview.is_none() && self.well_preview.is_none() {
+            return;
+        }
+        self.well_preview = preview;
+        self.apply_well_preview();
+    }
+
+    fn apply_well_preview(&mut self) {
+        let (Some(r), Some(gl), Some(sc)) = (&self.renderer, &self.gl, &self.anim_scene) else {
+            return;
+        };
+        let p = self.well_preview.as_ref().filter(|p| p.lod == sc.lod);
+        if let Err(e) = r.lock().unwrap().show_well(gl, sc, p) {
+            crashlog::action(format!("3D preview: pan well: {e}"));
+        }
+    }
+
+    /// Mouse on the well outline. Returns true while it has the mouse.
+    fn well_mouse(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) -> bool {
+        let (Some(o), Some(vp)) = (self.well, self.last_view_proj) else {
+            self.well_drag = None;
+            return false;
+        };
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let from = ui.input(|i| i.pointer.press_origin());
+            self.well_drag = from.and_then(|pos| {
+                let edge = well_handles(&o)
+                    .iter()
+                    .position(|h| project(&vp, *h, rect).is_some_and(|s| s.distance(pos) < 12.0));
+                if let Some(i) = edge {
+                    return Some(WellHandle::Edge(i));
+                }
+                let p = on_level(&vp, rect, pos, o.roof_z)?;
+                let d = [p[0] - o.well.x, p[1] - o.well.y];
+                (d[0].abs() < o.well.length / 2.0 && d[1].abs() < o.well.width / 2.0)
+                    .then_some(WellHandle::Move(d))
+            });
+        }
+        if let Some(h) = self.well_drag {
+            let at = response
+                .interact_pointer_pos()
+                .and_then(|pos| on_level(&vp, rect, pos, o.roof_z));
+            if let Some(p) = at {
+                let mut w = o.well;
+                // Whole centimetres, so the numbers in the window stay readable.
+                let cm = |v: f64| (v * 100.0).round() / 100.0;
+                match h {
+                    WellHandle::Move(d) => {
+                        w.x = cm(p[0] - d[0]);
+                        w.y = cm(p[1] - d[1]);
+                        // The middle of the vehicle holds on to it a little.
+                        if w.y.abs() < 0.05 {
+                            w.y = 0.0;
+                        }
+                    }
+                    WellHandle::Edge(i) => {
+                        let (lo, hi) = (w.lo(), w.hi());
+                        let k = i / 2;
+                        let still = if i % 2 == 0 { hi[k] } else { lo[k] };
+                        let size = cm((p[k] - still).abs()).max(0.1);
+                        // Across the vehicle both edges move, so it stays centred.
+                        if k == 0 {
+                            w.length = size;
+                            let half = size / if i % 2 == 0 { -2.0 } else { 2.0 };
+                            w.x = ((still + half) * 1000.0).round() / 1000.0;
+                        } else {
+                            w.width = cm((p[1] - w.y).abs() * 2.0).max(0.1);
+                        }
+                    }
+                }
+                if w != o.well {
+                    self.well_input = Some(WellInput::Drag(w));
+                }
+            }
+            if response.drag_stopped() || !response.dragged() {
+                self.well_drag = None;
+            }
+            return true;
+        }
+        if response.clicked() {
+            if let Some((from, dir)) = response
+                .interact_pointer_pos()
+                .and_then(|pos| ray(&vp, rect, pos))
+            {
+                self.well_input = Some(WellInput::Pick(from, dir));
+            }
+        }
+        false
+    }
+
+    /// The well's outline, floor and handles, drawn over the 3D view.
+    fn draw_well(&self, ui: &egui::Ui, rect: egui::Rect, vp: &[f32; 16]) {
+        let Some(o) = &self.well else { return };
+        let (lo, hi) = (o.well.lo(), o.well.hi());
+        let colour = if o.ok {
+            theme::p().accent
+        } else {
+            theme::p().warn
+        };
+        let corner = |i: usize, z: f64| {
+            let c = [
+                [lo[0], lo[1]],
+                [hi[0], lo[1]],
+                [hi[0], hi[1]],
+                [lo[0], hi[1]],
+            ][i % 4];
+            project(vp, [c[0] as f32, c[1] as f32, z as f32], rect)
+        };
+        let painter = ui.painter_at(rect);
+        let line = |a: Option<egui::Pos2>, b: Option<egui::Pos2>, w: f32, c: Color32| {
+            if let (Some(a), Some(b)) = (a, b) {
+                painter.line_segment([a, b], egui::Stroke::new(w, c));
+            }
+        };
+        for i in 0..4 {
+            line(corner(i, o.roof_z), corner(i + 1, o.roof_z), 2.0, colour);
+            let faint = colour.gamma_multiply(0.45);
+            line(corner(i, o.floor_z), corner(i + 1, o.floor_z), 1.0, faint);
+            line(corner(i, o.roof_z), corner(i, o.floor_z), 1.0, faint);
+        }
+        let mouse = ui.input(|i| i.pointer.hover_pos());
+        for (i, h) in well_handles(o).iter().enumerate() {
+            let Some(p) = project(vp, *h, rect) else {
+                continue;
+            };
+            let hot = self.well_drag == Some(WellHandle::Edge(i))
+                || (self.well_drag.is_none() && mouse.is_some_and(|m| m.distance(p) < 12.0));
+            let r =
+                egui::Rect::from_center_size(p, egui::Vec2::splat(if hot { 13.0 } else { 9.0 }));
+            painter.rect_filled(r, 1.0, if hot { theme::p().text } else { colour });
+            painter.rect_stroke(
+                r,
+                1.0,
+                egui::Stroke::new(1.0, theme::p().viewport),
+                egui::StrokeKind::Outside,
+            );
         }
     }
 
@@ -693,6 +902,9 @@ impl Viewport {
                 self.loads += 1;
                 self.wear_loaded = false;
                 self.labels_drawn = None;
+                if self.well_preview.is_some() {
+                    self.apply_well_preview();
+                }
             }
             Err(e) => {
                 crashlog::action(format!("3D preview: {e}"));
@@ -810,10 +1022,15 @@ if theme::button(ui, "Frame")
             return;
         }
 
-        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let on_well = self.well_mouse(ui, rect, &response);
+        let ctrl = ui.input(|i| i.modifiers.ctrl) && !on_well;
         // The decal being placed gets the mouse first.
-        let mut on_decal = false;
-        if let Some(cam) = self.camera.as_ref().filter(|_| !ctrl && !self.sun_drag) {
+        let mut on_decal = on_well;
+        if let Some(cam) = self
+            .camera
+            .as_ref()
+            .filter(|_| !on_well && !ctrl && !self.sun_drag)
+        {
             let view_proj = self.view_proj(cam, rect);
             let v = decals::View::new(rect, ui.clip_rect(), view_proj, cam.eye());
             let animated = self.anim.event.is_some();
@@ -871,7 +1088,8 @@ if theme::button(ui, "Frame")
                     cam.distance = (cam.distance * (-scroll * 0.002).exp()).clamp(0.05, 5000.0);
                 }
             }
-            if response.double_clicked() && !self.picking {
+            // With the well on screen or while picking parts, clicks do that instead.
+            if response.double_clicked() && self.well.is_none() && !self.picking {
                 self.camera = None;
                 self.start_load(false);
             }
@@ -954,6 +1172,7 @@ if theme::button(ui, "Frame")
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             let view_proj = self.view_proj(cam, rect);
+            self.last_view_proj = Some(view_proj);
             if self.picking && response.clicked() && !self.sun_drag {
                 if let Some(pos) = response.interact_pointer_pos() {
                     let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
@@ -1155,6 +1374,7 @@ if theme::button(ui, "Frame")
                     }
                 }
             }
+            self.draw_well(ui, rect, &view_proj);
             if self.sun_drag || (ctrl && response.hovered()) {
                 self.draw_sun(ui, rect, &view_proj, cam);
             }
@@ -1609,7 +1829,7 @@ if theme::button(ui, "Frame")
         }
     }
 
-    /// Show the In-game icons window (the Screenshot button).
+    /// Show the Icon Maker window (the Screenshot button).
     pub fn open_icons(&mut self) {
         crashlog::action("icons: window opened");
         self.icons.open = true;
@@ -1831,7 +2051,7 @@ if theme::button(ui, "Frame")
             Some(Source::Model(_, l, _)) => Some(l.file.clone()),
             _ => None,
         };
-        egui::Window::new("In-game icons")
+        egui::Window::new("Icon Maker")
             .open(&mut open)
             .resizable(true)
             .default_size([560.0, 720.0])
@@ -2153,6 +2373,9 @@ pub struct Renderer {
     gpu_formats: GpuFormats,
     /// Uniform locations, looked up once instead of on every draw.
     uniforms: std::cell::RefCell<HashMap<&'static str, Option<glow::UniformLocation>>>,
+    /// While a well is shown: the parts it changed (index into `parts`) with
+    /// their own buffers and vertex counts, to put back afterwards.
+    set_aside: Vec<(usize, glow::VertexArray, glow::Buffer, i32)>,
 }
 
 const VERT: &str = r#"
@@ -2360,6 +2583,7 @@ impl Renderer {
                 is_es: sv.version_declaration().contains(" es"),
                 gpu_formats: gpu_formats(gl),
                 uniforms: Default::default(),
+                set_aside: Vec::new(),
             };
             crashlog::action(format!(
                 "3D preview: GPU takes compressed textures: {:?}",
@@ -2460,8 +2684,91 @@ impl Renderer {
         Ok(())
     }
 
+    /// Show changed geometry in place of the loaded parts, or put them back.
+    fn show_well(
+        &mut self,
+        gl: &glow::Context,
+        sc: &Scene,
+        preview: Option<&WellPreview>,
+    ) -> Result<(), String> {
+        for (i, vao, vbo, n) in std::mem::take(&mut self.set_aside) {
+            let p = &mut self.parts[i];
+            unsafe {
+                gl.delete_vertex_array(p.vao);
+                gl.delete_buffer(p.vbo);
+            }
+            (p.vao, p.vbo, p.vertices) = (vao, vbo, n);
+        }
+        // The well's own part is always the last one.
+        if self.parts.last().is_some_and(|p| p.part == WELL_PART) {
+            if let Some(p) = self.parts.pop() {
+                unsafe {
+                    gl.delete_vertex_array(p.vao);
+                    gl.delete_buffer(p.vbo);
+                }
+            }
+        }
+        let keys = ["pan well colour", "pan well mga"].map(PathBuf::from);
+        for k in &keys {
+            if let Some(t) = self.textures.remove(k) {
+                unsafe { gl.delete_texture(t) };
+            }
+        }
+        let Some(preview) = preview else {
+            return Ok(());
+        };
+        for (node, submesh, d) in &preview.parts {
+            let at = self.parts.iter().position(|p| {
+                sc.parts
+                    .get(p.part)
+                    .is_some_and(|s| s.node == *node && s.submesh == *submesh)
+            });
+            let Some(i) = at else { continue };
+            let (vao, vbo) =
+                unsafe { make_vao(gl, &interleave(&d.positions, &d.normals, &d.uvs))? };
+            let p = &mut self.parts[i];
+            self.set_aside.push((i, p.vao, p.vbo, p.vertices));
+            (p.vao, p.vbo, p.vertices) = (vao, vbo, d.positions.len() as i32);
+        }
+        if let Some((d, colour, mga)) = &preview.own {
+            let (vao, vbo) =
+                unsafe { make_vao(gl, &interleave(&d.positions, &d.normals, &d.uvs))? };
+            for (k, img) in keys.iter().zip([colour, mga]) {
+                let t = unsafe { upload_texture(gl, img)? };
+                self.textures.insert(k.clone(), t);
+            }
+            let [colour, mga] = keys;
+            self.parts.push(GpuPart {
+                vao,
+                vbo,
+                vertices: d.positions.len() as i32,
+                texture: Some(colour),
+                transparent: false,
+                cutout: false,
+                part: WELL_PART,
+                light: None,
+                emissive_color: [1.0; 3],
+                interior: false,
+                mga: Some(mga),
+                cblend: None,
+                normal_lines: None,
+                tangent_lines: None,
+                mesh_path: String::new(),
+                material_path: None,
+                centre: d.positions.first().copied().unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
     fn clear(&mut self, gl: &glow::Context) {
         self.clear_labels(gl);
+        for (_, vao, vbo, _) in self.set_aside.drain(..) {
+            unsafe {
+                gl.delete_vertex_array(vao);
+                gl.delete_buffer(vbo);
+            }
+        }
         unsafe {
             for p in self.parts.drain(..) {
                 gl.delete_vertex_array(p.vao);
@@ -3271,6 +3578,39 @@ const IDENTITY_F32: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
+/// The part number of a well that isn't in the scene.
+const WELL_PART: usize = usize::MAX;
+
+/// Where the outline's edge handles sit: -x, +x, -y, +y.
+fn well_handles(o: &WellOutline) -> [[f32; 3]; 4] {
+    let (lo, hi, w) = (o.well.lo(), o.well.hi(), o.well);
+    [[lo[0], w.y], [hi[0], w.y], [w.x, lo[1]], [w.x, hi[1]]]
+        .map(|p| [p[0] as f32, p[1] as f32, o.roof_z as f32])
+}
+
+/// The ray through a point of the view: where it starts and which way it goes.
+fn ray(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2) -> Option<([f64; 3], [f64; 3])> {
+    let inv = scene::invert(&vp.map(f64::from))?;
+    let x = ((pos.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
+    let y = (1.0 - (pos.y - rect.top()) / rect.height() * 2.0) as f64;
+    let at = |z: f64| {
+        let c = [x, y, z, 1.0];
+        let v = [0, 1, 2, 3].map(|r| (0..4).map(|k| inv[k * 4 + r] * c[k]).sum::<f64>());
+        [v[0] / v[3], v[1] / v[3], v[2] / v[3]]
+    };
+    let (a, b) = (at(-1.0), at(1.0));
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    (l.is_finite() && l > 0.0).then(|| (a, d.map(|v| v / l)))
+}
+
+/// Where the ray through `pos` meets the level plane at height `z`.
+fn on_level(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2, z: f64) -> Option<[f64; 2]> {
+    let (a, d) = ray(vp, rect, pos)?;
+    let t = (z - a[2]) / d[2];
+    (t.is_finite() && t > 0.0).then(|| [a[0] + d[0] * t, a[1] + d[1] * t])
+}
+
 fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -3339,6 +3679,21 @@ unsafe fn make_vao(
     Ok((vao, vbo))
 }
 
+/// position, normal, uv per vertex, as [`make_vao`] takes them.
+fn interleave(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]]) -> Vec<f32> {
+    let mut v = Vec::with_capacity(positions.len() * 8);
+    for (i, pos) in positions.iter().enumerate() {
+        let nrm = normals.get(i).copied().unwrap_or_else(|| {
+            // No normals in the mesh: use the triangle's own.
+            let t = i / 3 * 3;
+            face_normal(positions[t], positions[t + 1], positions[t + 2])
+        });
+        let uv = uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+        v.extend_from_slice(&[pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], uv[0], uv[1]]);
+    }
+    v
+}
+
 /// Interleave every part's vertices (and its Normals overlay lines). Runs on the
 /// loader thread.
 fn prepare(sc: &Scene) -> Vec<Prepared> {
@@ -3361,19 +3716,9 @@ fn prepare(sc: &Scene) -> Vec<Prepared> {
                     centre: [0.0; 3],
                 };
             }
-            let mut v = Vec::with_capacity(n * 8);
+            let v = interleave(&p.positions, &p.normals, &p.uvs);
             let mut centre = [0.0f32; 3];
-            for i in 0..n {
-                let pos = p.positions[i];
-                let nrm = p.normals.get(i).copied().unwrap_or_else(|| {
-                    // No normals in the mesh: use the triangle's own.
-                    let t = i / 3 * 3;
-                    face_normal(p.positions[t], p.positions[t + 1], p.positions[t + 2])
-                });
-                let uv = p.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                v.extend_from_slice(&[
-                    pos[0], pos[1], pos[2], nrm[0], nrm[1], nrm[2], uv[0], uv[1],
-                ]);
+            for pos in &p.positions {
                 for k in 0..3 {
                     centre[k] += pos[k] / n as f32;
                 }

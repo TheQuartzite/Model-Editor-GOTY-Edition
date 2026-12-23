@@ -289,6 +289,45 @@ pub fn set_node_transf(
     e.apply(src)
 }
 
+/// A node that should draw another mesh.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeMeshEdit {
+    pub lod: usize,
+    /// As numbered by [`Mdl::nodes`].
+    pub node: usize,
+    pub mesh: String,
+    /// A material for one more sub-mesh, added after the node's others.
+    pub add_material: Option<String>,
+}
+
+/// Point nodes at other meshes (and add their extra materials), all at once.
+pub fn set_node_meshes(mdl: &Mdl, changes: &[NodeMeshEdit]) -> Result<String, ParseError> {
+    let src = &mdl.file.src;
+    let mut e = Edits::new();
+    for c in changes {
+        let nodes = lod_node_tables(mdl, c.lod);
+        let Some(node) = nodes.get(c.node) else {
+            continue;
+        };
+        set_field(&mut e, src, node, "mesh", &crate::lua::quote(&c.mesh));
+        let Some(m) = &c.add_material else { continue };
+        let m = crate::lua::quote(m);
+        match node.as_table().and_then(|t| t.get("materials")) {
+            // Straight after the last one, so a comma or comment there stays put.
+            Some(list) if list.as_table().is_some_and(|t| t.array().next().is_some()) => {
+                let end = list
+                    .as_table()
+                    .and_then(|t| t.array().last())
+                    .map_or(list.span.end, |n| n.span.end);
+                e.replace(Span { start: end, end }, format!(", {m}"));
+            }
+            Some(list) => e.replace(list.span, format!("{{ {m} }}")),
+            None => set_field(&mut e, src, node, "materials", &format!("{{ {m} }}")),
+        }
+    }
+    e.apply(src)
+}
+
 /// Translation, rotation (degrees about X, then Y, then Z) and scale, the way
 /// the transform dialog shows a node's `transf`.
 #[derive(Debug, Clone, Copy, PartialEq)]

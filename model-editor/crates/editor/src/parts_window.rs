@@ -6,6 +6,8 @@
 //!   that's part of the body's mesh.
 //! - **Add**: pick a model, tick its parts, click the spot on this model. A ghost
 //!   shows where they'll go; copies for the other side and end go along.
+//! - **Pantograph**: the same for a pantograph, picked from the vehicles that have
+//!   one (see [`pantograph`]).
 //!
 //! The work is done by [`tf3_formats::parts`]; every change can be undone from the
 //! status bar.
@@ -27,13 +29,23 @@ use tf3_formats::workspace::{Location, ModFolder, Workspace};
 
 use crate::model_tree;
 use crate::theme;
+use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
 use crate::viewport::{Extra, Pick, Viewport};
+
+mod pantograph;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tab {
     Remove,
     Add,
+    Pantograph,
 }
+
+const TABS: [(Tab, &str); 3] = [
+    (Tab::Remove, "Remove parts"),
+    (Tab::Add, "Add parts"),
+    (Tab::Pantograph, "Pantograph"),
+];
 
 pub enum PartsEvent {
     None,
@@ -42,12 +54,22 @@ pub enum PartsEvent {
     Written(Done),
 }
 
+/// What was clicked at the bottom of the panel.
+enum Foot {
+    Nothing,
+    Add,
+    Done,
+}
+
 /// A model parts can be taken from.
 struct Listed {
     at: Resolved,
     /// `mod: path`, lower case, for the filter.
     search: String,
-    label: String,
+    /// File name, without `.mdl`.
+    name: String,
+    /// The game, or the mod it's in.
+    owner: String,
 }
 
 struct Source {
@@ -66,6 +88,8 @@ pub struct PartsWindow {
     notes: Vec<String>,
     /// The 3D highlight needs drawing again.
     dirty: bool,
+    /// Height of the part of the panel that scrolls.
+    tall: f32,
 
     // Remove
     loose: bool,
@@ -84,6 +108,19 @@ pub struct PartsWindow {
     models_rx: Option<Receiver<Vec<Listed>>>,
     models_open: bool,
     models_filter: String,
+    /// Which of `models` have one, once looked through.
+    pantos: Option<HashSet<usize>>,
+    pantos_rx: Option<Receiver<HashSet<usize>>>,
+    /// The parts of each pantograph of the chosen model, and which one is taken.
+    found: Vec<Vec<usize>>,
+    which: usize,
+    /// The parts that keep it up both ways, if its vehicle swaps it by direction.
+    up: Option<Vec<usize>>,
+    /// Take those rather than all of it.
+    stay_up: bool,
+    /// Where the next pantograph stands, and the part to attach it to: the middle
+    /// of a well's floor, or where the last one was put.
+    stand: Option<([f64; 3], String)>,
     source: Option<Source>,
     source_nodes: BTreeSet<usize>,
     source_filter: String,
@@ -116,6 +153,7 @@ impl PartsWindow {
             message: None,
             notes: Vec::new(),
             dirty: true,
+            tall: 0.0,
             loose: false,
             nodes: BTreeSet::new(),
             pieces: BTreeMap::new(),
@@ -128,6 +166,13 @@ impl PartsWindow {
             models_rx: None,
             models_open: true,
             models_filter: String::new(),
+            pantos: None,
+            pantos_rx: None,
+            found: Vec::new(),
+            which: 0,
+            up: None,
+            stay_up: true,
+            stand: None,
             source: None,
             source_nodes: BTreeSet::new(),
             source_filter: String::new(),
@@ -191,7 +236,7 @@ impl PartsWindow {
             self.notes.clear();
             match self.tab {
                 Tab::Remove => self.pick_to_remove(&p, view),
-                Tab::Add => self.pick_spot(&p, mdl, view),
+                Tab::Add | Tab::Pantograph => self.pick_spot(&p, mdl, view),
             }
         }
 
@@ -203,57 +248,48 @@ impl PartsWindow {
             .default_size(370.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    theme::section_label(ui, "Parts");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::button(ui, "×").on_hover_text("Close").clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    for (t, name) in [(Tab::Remove, "Remove parts"), (Tab::Add, "Add parts")] {
-                        if ui.selectable_label(self.tab == t, name).clicked() && self.tab != t {
-                            self.tab = t;
-                            self.message = None;
-                            self.notes.clear();
-                            self.dirty = true;
-                        }
-                    }
-                });
-                ui.separator();
-                change = match self.tab {
-                    Tab::Remove => {
-                        let tall = ui.available_height() - self.message_room();
-                        egui::ScrollArea::vertical()
-                            .id_salt("remove-tab")
-                            .max_height(tall)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_max_height(tall);
-                                self.remove_tab(ui, ws, mdl, lod, view)
-                            })
-                            .inner
-                    }
-                    Tab::Add => self.add_tab(ui, ws, mdl),
+                let (icon, name) = if self.tab == Tab::Pantograph {
+                    (ToolIcon::Pantograph, "Add a pantograph")
+                } else {
+                    (ToolIcon::Puzzle, "Parts")
                 };
-                ui.scope(|ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                    if let Some((ok, m)) = &self.message {
-                        ui.add_space(4.0);
-                        ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
-                    }
-                    for n in &self.notes {
-                        ui.label(RichText::new(format!("• {n}")).small());
-                    }
-                });
+                open = panel_title(ui, icon, name);
+                clear_of_scroll_bar(ui);
+                ui.add_space(4.0);
+                let now = TABS.iter().position(|(t, _)| *t == self.tab).unwrap_or(0);
+                if let Some(i) = theme::segments(ui, "tabs", &TABS.map(|(_, n)| n), now) {
+                    self.switch_to(TABS[i].0);
+                }
+                ui.add_space(4.0);
+                // What was done and the main button stay in reach under the rest.
+                let mut add = false;
+                egui::Panel::bottom("parts-foot")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+                    .show_separator_line(false)
+                    .show(ui, |ui| match self.foot(ui, ws) {
+                        Foot::Nothing => {}
+                        Foot::Add => add = true,
+                        Foot::Done => open = false,
+                    });
+                self.tall = ui.available_height();
+                egui::ScrollArea::vertical()
+                    .id_salt(("parts-tab", now))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.tab {
+                        Tab::Remove => change = self.remove_tab(ui, ws, mdl, lod, view),
+                        Tab::Add => self.add_tab(ui, ws, mdl),
+                        Tab::Pantograph => self.pantograph_tab(ui, ws, mdl),
+                    });
+                if add {
+                    change = self.added_parts(ws, mdl);
+                }
             });
 
         if std::mem::take(&mut self.dirty) {
             let extras = match self.tab {
                 Tab::Remove => self.highlight(mdl, lod, view),
-                Tab::Add if self.already_added() => Vec::new(),
-                Tab::Add => self.ghost(),
+                _ if self.already_added() => Vec::new(),
+                _ => self.ghost(),
             };
             view.set_extras(&extras);
             ctx.request_repaint();
@@ -272,7 +308,7 @@ impl PartsWindow {
                         format!("{}. Undo is in the status bar.", done.message),
                     ));
                     self.notes = notes;
-                    if self.tab == Tab::Add {
+                    if self.tab != Tab::Remove {
                         self.added = Some(self.add_key());
                     }
                     self.before = Some(mdl.file.src.clone());
@@ -291,12 +327,62 @@ impl PartsWindow {
         }
     }
 
-    /// Height kept free under the tab for the message and its notes.
-    fn message_room(&self) -> f32 {
-        if self.message.is_none() && self.notes.is_empty() {
-            8.0
+    /// Height left in view under what the tab has drawn so far, before scrolling.
+    fn room_left(&self, ui: &egui::Ui) -> f32 {
+        self.tall - ui.min_rect().height()
+    }
+
+    /// The bottom of the panel: what was just done, and the button that adds.
+    fn foot(&self, ui: &mut egui::Ui, ws: &Workspace) -> Foot {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        if let Some((ok, m)) = &self.message {
+            ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
+        }
+        for n in &self.notes {
+            ui.label(RichText::new(format!("• {n}")).small());
+        }
+        let panto = self.tab == Tab::Pantograph;
+        if self.tab == Tab::Remove || (self.source.is_none() && !panto) {
+            return Foot::Nothing;
+        }
+        if self.already_added() {
+            wrapped(
+                ui,
+                if panto {
+                    "To add one more, choose another or click a new spot."
+                } else {
+                    "To add one more, click another spot or change something above."
+                },
+            );
+            return if theme::wide_primary(ui, "Done", true).clicked() {
+                Foot::Done
+            } else {
+                Foot::Nothing
+            };
+        }
+        let ready = !self.source_nodes.is_empty();
+        if let Some(Scope::Mod(id)) = self
+            .source
+            .as_ref()
+            .map(|s| &s.at.scope)
+            .filter(|s| ready && !ws.is_current(s))
+        {
+            ui.label(
+                RichText::new(format!("This part stays in \"{id}\", so your mod will need that mod. Nothing is copied. If you publish it, ask its author first and credit them."))
+                    .small()
+                    .color(theme::p().warn),
+            );
+        }
+        let label = match (panto, self.spots().len()) {
+            (true, 1) => "Add the pantograph".to_string(),
+            (true, n) => format!("Add {n} pantographs"),
+            (false, 1) => "Add to the model".to_string(),
+            (false, n) => format!("Add {n} to the model"),
+        };
+        if theme::wide_primary(ui, label, ready).clicked() {
+            Foot::Add
         } else {
-            60.0 + 34.0 * self.notes.len() as f32
+            Foot::Nothing
         }
     }
 
@@ -434,17 +520,19 @@ impl PartsWindow {
         lod: usize,
         view: &Viewport,
     ) -> Option<Result<Change, String>> {
-        ui.horizontal(|ui| {
-            for (l, name, hint) in [
-                (false, "Whole parts", "Parts that are separate in the model file, such as a headlight unit or a pantograph"),
-                (true, "Loose pieces", "One connected piece of a larger mesh, such as a lamp or handrail that belongs to the body's mesh"),
-            ] {
-                if ui.radio(self.loose == l, name).on_hover_text(hint).clicked() {
-                    self.loose = l;
-                    self.dirty = true;
-                }
-            }
-        });
+        let kinds = ["Whole parts", "Loose pieces"];
+        if let Some(i) = theme::segments(ui, "kind", &kinds, usize::from(self.loose)) {
+            self.loose = i == 1;
+            self.dirty = true;
+        }
+        wrapped(
+            ui,
+            if self.loose {
+                "One connected piece of a larger mesh, such as a lamp or handrail that belongs to the body's mesh."
+            } else {
+                "Parts that are separate in the model file, such as a headlight unit or a pantograph."
+            },
+        );
         wrapped(
             ui,
             "Click it in the 3D view. Hold Shift to pick several; click again to let go.",
@@ -465,7 +553,7 @@ impl PartsWindow {
             );
         });
         // Leaves room for the choices and the button below.
-        let list_h = (ui.available_height() - 190.0).max(110.0);
+        let list_h = (self.room_left(ui) - 190.0).max(110.0);
         let terms = model_tree::terms(&self.filter);
         let shown: Vec<usize> = (1..nodes.len())
             .filter(|i| model_tree::matches(&nodes[*i].node_path.to_lowercase(), &terms))
@@ -644,6 +732,7 @@ impl PartsWindow {
     fn use_source(&mut self, s: Source) {
         self.source = Some(s);
         self.source_nodes.clear();
+        self.found.clear();
         self.geometry = PartGeometry::default();
         self.placed = false;
         self.models_open = false;
@@ -652,12 +741,17 @@ impl PartsWindow {
         self.dirty = true;
     }
 
-    fn read_source(&mut self, file: PathBuf, at: Resolved) {
+    fn read_source(&mut self, ws: &Workspace, file: PathBuf, at: Resolved) {
         let r = std::fs::read_to_string(&file)
             .map_err(|e| e.to_string())
             .and_then(|t| Mdl::parse(t).map_err(|e| e.to_string()));
         match r {
-            Ok(mdl) => self.use_source(Source { file, at, mdl }),
+            Ok(mdl) => {
+                self.use_source(Source { file, at, mdl });
+                if self.tab == Tab::Pantograph {
+                    self.find_pantographs(ws);
+                }
+            }
             Err(e) => self.message = Some((false, format!("Can't read that model: {e}"))),
         }
     }
@@ -749,25 +843,33 @@ impl PartsWindow {
             .collect()
     }
 
+    /// How far the turned and scaled box reaches from its centre along `n`.
+    fn reach(&self, n: [f64; 3]) -> f64 {
+        let m = self.placement();
+        let half = [0, 1, 2].map(|k| (self.geometry.hi[k] - self.geometry.lo[k]) / 2.0);
+        (0..3)
+            .map(|c| {
+                let along: f64 = (0..3).map(|r| m[c * 4 + r] * n[r]).sum();
+                along.abs() * half[c]
+            })
+            .sum()
+    }
+
     /// A click on the model: rest the part on that surface.
     fn pick_spot(&mut self, p: &Pick, mdl: &Mdl, view: &Viewport) {
         if self.geometry.triangles.is_empty() {
             self.message = Some((
                 false,
-                "Tick a part to add first, then click its spot.".into(),
+                if self.tab == Tab::Pantograph {
+                    "Choose a pantograph first, then click its spot.".into()
+                } else {
+                    "Tick a part to add first, then click its spot.".into()
+                },
             ));
             return;
         }
         let n = p.normal.map(f64::from);
-        // How far the turned and scaled box reaches from its centre along the normal.
-        let m = self.placement();
-        let half = [0, 1, 2].map(|k| (self.geometry.hi[k] - self.geometry.lo[k]) / 2.0);
-        let reach: f64 = (0..3)
-            .map(|c| {
-                let along: f64 = (0..3).map(|r| m[c * 4 + r] * n[r]).sum();
-                along.abs() * half[c]
-            })
-            .sum();
+        let reach = self.reach(n);
         self.pos = [0, 1, 2].map(|k| round(f64::from(p.point[k]) + n[k] * reach));
         self.placed = true;
         self.faces_side = n[1].abs() > n[0].abs();
@@ -791,6 +893,9 @@ impl PartsWindow {
             .filter(|i| nodes[*i].parent.is_some())
             .map(|_| on.to_string())
             .unwrap_or_default();
+        if self.tab == Tab::Pantograph {
+            self.pantograph_put(f64::from(p.point[2]));
+        }
     }
 
     fn poll_models(&mut self, ui: &egui::Ui, ws: &Workspace) {
@@ -818,52 +923,64 @@ impl PartsWindow {
         }
     }
 
+    /// Take parts from the model at `at`.
+    fn open_source(&mut self, ws: &Workspace, at: Resolved) {
+        match ws.locate(&at) {
+            Location::Found(f) => self.read_source(ws, f, at),
+            _ => self.message = Some((false, format!("{at} can't be opened."))),
+        }
+    }
+
     fn source_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace, mdl: &Mdl) {
-        ui.horizontal(|ui| {
-            ui.strong("1. From");
-            if let Some(s) = &self.source {
-                let name = s.file.file_name().unwrap_or_default().to_string_lossy();
-                ui.label(name).on_hover_text(s.at.to_string());
-                if ui.button("Change…").clicked() {
-                    self.models_open = !self.models_open;
-                }
+        step(ui, "1  Choose a model to take parts from");
+        if let Some(s) = &self.source {
+            let name = s.file.file_stem().unwrap_or_default().to_string_lossy();
+            let side = if self.models_open { "" } else { "Change…" };
+            if theme::noted_row(ui, &name, side, true)
+                .on_hover_text(s.at.to_string())
+                .clicked()
+            {
+                self.models_open = !self.models_open;
             }
-        });
+        }
         if !self.models_open {
             return;
         }
         self.poll_models(ui, ws);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.models_filter)
+                .hint_text("Search every model by name or mod")
+                .desired_width(f32::INFINITY),
+        );
+        let (mut same, mut browse) = (false, false);
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.models_filter)
-                    .hint_text("search every model: mod or name")
-                    .desired_width(210.0),
-            );
-            if ui
-                .button("This model")
-                .on_hover_text("Copy a part this model already has to another spot")
-                .clicked()
+            theme::button_group(ui, |ui| {
+                same = theme::button(ui, "Use this model")
+                    .on_hover_text("Copy a part this model already has to another spot")
+                    .clicked();
+                browse = theme::button(ui, "Browse for a file…").clicked();
+            });
+        });
+        if same {
+            self.use_source(Source {
+                file: self.file.clone(),
+                at: self.at.clone(),
+                mdl: mdl.clone(),
+            });
+        }
+        if browse {
+            if let Some(f) = rfd::FileDialog::new()
+                .add_filter("TF3 model", &["mdl"])
+                .pick_file()
             {
-                self.use_source(Source {
-                    file: self.file.clone(),
-                    at: self.at.clone(),
-                    mdl: mdl.clone(),
-                });
-            }
-            if ui.button("Browse…").clicked() {
-                if let Some(f) = rfd::FileDialog::new()
-                    .add_filter("TF3 model", &["mdl"])
-                    .pick_file()
-                {
-                    match ws.resolve_file(&f) {
-                        Some(at) => self.read_source(f, at),
-                        None => {
-                            self.message = Some((false, "That model isn't in the game or in a mod the editor knows. Add its folder in Settings first, so the game can find the part too.".into()))
-                        }
+                match ws.resolve_file(&f) {
+                    Some(at) => self.read_source(ws, f, at),
+                    None => {
+                        self.message = Some((false, "That model isn't in the game or in a mod the editor knows. Add its folder in Settings first, so the game can find the part too.".into()))
                     }
                 }
             }
-        });
+        }
         let Some(models) = &self.models else {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -875,16 +992,22 @@ impl PartsWindow {
         let hits: Vec<usize> = (0..models.len())
             .filter(|i| model_tree::matches(&models[*i].search, &terms))
             .collect();
+        let using = self.source.as_ref().map(|s| &s.at);
         let mut chosen = None;
+        let room = if self.source.is_some() {
+            170.0
+        } else {
+            (self.room_left(ui) - 20.0).max(170.0)
+        };
         egui::ScrollArea::vertical()
             .id_salt("source-models")
-            .max_height(170.0)
+            .max_height(room)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
                 theme::visible_rows(ui, "source-rows", hits.len(), |ui, i| {
                     let m = &models[hits[i]];
-                    if ui
-                        .selectable_label(false, &m.label)
+                    if theme::noted_row(ui, &m.name, &m.owner, using == Some(&m.at))
                         .on_hover_text(m.at.to_string())
                         .clicked()
                     {
@@ -896,50 +1019,30 @@ impl PartsWindow {
                 }
             });
         if let Some(at) = chosen {
-            match ws.locate(&at) {
-                Location::Found(f) => self.read_source(f, at),
-                _ => self.message = Some((false, format!("{at} can't be opened."))),
-            }
+            self.open_source(ws, at);
         }
     }
 
-    fn add_tab(
-        &mut self,
-        ui: &mut egui::Ui,
-        ws: &Workspace,
-        mdl: &Mdl,
-    ) -> Option<Result<Change, String>> {
-        let mut result = None;
-        egui::ScrollArea::vertical()
-            .id_salt("add-tab")
-            .max_height((ui.available_height() - self.message_room()).max(240.0))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                self.source_ui(ui, ws, mdl);
-                if self.source.is_some() {
-                    ui.separator();
-                    self.parts_ui(ui, ws);
-                    if !self.source_nodes.is_empty() {
-                        ui.separator();
-                        result = self.place_ui(ui, ws, mdl);
-                    }
-                }
-            });
-        result
+    fn add_tab(&mut self, ui: &mut egui::Ui, ws: &Workspace, mdl: &Mdl) {
+        self.source_ui(ui, ws, mdl);
+        if self.source.is_some() {
+            self.parts_ui(ui, ws);
+            if !self.source_nodes.is_empty() {
+                self.place_ui(ui, mdl);
+            }
+        }
     }
 
     fn parts_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace) {
         let Some(s) = &self.source else { return };
         let nodes = s.mdl.nodes(0);
         let drawn: HashSet<usize> = s.mdl.placed_nodes(0).iter().map(|p| p.node).collect();
-        ui.horizontal(|ui| {
-            ui.strong("2. Parts");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.source_filter)
-                    .hint_text("filter, e.g. light or shoe")
-                    .desired_width(170.0),
-            );
-        });
+        step(ui, "2  Tick the parts to take");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.source_filter)
+                .hint_text("Filter, e.g. light or shoe")
+                .desired_width(f32::INFINITY),
+        );
         let terms = model_tree::terms(&self.source_filter);
         let mut changed = false;
         egui::ScrollArea::vertical()
@@ -972,7 +1075,7 @@ impl PartsWindow {
         changed |= ui
             .checkbox(
                 &mut self.source_attached,
-                "With everything attached to them",
+                "Also take what is attached to them",
             )
             .changed();
         if changed {
@@ -983,99 +1086,55 @@ impl PartsWindow {
         }
     }
 
-    fn place_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        ws: &Workspace,
-        mdl: &Mdl,
-    ) -> Option<Result<Change, String>> {
-        // The button sits here so it's always in reach, however long the panel.
-        let label = match self.spots().len() {
-            1 => "Add to the model".to_string(),
-            n => format!("Add {n} to the model"),
-        };
-        let again = self.already_added();
-        let add = ui
-            .horizontal(|ui| {
-                ui.strong("3. Place");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(!again, |ui| theme::primary(ui, label).clicked())
-                        .inner
-                })
-                .inner
-            })
-            .inner;
+    fn place_ui(&mut self, ui: &mut egui::Ui, mdl: &Mdl) {
+        step(ui, "3  Place them");
         wrapped(
             ui,
-            if again {
-                "Added. Click another spot, or change something here, to add one more."
-            } else {
-                "Click the spot on the model in the 3D view. The blue ghost shows where it goes."
+            "Click the spot on the model in the 3D view, or type the position. The blue shape shows where it goes.",
+        );
+        let mut moved = form_row(
+            ui,
+            "Centre (m)",
+            "X is along the vehicle, Y across it, Z up",
+            |ui| {
+                let [x, y, z] = &mut self.pos;
+                numbers(
+                    ui,
+                    &mut [
+                        ("x ", x, 0.005, -200.0..=200.0, ""),
+                        ("y ", y, 0.005, -200.0..=200.0, ""),
+                        ("z ", z, 0.005, -200.0..=200.0, ""),
+                    ],
+                )
             },
         );
-        let mut moved = false;
-        egui::Grid::new("place").num_columns(4).show(ui, |ui| {
-            ui.label("Centre (m)").on_hover_text(
-                "X is along the vehicle, Y across it, Z up. Drag a number, or click it to type.",
-            );
-            for (k, name) in ["x ", "y ", "z "].iter().enumerate() {
-                moved |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.pos[k])
-                            .speed(0.005)
-                            .max_decimals(3)
-                            .prefix(*name),
-                    )
-                    .changed();
-            }
-            ui.end_row();
-            ui.label("Turn (°)");
-            for (k, name) in ["x ", "y ", "z "].iter().enumerate() {
-                moved |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.rot[k])
-                            .speed(0.5)
-                            .max_decimals(2)
-                            .prefix(*name),
-                    )
-                    .changed();
-            }
-            ui.end_row();
-            ui.label("Size");
-            moved |= ui
-                .add(
-                    egui::DragValue::new(&mut self.scale)
-                        .speed(0.005)
-                        .range(0.01..=100.0)
-                        .max_decimals(3)
-                        .prefix("× "),
-                )
-                .changed();
-            if ui
-                .button("Turn 90°")
-                .on_hover_text("Turn it a quarter round, seen from above")
-                .clicked()
-            {
-                self.rot[2] = (self.rot[2] + 90.0 + 180.0).rem_euclid(360.0) - 180.0;
-                moved = true;
-            }
-            if ui
-                .button("Reset")
-                .on_hover_text("Back to where it sits on its own model")
-                .clicked()
-            {
-                self.placed = false;
-                self.rot = [0.0; 3];
-                self.scale = 1.0;
-                self.pos = self.geometry.center().map(round);
-                self.dirty = true;
-            }
-            ui.end_row();
-        });
+        moved |= self.size_and_turn(ui);
         if moved {
             self.placed = true;
             self.dirty = true;
         }
+        ui.horizontal(|ui| {
+            theme::button_group(ui, |ui| {
+                if theme::button(ui, "Turn 90°")
+                    .on_hover_text("Turn it a quarter round, seen from above")
+                    .clicked()
+                {
+                    self.rot[2] = (self.rot[2] + 90.0 + 180.0).rem_euclid(360.0) - 180.0;
+                    self.placed = true;
+                    self.dirty = true;
+                }
+                if theme::button(ui, "Reset")
+                    .on_hover_text("Back to where it sits on its own model")
+                    .clicked()
+                {
+                    self.placed = false;
+                    self.rot = [0.0; 3];
+                    self.scale = 1.0;
+                    self.pos = self.geometry.center().map(round);
+                    self.dirty = true;
+                }
+            });
+        });
         ui.horizontal(|ui| {
             let a = ui.checkbox(&mut self.other_side, "Other side too");
             let b = ui
@@ -1088,84 +1147,75 @@ impl PartsWindow {
             }
         });
         if self.other_side || self.other_end {
-            ui.horizontal(|ui| {
-                for (v, name, hint) in [
-                    (
-                        false,
-                        "Faces along the vehicle",
-                        "Headlights, tail lights: turned round at the other end",
-                    ),
-                    (
-                        true,
-                        "Faces sideways",
-                        "Shoe gear, mirrors, doors: turned round on the other side",
-                    ),
-                ] {
-                    if ui
-                        .radio(self.faces_side == v, name)
-                        .on_hover_text(hint)
-                        .clicked()
-                    {
-                        self.faces_side = v;
-                        self.dirty = true;
-                    }
-                }
+            let ways = ["Along the vehicle", "Sideways"];
+            let hint = "Along: headlights and tail lights, turned round at the other end. Sideways: shoe gear, mirrors and doors, turned round on the other side.";
+            let pick = form_row(ui, "It faces", hint, |ui| {
+                theme::segments(ui, "faces", &ways, usize::from(self.faces_side))
             });
-        }
-        let nodes = mdl.nodes(0);
-        ui.horizontal(|ui| {
-            ui.label("Attach to").on_hover_text(
-                "It moves with this part: shoe gear belongs on a bogie so that it turns in curves",
-            );
-            let name = if self.parent.is_empty() {
-                "the vehicle itself"
-            } else {
-                self.parent.as_str()
-            };
-            let mut pick = None;
-            egui::ComboBox::from_id_salt("attach")
-                .selected_text(name)
-                .width(180.0)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(self.parent.is_empty(), "the vehicle itself")
-                        .clicked()
-                    {
-                        pick = Some(String::new());
-                    }
-                    for n in nodes.iter().skip(1) {
-                        let l = leaf(&n.node_path);
-                        if !l.starts_with('#')
-                            && ui
-                                .selectable_label(self.parent == l, l)
-                                .on_hover_text(&n.node_path)
-                                .clicked()
-                        {
-                            pick = Some(l.to_string());
-                        }
-                    }
-                });
-            if let Some(p) = pick {
-                self.parent = p;
+            if let Some(i) = pick {
+                self.faces_side = i == 1;
                 self.dirty = true;
             }
+        }
+        self.attach_ui(ui, mdl);
+        self.lods_ui(ui);
+        ui.checkbox(&mut self.bring_lights, "Bring its light sources")
+            .on_hover_text("The beams attached to the part in its own model");
+    }
+
+    /// Size and exact angles. True if one was changed.
+    fn size_and_turn(&mut self, ui: &mut egui::Ui) -> bool {
+        let turned = form_row(ui, "Turn", "Round each axis, in degrees", |ui| {
+            let [x, y, z] = &mut self.rot;
+            numbers(
+                ui,
+                &mut [
+                    ("x ", x, 0.5, -360.0..=360.0, "°"),
+                    ("y ", y, 0.5, -360.0..=360.0, "°"),
+                    ("z ", z, 0.5, -360.0..=360.0, "°"),
+                ],
+            )
         });
-        // Copies elsewhere attach to the matching part there.
-        let copies: Vec<Copy> = self
-            .places()
-            .into_iter()
-            .map(|(end, side, place)| Copy {
-                place,
-                parent: if self.parent.is_empty() || !(end || side) {
-                    self.parent.clone()
-                } else {
-                    parts::counterpart(mdl, &self.parent, |p| across(p, end, side))
-                        .unwrap_or_else(|| self.parent.clone())
-                },
-                other_end: end,
-                other_side: side,
-            })
-            .collect();
+        let sized = form_row(ui, "Size", "1 is the size it was made", |ui| {
+            numbers(ui, &mut [("× ", &mut self.scale, 0.005, 0.01..=100.0, "")])
+        });
+        turned || sized
+    }
+
+    fn attach_ui(&mut self, ui: &mut egui::Ui, mdl: &Mdl) {
+        let nodes = mdl.nodes(0);
+        let mut names = vec!["the vehicle itself"];
+        names.extend(
+            nodes
+                .iter()
+                .skip(1)
+                .map(|n| leaf(&n.node_path))
+                .filter(|l| !l.starts_with('#')),
+        );
+        let now = if self.parent.is_empty() {
+            Some(0)
+        } else {
+            names
+                .iter()
+                .skip(1)
+                .position(|n| *n == self.parent)
+                .map(|i| i + 1)
+        };
+        let hint =
+            "It moves with this part: shoe gear belongs on a bogie so that it turns in curves";
+        let pick = form_row(ui, "Attach to", hint, |ui| {
+            let w = ui.available_width();
+            theme::dropdown(ui, "attach", w, &names, now, &self.parent)
+        });
+        if let Some(i) = pick {
+            self.parent = if i == 0 {
+                String::new()
+            } else {
+                names[i].to_string()
+            };
+            self.dirty = true;
+        }
+        let copies = self.copies(mdl);
         let others: BTreeSet<&str> = copies
             .iter()
             .map(|c| c.parent.as_str())
@@ -1177,44 +1227,52 @@ impl PartsWindow {
                 others.into_iter().collect::<Vec<_>>().join(", ")
             ));
         }
-        ui.horizontal(|ui| {
-            ui.label("In LOD")
-                .on_hover_text("LOD 0 is what you see close up. A part that's only in LOD 0 disappears as you zoom out.");
+    }
+
+    fn lods_ui(&mut self, ui: &mut egui::Ui) {
+        let hint = "LOD 0 is what you see close up. A part that's only in LOD 0 disappears as you zoom out.";
+        form_row(ui, "Add to LOD", hint, |ui| {
             for (l, on) in self.lods.iter_mut().enumerate() {
                 self.dirty |= ui.checkbox(on, l.to_string()).changed();
             }
         });
-        ui.checkbox(&mut self.bring_lights, "Bring its light sources")
-            .on_hover_text("The beams attached to the part in its own model");
+    }
 
-        let s = self.source.as_ref()?;
-        if let Scope::Mod(id) = &s.at.scope {
-            if !ws.is_current(&s.at.scope) {
-                ui.scope(|ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                    ui.label(
-                        RichText::new(format!("This part stays in \"{id}\", so your mod will need that mod. Nothing is copied. If you publish it, ask its author first and credit them."))
-                            .small()
-                            .color(theme::p().warn),
-                    );
-                });
-            }
-        }
-        add.then(|| {
-            let spec = AddSpec {
-                from: SourceModel {
-                    file: &s.file,
-                    at: &s.at,
-                    mdl: &s.mdl,
+    /// Every copy asked for. Those elsewhere attach to the matching part there.
+    fn copies(&self, mdl: &Mdl) -> Vec<Copy> {
+        self.places()
+            .into_iter()
+            .map(|(end, side, place)| Copy {
+                place,
+                parent: if self.parent.is_empty() || !(end || side) {
+                    self.parent.clone()
+                } else {
+                    parts::counterpart(mdl, &self.parent, |p| across(p, end, side))
+                        .unwrap_or_else(|| self.parent.clone())
                 },
-                nodes: self.source_nodes.iter().copied().collect(),
-                with_children: self.source_attached,
-                lods: (0..self.lods.len()).filter(|l| self.lods[*l]).collect(),
-                copies,
-                lights: self.bring_lights,
-            };
-            parts::add_parts(ws, &self.at, mdl, &spec)
-        })
+                other_end: end,
+                other_side: side,
+                always_shown: self.tab == Tab::Pantograph && self.stay_up && self.up.is_some(),
+            })
+            .collect()
+    }
+
+    /// The change the add button makes.
+    fn added_parts(&self, ws: &Workspace, mdl: &Mdl) -> Option<Result<Change, String>> {
+        let s = self.source.as_ref()?;
+        let spec = AddSpec {
+            from: SourceModel {
+                file: &s.file,
+                at: &s.at,
+                mdl: &s.mdl,
+            },
+            nodes: self.source_nodes.iter().copied().collect(),
+            with_children: self.source_attached,
+            lods: (0..self.lods.len()).filter(|l| self.lods[*l]).collect(),
+            copies: self.copies(mdl),
+            lights: self.bring_lights,
+        };
+        Some(parts::add_parts(ws, &self.at, mdl, &spec))
     }
 }
 
@@ -1290,10 +1348,10 @@ fn list_models(ws: &Workspace) -> Vec<Listed> {
             Scope::Mod(id) => id.clone(),
         };
         for p in paths {
-            let label = format!("{}  ·  {owner}", leaf(&p));
             out.push(Listed {
                 search: format!("{owner} {p}").to_lowercase(),
-                label,
+                name: leaf(&p).trim_end_matches(".mdl").to_string(),
+                owner: owner.clone(),
                 at: Resolved {
                     scope: scope.clone(),
                     content_path: p,

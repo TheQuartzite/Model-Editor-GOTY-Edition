@@ -12,7 +12,7 @@ use tf3_formats::path::{ResPath, Resolved, Scope};
 use tf3_formats::validate::{validate, Report, Severity};
 use tf3_formats::workspace::{Location, Workspace};
 
-use crate::commands::{fuzzy_score, Cmd};
+use crate::commands::Cmd;
 use crate::config::{self, Config};
 use crate::decals::{DecalEvent, DecalTool};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
@@ -23,9 +23,11 @@ use crate::hub::{HubEvent, HubWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
+use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
+use crate::tool_icons::{menu_entry, ToolIcon};
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
 use crate::welcome::{self, FirstStart};
@@ -98,6 +100,8 @@ pub struct App {
     file_op: Option<FileOpWindow>,
     /// The Edit model window (LODs, bounding box, nodes, materials, store group).
     model_edit: Option<ModelEditWindow>,
+    /// The Pan well panel (cutting a recess into the roof).
+    pan_well: Option<PanWellWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
     /// The preview load the Parts panel last checked the file against.
@@ -206,6 +210,7 @@ impl App {
             last_swap: None,
             file_op: None,
             model_edit: None,
+            pan_well: None,
             parts: None,
             parts_loads: 0,
             mod_details: None,
@@ -275,10 +280,14 @@ impl App {
                         _ => {}
                     }
                 }
+            } else if arg == "--pan-well" {
+                app.run(Cmd::PanWell, &cc.egui_ctx);
             } else if arg == "--parts" {
                 app.open_parts(parts_window::Tab::Remove);
             } else if arg == "--add-parts" {
                 app.open_parts(parts_window::Tab::Add);
+            } else if arg == "--pantograph" {
+                app.open_parts(parts_window::Tab::Pantograph);
             } else if arg == "--decals" || arg.starts_with("--decals=") {
                 // `--decals=logo.png` starts placing that image.
                 app.open_decals();
@@ -454,6 +463,7 @@ impl App {
                             .into();
                 }
             }
+            Cmd::PanWell => self.open_pan_well(),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
                     self.viewport.decal_tool = None;
@@ -704,8 +714,9 @@ impl App {
         let mut menu_action = None;
         let mut check_updates = false;
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
-            let sc = c.shortcut_text(b);
-            if theme::menu_item(ui, c.label(), &sc).clicked() {
+            let e = menu_entry(c.icon(), c.label(), &c.shortcut_text(b), c.about());
+            let r = theme::menu_entry(ui, &e);
+            if r.clicked() {
                 *out = Some(c);
                 ui.close();
             }
@@ -721,15 +732,16 @@ impl App {
                 );
                 ui.add_space(10.0);
                 let menus = ui.cursor().min;
-                theme::menu(ui, "File", |ui| {
-                    item(ui, Cmd::OpenModel, &mut cmd);
-                    item(ui, Cmd::OpenMod, &mut cmd);
-                    item(ui, Cmd::FindModel, &mut cmd);
-                    item(ui, Cmd::ModHub, &mut cmd);
-                    ui.separator();
-                    item(ui, Cmd::CopyFile, &mut cmd);
-                    item(ui, Cmd::RenameFile, &mut cmd);
-                    theme::submenu(ui, "Recent", |ui| {
+                theme::explained_menu(ui, "File", |ui| {
+                    for cmds in Cmd::FILE {
+                        for c in *cmds {
+                            item(ui, *c, &mut cmd);
+                        }
+                        theme::menu_gap(ui);
+                    }
+                    let about = "Open a model or mod you had open before.";
+                    let e = menu_entry(ToolIcon::Clock, "Recent", "", about);
+                    theme::submenu(ui, &e, |ui| {
                         if recent.is_empty() {
                             theme::menu_note(ui, "nothing yet");
                         }
@@ -740,43 +752,47 @@ impl App {
                             }
                         }
                     });
-                    ui.separator();
                     item(ui, Cmd::Quit, &mut cmd);
                 });
-                theme::menu(ui, "Tools", |ui| {
-                    item(ui, Cmd::LiveryWizard, &mut cmd);
-                    item(ui, Cmd::ModelDetails, &mut cmd);
-                    item(ui, Cmd::Decals, &mut cmd);
-                    item(ui, Cmd::ModDetails, &mut cmd);
-                    item(ui, Cmd::Parts, &mut cmd);
-                    item(ui, Cmd::Dependencies, &mut cmd);
-                    item(ui, Cmd::ExportMod, &mut cmd);
-                    item(ui, Cmd::Validate, &mut cmd);
-                    item(ui, Cmd::MakeIcons, &mut cmd);
-                    item(ui, Cmd::OpenInArtApp, &mut cmd);
-                    ui.separator();
-                    item(ui, Cmd::Settings, &mut cmd);
+                theme::explained_menu(ui, "Tools", |ui| {
+                    for (i, cmds) in Cmd::TOOLS.iter().enumerate() {
+                        if i > 0 {
+                            theme::menu_gap(ui);
+                        }
+                        for c in *cmds {
+                            item(ui, *c, &mut cmd);
+                        }
+                    }
                 });
-                theme::menu(ui, "View", |ui| {
+                theme::explained_menu(ui, "View", |ui| {
                     item(ui, Cmd::ToggleProblems, &mut cmd);
                     item(ui, Cmd::CommandMenu, &mut cmd);
                 });
-                theme::menu(ui, "Help", |ui| {
+                theme::explained_menu(ui, "Help", |ui| {
+                    let other = |ui: &mut egui::Ui, icon, name: &str, about: &str| {
+                        let clicked =
+                            theme::menu_entry(ui, &menu_entry(icon, name, "", about)).clicked();
+                        if clicked {
+                            ui.close();
+                        }
+                        clicked
+                    };
                     item(ui, Cmd::Tour, &mut cmd);
                     item(ui, Cmd::Welcome, &mut cmd);
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
+                    theme::menu_gap(ui);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
                         desktop::MenuEntry::Missing => {
-                            if theme::menu_item(ui, "Add to app menu", "").clicked() {
+                            let about = "List the editor among your desktop's apps.";
+                            if other(ui, ToolIcon::Plus, "Add to app menu", about) {
                                 menu_action = Some(true);
-                                ui.close();
                             }
                         }
                         desktop::MenuEntry::Ours => {
-                            if theme::menu_item(ui, "Remove from app menu", "").clicked() {
+                            let about = "Take the editor off your desktop's list of apps.";
+                            if other(ui, ToolIcon::Minus, "Remove from app menu", about) {
                                 menu_action = Some(false);
-                                ui.close();
                             }
                         }
                         desktop::MenuEntry::OtherTool(p) => {
@@ -786,9 +802,9 @@ impl App {
                             ));
                         }
                     }
-                    if theme::menu_item(ui, "Check for updates…", "").clicked() {
+                    let about = "Look for a newer version of the editor.";
+                    if other(ui, ToolIcon::Refresh, "Check for updates…", about) {
                         check_updates = true;
-                        ui.close();
                     }
                     theme::menu_note(ui, format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
@@ -1934,7 +1950,7 @@ if theme::button(ui, "Rename…")
                         *open_decals = true;
                     }
                     if theme::button(ui, "Parts…")
-                        .on_hover_text("Take parts off this model, or add parts such as headlights and shoe gear from other models (Ctrl+Shift+P)")
+                        .on_hover_text("Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)")
                         .clicked()
                     {
                         *open_parts = true;
@@ -2217,8 +2233,9 @@ if theme::button(ui, "Rename…")
 
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
-        // The Parts panel takes its place.
-        if self.selection == Selection::None || self.model.is_none() || self.parts.is_some() {
+        // The Parts and Pan well panels take its place.
+        let taken = self.parts.is_some() || self.pan_well.is_some();
+        if self.selection == Selection::None || self.model.is_none() || taken {
             return;
         }
         egui::Panel::right("details")
@@ -2398,6 +2415,7 @@ if theme::button(ui, "Rename…")
         };
         self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
         self.close_parts();
+        self.close_pan_well();
         self.decals_gen = self.ws_gen;
     }
 
@@ -2575,6 +2593,78 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    fn open_pan_well(&mut self) {
+        // A train set opened earlier stays in memory, so only the lack of an open
+        // model says that the set is what's on screen.
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then cut a recess into its roof.".into()
+            } else {
+                "Open a vehicle model first, then cut a recess into its roof.".into()
+            };
+            return;
+        };
+        let Ok(mdl) = &m.mdl else {
+            self.status = "This model can't be read, so its roof can't be cut.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then cut the copy.".into();
+            return;
+        }
+        crashlog::action(format!("pan well window: {}", m.file.display()));
+        self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
+        // All three take the same place and the same clicks.
+        self.close_parts();
+        self.viewport.decal_tool = None;
+    }
+
+    fn close_pan_well(&mut self) {
+        self.pan_well = None;
+        self.viewport.set_well_preview(None);
+        self.viewport.well = None;
+        self.viewport.well_input = None;
+    }
+
+    fn pan_well_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.pan_well.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_pan_well();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            WellEvent::None => {}
+            WellEvent::Close => self.close_pan_well(),
+            WellEvent::Saved(done, panto) => {
+                self.close_pan_well();
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                self.validate();
+                if let Some((floor, parent)) = panto {
+                    self.open_parts(parts_window::Tab::Pantograph);
+                    if let Some(w) = &mut self.parts {
+                        w.stand_on(floor, parent);
+                    }
+                }
+            }
+        }
+    }
+
     fn open_parts(&mut self, tab: parts_window::Tab) {
         let Some(m) = &self.model else {
             self.status = "Open a model first to change its parts.".into();
@@ -2589,6 +2679,7 @@ if theme::button(ui, "Rename…")
             self.parts = Some(PartsWindow::new(&m.file, at.clone(), tab));
             // Both take the same place and the same clicks.
             self.viewport.decal_tool = None;
+            self.close_pan_well();
         }
     }
 
@@ -2929,13 +3020,13 @@ if theme::button(ui, "Rename…")
         let mut matches: Vec<(usize, Cmd)> = Cmd::ALL
             .iter()
             .filter(|c| **c != Cmd::CommandMenu)
-            .filter_map(|c| fuzzy_score(&pal.query, c.label()).map(|s| (s, *c)))
+            .filter_map(|c| c.score(&pal.query).map(|s| (s, *c)))
             .collect();
         matches.sort_by_key(|(s, _)| *s);
         egui::Window::new("Command menu")
             .title_bar(false)
             .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
-            .fixed_size([420.0, 0.0])
+            .fixed_size([480.0, 0.0])
             .show(ctx, |ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut pal.query)
@@ -2958,6 +3049,7 @@ if theme::button(ui, "Rename…")
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 for (i, (_, c)) in matches.iter().enumerate() {
                     ui.horizontal(|ui| {
+                        c.icon().show(ui, 16.0, theme::p().accent);
                         if ui.selectable_label(i == pal.selected, c.label()).clicked() {
                             chosen = Some(*c);
                         }
@@ -3277,6 +3369,7 @@ impl eframe::App for App {
         if self.viewport.decal_tool.is_some() {
             self.decals_panel(ui);
         } else {
+            self.pan_well_panel(ui);
             self.parts_panel(ui);
             self.details_panel(ui);
         }
@@ -3590,7 +3683,7 @@ impl App {
                     .collect();
                 if !missing.is_empty() {
                     self.status = format!(
-                        "Needs {} mod(s) that aren't on this machine ({}): see Tools → Mod dependencies ({})",
+                        "Needs {} mod(s) that aren't on this machine ({}): see Tools → Dependencies ({})",
                         missing.len(),
                         missing.join(", "),
                         Cmd::Dependencies.shortcut_text(&self.cfg.keybindings)

@@ -195,9 +195,8 @@ tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
 
 ## Dependencies and export
 
-Tools → **Mod dependencies…** (Ctrl+Shift+D) and **Export mod without dependency
-files…** (Ctrl+Shift+E) open the same window (`tf3-model-editor <mod> --deps` or
-`--export` opens it directly).
+Tools → **Dependencies…** (Ctrl+Shift+D) and **Export mod…** (Ctrl+Shift+E) open the
+same window (`tf3-model-editor <mod> --deps` or `--export` opens it directly).
 
 **Dependencies.** TF3 mods don't overlay each other: a mod uses another one's files
 only through paths like `other_mod::/vehicle/x.mdl`. The editor finds every mod the
@@ -361,7 +360,7 @@ loading on a made-up heavy model.
 
 ## In-game icons
 
-**Screenshot** (top right, Ctrl+Shift+I, or Tools › Make in-game icons) opens a
+**Screenshot** (top right, Ctrl+Shift+I, or Tools › Icon Maker) opens a
 window that renders the open vehicle's icons from the 3D preview and saves them in
 `icons/` beside the `.mdl`, named as the base game names them (eCitaro:
 `icons/ecitaro_store@2x.tga` and so on). The game finds them there without any
@@ -389,6 +388,72 @@ official editor's output for the same vehicle in game. The store picture's size
 isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 ![In-game icons window](docs/screenshots/icons.png)
+
+## Recess Cutter (pan wells)
+
+**Tools › Recess Cutter** (Ctrl+Shift+W, or `--pan-well` on the
+command line) cuts a box-shaped recess into the open vehicle's roof. The model has
+to be in a mod you can edit; copy it there first if it isn't.
+
+![Recess Cutter panel](docs/screenshots/pan-well.png)
+
+- **Place it in the 3D view.** It starts round the pantograph if a part is named
+  so. Click the roof to move it, drag the outline, or drag its square handles to
+  resize it. Length, width, depth and position can also be typed. The view shows
+  the cut as it will be saved.
+- **Parts to cut.** Roof and ceiling are ticked, and so are small parts lying on
+  them such as grilles. Pantographs, insulators, horns and small things standing
+  more than 12 cm above the roof are not, and stay whole.
+  Parts are kept or cut by ticking them.
+- **Walls and floor.** *Own texture* makes a new material and texture in the colour
+  you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.dds`). The
+  material is a copy of the roof's, so it has the shape the game accepts for that
+  vehicle. *Same as the roof* uses the roof's own materials and adds no textures.
+- **Choose a pantograph for it next** opens the Pantograph tab (below) once the recess
+  is cut, and stands whichever you choose on its floor.
+- **Cut every LOD** cuts the simpler models for further away too, to the same floor.
+
+The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on) and the `.mdl`
+is pointed at them. The original meshes aren't changed, so liveries that share them
+keep their roof. **Undo** in the status bar takes it all back. A pantograph the
+vehicle already has isn't lowered into the recess by itself: use **Edit… › Nodes** for
+that.
+
+With its own texture the floor is two triangles and each wall one flat piece, and the
+roof is cut straight across at the recess's ends and along its sides.
+
+![A pantograph from another model in the recess](docs/screenshots/pan-well-pantograph.png)
+
+TF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Wells cut
+before 0.5.29 on a roof whose material couldn't be copied show a checker pattern in
+game: open the tool on that model and press **Repair its texture**.
+
+## Pantographs
+
+**Tools › Add or remove parts › Pantograph** (or `--pantograph`) puts a pantograph
+from another vehicle on the open one.
+
+1. **Choose a pantograph.** The list holds every vehicle of the game, your mods and
+   the Mod Hub that has one. Click one to see it on the roof straight away; click
+   another to swap it, in the same spot. If the vehicle has two, choose the front or
+   the rear one.
+2. **Place it.** Click the roof, or type its position and the height it stands at.
+   *Turned round* points its arm the other way, and *Add a second one at the other
+   end* adds a turned copy. **More options** has its size, exact angles, what it is
+   attached to and the LODs it goes in.
+
+What raises it comes along: its `pantograph` animation, and the wire heights it moves
+between (`pantographMin` and `pantographMax` in `metadata.transformatorConfig`),
+raised or lowered by as much as the pantograph was. Heights the model already has are
+kept. Not tried in game yet.
+
+Some vehicles don't use the wires at all. They have one fixed pantograph up and one
+down, and swap them by the direction of travel and the place in the train. For those
+**Show it** offers *Always up* (one raised pantograph, always there; the
+usual choice for a vehicle with a single pantograph) or *As on its
+vehicle*.
+
+![The Pantograph tab](docs/screenshots/pantograph.png)
 
 ## The window
 
@@ -606,11 +671,11 @@ puts bits of other models on it. Click things in the 3D view; hold Shift for sev
 
 **Add parts**
 
-1. Choose any model of your mods, the Mod Hub or the game, or **This model** to
+1. Choose any model of your mods, the Mod Hub or the game, or **Use this model** to
    duplicate something.
 2. Tick the parts, e.g. headlights or shoe gear.
 3. Click the spot. A blue ghost shows where it lands; the numbers fine-tune it.
-   **Other side** and **Other end** add turned copies, with front/back light events
+   **Other side too** and **Other end too** add turned copies, with front/back light events
    swapped to match. The part attaches to what you clicked, so shoe gear on a bogie
    turns with it.
 
@@ -623,7 +688,7 @@ Not possible yet: skinned or script-driven parts, true mirroring (copies are tur
 and taking a fused piece out of another model.
 
 ![Removing headlights](docs/screenshots/parts-remove.png)
-![Adding shoe gear to both bogies](docs/screenshots/parts-add.png)
+![Adding a part from another model](docs/screenshots/parts-add.png)
 
 ### Mod details (name, description, creators)
 
@@ -660,6 +725,11 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - `mod.json` doesn't set `severityRemove` to `"None"` for a mod that adds models,
   and a texture-only mod is told about `"cosmetic": true`.
 
+The menus along the top are a short list with a panel beside it. The panel says
+what the command you point at does, and gives its shortcut:
+
+![The Tools menu](docs/screenshots/tools-menu.png)
+
 **Ctrl+K** opens the command menu: type part of any command's name. Every shortcut
 can be changed in Settings → Keyboard shortcuts.
 
@@ -671,8 +741,10 @@ can be changed in Settings → Keyboard shortcuts.
 | Mod Hub mods | Ctrl+Shift+M |
 | Livery Wizard | Ctrl+L |
 | Mod details | Ctrl+I |
+| Add or remove parts | Ctrl+Shift+P |
+| Recess Cutter | Ctrl+Shift+W |
 | Validate | F5 |
-| Show/hide problems | Ctrl+J |
+| Problems list | Ctrl+J |
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 
@@ -716,7 +788,7 @@ model-editor/
   crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs)
   crates/crashlog/      verbose crash logs
   crates/tf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)

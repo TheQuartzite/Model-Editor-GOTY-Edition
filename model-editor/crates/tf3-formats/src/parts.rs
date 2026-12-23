@@ -27,6 +27,7 @@ use crate::mdl_edit::{
 use crate::model_checks::light_positions;
 use crate::modjson::{ModInfo, ModJson};
 use crate::msh;
+use crate::panto;
 use crate::path::{reference_to, ResPath, Resolved, Scope};
 use crate::scene::{find_ref, invert};
 use crate::workspace::{ModFolder, Workspace};
@@ -505,6 +506,9 @@ pub struct Copy {
     pub other_end: bool,
     /// It goes on the other side: left/right events swap.
     pub other_side: bool,
+    /// Leave out the events that show or hide it by the direction of travel and its
+    /// place in the train.
+    pub always_shown: bool,
 }
 
 pub struct AddSpec<'a> {
@@ -941,6 +945,40 @@ pub fn add_parts(
             notes.insert("The bounding box was enlarged to hold it.".into());
         }
     }
+    // A pantograph also needs to know which wire heights it moves between.
+    let raised = picks.iter().any(|p| {
+        let below = if spec.with_children {
+            subtree(&infos0, *p)
+        } else {
+            vec![*p]
+        };
+        below.iter().any(|i| panto::moves(&infos0[*i]))
+    });
+    if raised {
+        let m = Mdl::parse(text.clone()).map_err(|e| e.to_string())?;
+        let foot = [0, 1].map(|k| (g.lo[k] + g.hi[k]) / 2.0);
+        let was = [foot[0], foot[1], g.lo[2]];
+        let now = apply(&spec.copies[0].place, was);
+        let new = panto::settings_for(
+            &m,
+            from,
+            now[2] - was[2],
+            now[0] - was[0],
+            &mut |s| {
+                // A script is written `x.trf` but lies on disk as `x.trf.lua`, so
+                // not finding it means nothing.
+                let new = re.path(s);
+                re.missing.remove(s);
+                new
+            },
+            &mut |n| {
+                notes.insert(n);
+            },
+        )?;
+        if let Some(t) = new {
+            text = checked(t, &text)?;
+        }
+    }
     for m in &re.missing {
         // Without the game folder its own files can't be looked up, which is no news.
         if ws.base_content.is_none() && m.starts_with("::/") {
@@ -1056,6 +1094,16 @@ fn node_text(
                 }
                 _ if is_scripted(v) => {
                     return Err(format!("`{k}` of \"{old}\" is worked out by a script in its own file, so it can't be copied"))
+                }
+                "animations" if copy.always_shown => {
+                    for (event, a) in v.as_table().into_iter().flat_map(Table::named) {
+                        match key_span(src, a.span) {
+                            Some(s) if panto::by_direction(event) => {
+                                remove_entry(e, src, s.start, a.span.end)
+                            }
+                            _ => re.strings(a, e)?,
+                        }
+                    }
                 }
                 _ => {
                     re.strings(v, e)?;

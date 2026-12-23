@@ -144,6 +144,20 @@ pub fn find_entry(content_root: &Path, content_path: &str) -> Option<(PathBuf, S
         })
 }
 
+/// The contents of a packed file, without unpacking its archive.
+pub fn read_entry(content_root: &Path, content_path: &str) -> Option<Vec<u8>> {
+    let (zip, entry) = find_entry(content_root, content_path)?;
+    let mut ar = zip::ZipArchive::new(io::BufReader::new(fs::File::open(zip).ok()?)).ok()?;
+    let mut out = Vec::new();
+    // Some archives write their folders with backslashes.
+    let i = (0..ar.len()).find(|i| {
+        ar.name_for_index(*i)
+            .is_some_and(|n| n.replace('\\', "/") == entry)
+    })?;
+    io::Read::read_to_end(&mut ar.by_index(i).ok()?, &mut out).ok()?;
+    Some(out)
+}
+
 /// Every file packed in archives below `content_root` whose content path starts
 /// with `prefix` (e.g. `vehicle/`), as content paths.
 pub fn packed_files(content_root: &Path, prefix: &str) -> Vec<String> {

@@ -80,6 +80,32 @@ pub fn each(ws: &Workspace, from: &SourceModel) -> Vec<Vec<usize>> {
     out
 }
 
+/// An event by which the game shows or hides a part, by the direction of travel and
+/// its place in the train.
+pub(crate) fn by_direction(event: &str) -> bool {
+    ["forward_parts_on", "forward_parts_off"]
+        .iter()
+        .chain(&["backward_parts_on", "backward_parts_off"])
+        .any(|e| event.ends_with(e))
+}
+
+/// Some vehicles have fixed pantographs, one up and one down, and show one or the
+/// other by the direction of travel. For such a one: the parts of it to take so that
+/// it's up at all times, without the copies of it that take turns.
+pub fn always_up(ws: &Workspace, from: &SourceModel, parts: &[usize]) -> Option<Vec<usize>> {
+    let nodes = from.mdl.nodes(0);
+    let (turns, mut keep): (Vec<usize>, Vec<usize>) = parts
+        .iter()
+        .partition(|i| nodes[**i].animations.iter().any(|(e, _)| by_direction(e)));
+    let top = |i: usize| parts::geometry(ws, from, 0, &[i], true).hi[2];
+    let tops: Vec<(usize, f64)> = turns.into_iter().map(|i| (i, top(i))).collect();
+    let highest = tops.iter().map(|t| t.1).reduce(f64::max)?;
+    // The first of them: the same mesh is there once for each case.
+    keep.push(tops.iter().find(|t| t.1 > highest - 0.01)?.0);
+    keep.sort_unstable();
+    Some(keep)
+}
+
 /// True if the model at `at` has a pantograph. Reads it straight from the game's
 /// archive, without unpacking that.
 pub fn has_one(ws: &Workspace, at: &Resolved) -> bool {

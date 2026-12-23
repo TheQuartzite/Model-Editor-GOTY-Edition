@@ -56,7 +56,20 @@ impl PartsWindow {
 
     fn take_pantograph(&mut self, ws: &Workspace, which: usize) {
         self.which = which;
-        self.source_nodes = self.found[which].iter().copied().collect();
+        self.up = self.source.as_ref().and_then(|s| {
+            let from = SourceModel {
+                file: &s.file,
+                at: &s.at,
+                mdl: &s.mdl,
+            };
+            panto::always_up(ws, &from, &self.found[which])
+        });
+        let parts = self.up.as_ref().filter(|_| self.stay_up);
+        self.source_nodes = parts
+            .unwrap_or(&self.found[which])
+            .iter()
+            .copied()
+            .collect();
         self.placed = false;
         self.faces_side = false;
         self.reload_geometry(ws);
@@ -186,6 +199,22 @@ impl PartsWindow {
         if self.source_nodes.is_empty() {
             return;
         }
+        if self.up.is_some() {
+            wrapped(ui, "This one isn't raised by the overhead line. It is one shape up and one down, and its vehicle swaps them by direction and place in the train.");
+            let hint = "Always up: one raised pantograph, whichever way it runs";
+            let pick = form_row(ui, "Show it", hint, |ui| {
+                theme::segments(
+                    ui,
+                    "stay-up",
+                    &["Always up", "As on its vehicle"],
+                    usize::from(!self.stay_up),
+                )
+            });
+            if let Some(i) = pick {
+                self.stay_up = i == 0;
+                self.take_pantograph(ws, self.which);
+            }
+        }
 
         step(ui, "2  Place it");
         wrapped(ui, "Click the roof in the 3D view, or type the position.");
@@ -262,6 +291,7 @@ impl PartsWindow {
             self.source = None;
             self.source_nodes.clear();
             self.found.clear();
+            self.up = None;
             self.geometry = parts::PartGeometry::default();
             self.rot = [0.0; 3];
             self.scale = 1.0;

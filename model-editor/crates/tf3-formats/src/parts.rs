@@ -506,6 +506,9 @@ pub struct Copy {
     pub other_end: bool,
     /// It goes on the other side: left/right events swap.
     pub other_side: bool,
+    /// Leave out the events that show or hide it by the direction of travel and its
+    /// place in the train.
+    pub always_shown: bool,
 }
 
 pub struct AddSpec<'a> {
@@ -1091,6 +1094,16 @@ fn node_text(
                 }
                 _ if is_scripted(v) => {
                     return Err(format!("`{k}` of \"{old}\" is worked out by a script in its own file, so it can't be copied"))
+                }
+                "animations" if copy.always_shown => {
+                    for (event, a) in v.as_table().into_iter().flat_map(Table::named) {
+                        match key_span(src, a.span) {
+                            Some(s) if panto::by_direction(event) => {
+                                remove_entry(e, src, s.start, a.span.end)
+                            }
+                            _ => re.strings(a, e)?,
+                        }
+                    }
                 }
                 _ => {
                     re.strings(v, e)?;

@@ -1876,7 +1876,7 @@ if theme::button(ui, "Rename…")
                         *pending = Some((Op::Copy, m.file.clone()));
                     }
                     if theme::button(ui, "Edit…")
-                        .on_hover_text("Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+Shift+G)")
+                        .on_hover_text("Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+M)")
                         .clicked()
                     {
                         *open_edit = true;
@@ -1886,7 +1886,7 @@ if theme::button(ui, "Rename…")
             } else if m.mdl.is_ok() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if theme::button(ui, "Details…")
-                        .on_hover_text("Look at this model's name, years, power, capacity, particles and every other value (Ctrl+Shift+G). It can't be changed here.")
+                        .on_hover_text("Look at this model's name, years, power, capacity, particles and every other value (Ctrl+M). It can't be changed here.")
                         .clicked()
                     {
                         *open_edit = true;

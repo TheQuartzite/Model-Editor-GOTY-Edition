@@ -1,5 +1,6 @@
 //! Settings, saved to `~/.config/tf3-model-editor/config.json`, and the state
 //! folders (autosave, backups, crash logs) under `~/.local/state/tf3-model-editor/`.
+//! On Windows: `%APPDATA%` and `%LOCALAPPDATA%`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,23 +41,30 @@ pub struct Config {
     pub recent: Vec<PathBuf>,
     /// You said "Not now" to adding the AppImage to the app menu.
     pub app_menu_declined: bool,
+    /// The first-start animation and set-up have been shown. Settings saved before
+    /// they existed count as set up.
+    #[serde(default = "yes")]
+    pub welcomed: bool,
+    /// Settings › Embellishments. The wireframe phase has its own setting with the
+    /// 3D preview's.
+    pub embellishments: crate::theme::Motion,
 }
 
-fn xdg(var: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(fallback)))
-        .unwrap_or_else(std::env::temp_dir)
+fn yes() -> bool {
+    true
+}
+
+fn app_dir(base: Option<PathBuf>) -> PathBuf {
+    base.unwrap_or_else(std::env::temp_dir)
         .join("tf3-model-editor")
 }
 
 pub fn config_path() -> PathBuf {
-    xdg("XDG_CONFIG_HOME", ".config").join("config.json")
+    app_dir(platform::config_dir()).join("config.json")
 }
 
 pub fn state_dir() -> PathBuf {
-    xdg("XDG_STATE_HOME", ".local/state")
+    app_dir(platform::state_dir())
 }
 
 pub fn autosave_path() -> PathBuf {
@@ -69,7 +77,18 @@ pub fn backup_dir() -> PathBuf {
 
 impl Config {
     pub fn load() -> Self {
-        Self::load_from(&config_path())
+        let mut cfg = Self::load_from(&config_path());
+        // An older version that never saved its settings still leaves other files
+        // behind (view options, crash logs, unpacked archives). That makes this an
+        // update, not a first install.
+        cfg.welcomed |= [
+            platform::config_dir(),
+            platform::state_dir(),
+            platform::cache_dir(),
+        ]
+        .into_iter()
+        .any(|d| app_dir(d).exists());
+        cfg
     }
 
     pub fn load_from(path: &Path) -> Self {
@@ -77,28 +96,45 @@ impl Config {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        if cfg.game_dir.is_none() {
-            cfg.game_dir = detect_game_dir();
+        cfg.fill_gaps();
+        cfg
+    }
+
+    /// Look for every folder that isn't set yet.
+    fn fill_gaps(&mut self) {
+        if self.game_dir.is_none() {
+            self.game_dir = platform::home().and_then(|h| tf3_formats::modio::detect_game_dir(&h));
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        if cfg.mods_dirs.is_empty() {
+        let home = platform::home();
+        if self.mods_dirs.is_empty() {
             if let Some(h) = &home {
-                cfg.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(h);
+                self.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(h);
             }
-            if let Some(g) = &cfg.game_dir {
+            if let Some(g) = &self.game_dir {
                 let mods = g.join("mods");
                 if mods.is_dir() {
-                    cfg.mods_dirs.push(mods);
+                    self.mods_dirs.push(mods);
                 }
             }
         }
-        cfg.adopt_staging_from_mods_dirs();
-        if cfg.hub_dirs.is_empty() {
+        self.adopt_staging_from_mods_dirs();
+        if self.hub_dirs.is_empty() {
             if let Some(h) = &home {
-                cfg.hub_dirs = tf3_formats::modio::detect_dirs(h);
+                self.hub_dirs = tf3_formats::modio::detect_dirs(h);
             }
         }
-        cfg
+    }
+
+    /// The first start's "Auto": look for folders again, and for a staging area in
+    /// Documents too. One you made yourself wins over Steam's own.
+    pub fn look_for_folders(&mut self) {
+        self.fill_gaps();
+        if self.staging_dir.is_none() {
+            self.staging_dir = platform::home()
+                .into_iter()
+                .flat_map(|h| tf3_formats::modio::own_staging_dirs(&h))
+                .find(|d| !self.protected_dirs().iter().any(|p| d.starts_with(p)));
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -129,8 +165,7 @@ impl Config {
         if let Some(d) = named {
             return Some(d.clone());
         }
-        let home = std::env::var_os("HOME")?;
-        tf3_formats::modio::detect_staging_dirs(Path::new(&home))
+        tf3_formats::modio::detect_staging_dirs(&platform::home()?)
             .into_iter()
             .find(ok)
     }
@@ -165,23 +200,18 @@ impl Config {
     }
 }
 
-/// Look in the usual Steam locations on Linux (native and Flatpak Steam).
-pub fn detect_game_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    for root in tf3_formats::modio::steam_roots(&home) {
-        for name in ["Transport Fever 3", "TransportFever3"] {
-            let dir = root.join("steamapps/common").join(name);
-            if dir.join("base/content").is_dir() {
-                return Some(dir);
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_first_start_is_welcomed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        assert!(!Config::load_from(&path).welcomed);
+        std::fs::write(&path, r#"{"author": "Quarter"}"#).unwrap();
+        assert!(Config::load_from(&path).welcomed);
+    }
 
     #[test]
     fn round_trips_and_keeps_recent_short() {

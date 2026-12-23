@@ -13,6 +13,7 @@ path = "src/main.rs"
 tf3-formats = { path = "../tf3-formats" }
 crashlog = { path = "../crashlog" }
 blueprint = { path = "../../../shared/blueprint" }
+platform = { path = "../../../shared/platform" }
 desktop-entry = { path = "../../../shared/desktop-entry" }
 updater = { path = "../../../shared/updater", features = ["ui"] }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
@@ -21,6 +22,9 @@ ab_glyph = "0.2"
 regex-lite = "0.1"
 serde.workspace = true
 serde_json.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 tempfile.workspace = true

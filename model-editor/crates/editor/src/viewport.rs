@@ -140,6 +140,12 @@ pub struct Viewport {
     /// the next frame.
     intro: Option<f64>,
     intro_pending: bool,
+    /// When the model is all there, which is when its name plate appears, and
+    /// whether that is to be worked out on the next frame.
+    arrived: Option<f64>,
+    arrive_pending: bool,
+    /// What the name plate says.
+    pub plate: Option<NamePlate>,
     /// Ctrl + left-drag is moving the sun.
     sun_drag: bool,
     /// Meshes (by path as the model writes it) left out of the preview.
@@ -198,6 +204,15 @@ enum WellHandle {
     Edge(usize),
 }
 
+/// The plate in the preview's corner: the open model and how its mod validated.
+pub struct NamePlate {
+    pub title: String,
+    pub detail: String,
+    pub result: Option<(String, Color32)>,
+    /// Goes up with every validation, so the result can stamp on.
+    pub validated: u64,
+}
+
 /// Pictures to draw off screen on the next paint, for the icons.
 struct IconRequest {
     shots: Vec<(IconKind, u32, u32, Frame)>,
@@ -235,6 +250,82 @@ fn ease(t: f64) -> f32 {
     let t = t.clamp(0.0, 1.0);
     // Ease out cubic: fast in, soft landing.
     (1.0 - (1.0 - t).powi(3)) as f32
+}
+
+/// How long the ring takes to pass, in seconds.
+const RING: f64 = 0.6;
+
+/// The ring that passes behind a model once it has loaded, `t` (0 to 1) of the
+/// way through, facing the camera: a circle with a dashed one round it, four
+/// markers, and faint rays. Position and colour per vertex, as triangles.
+fn ring_mesh(cam: &Camera, fov: f32, t: f32) -> Vec<f32> {
+    let half = cam.distance * (fov.clamp(10.0, 120.0).to_radians() * 0.5).tan();
+    let e = theme::ease_out(t);
+    let (sy, cy) = cam.yaw.sin_cos();
+    let (sp, cp) = cam.pitch.sin_cos();
+    let right = [-sy, cy, 0.0];
+    let up = [-sp * cy, -sp * sy, cp];
+    let a = theme::p().accent;
+    let accent = [a.r(), a.g(), a.b()].map(|x| x as f32 / 255.0);
+    let mut out = Vec::new();
+    // A point `r` half-heights from the middle at `angle`, `glow` bright.
+    let mut point = |r: f32, angle: f32, off: [f32; 2], glow: f32| {
+        let (s, c) = angle.sin_cos();
+        let (x, y) = ((r * c + off[0]) * half, (r * s + off[1]) * half);
+        for k in 0..3 {
+            out.push(cam.target[k] + right[k] * x + up[k] * y);
+        }
+        out.extend(accent.map(|c| c * glow));
+        out.extend([0.0, 0.0]);
+    };
+    let radius = 0.15 + 1.15 * e;
+    let turn = 0.4 * e;
+    let glow = (1.0 - t).powf(0.6) * (t * 8.0).min(1.0);
+    let tau = std::f32::consts::TAU;
+    let mut arc = |r0: f32, r1: f32, a0: f32, a1: f32, off: [f32; 2], g0: f32, g1: f32| {
+        for (r, a, g) in [
+            (r0, a0, g0),
+            (r1, a0, g1),
+            (r1, a1, g1),
+            (r0, a0, g0),
+            (r1, a1, g1),
+            (r0, a1, g0),
+        ] {
+            point(r, a, off, g);
+        }
+    };
+    const STEPS: usize = 96;
+    for i in 0..STEPS {
+        let a0 = turn + tau * i as f32 / STEPS as f32;
+        let a1 = turn + tau * (i + 1) as f32 / STEPS as f32;
+        arc(radius, radius + 0.008, a0, a1, [0.0; 2], glow, glow);
+        if i % 2 == 0 {
+            arc(
+                radius * 1.07,
+                radius * 1.07 + 0.004,
+                a0,
+                a1,
+                [0.0; 2],
+                glow * 0.7,
+                glow * 0.7,
+            );
+        }
+    }
+    for (i, size) in [0.022, 0.016, 0.022, 0.014].into_iter().enumerate() {
+        let (s, c) = (turn + 0.7 + tau * i as f32 / 4.0).sin_cos();
+        let off = [c * (radius + 0.004), s * (radius + 0.004)];
+        for k in 0..16 {
+            let (a0, a1) = (tau * k as f32 / 16.0, tau * (k + 1) as f32 / 16.0);
+            arc(0.0, size, a0, a1, off, glow, glow);
+        }
+    }
+    let ray = 0.22 * (1.0 - t).powi(2) * (t * 8.0).min(1.0);
+    for i in 0..9 {
+        let mid = tau * i as f32 / 9.0 + 0.2 * e + 0.13 * (i * i % 5) as f32;
+        let w = 0.045 + 0.02 * (i % 3) as f32;
+        arc(0.0, 1.1, mid - w, mid + w, [0.0; 2], ray, 0.0);
+    }
+    out
 }
 
 /// What the animation controls are set to.
@@ -294,6 +385,9 @@ impl Viewport {
             options_tab: 0,
             intro: None,
             intro_pending: false,
+            arrived: None,
+            arrive_pending: false,
+            plate: None,
             sun_drag: false,
             hidden: Default::default(),
             labels_drawn: None,
@@ -522,6 +616,10 @@ impl Viewport {
         let Some(source) = self.source.clone() else {
             return;
         };
+        if !keep_camera {
+            // The name plate goes until the model is there again.
+            self.arrived = None;
+        }
         let lod = self.lod;
         let gpu = self
             .renderer
@@ -664,6 +762,7 @@ impl Viewport {
                     self.camera = Some(Camera::framing(&sc));
                     self.intro_pending = self.view.load_animation;
                     self.intro = None;
+                    self.arrive_pending = true;
                 }
                 self.loaded = Some(Loaded {
                     lod: sc.lod,
@@ -737,17 +836,16 @@ impl Viewport {
             ui.strong("3D preview");
             if let Some(l) = &self.loaded {
                 let mut lod = self.lod;
-                egui::ComboBox::from_id_salt("lod")
-                    .selected_text(if self.view.auto_lod {
-                        format!("LOD {lod} (auto)")
-                    } else {
-                        format!("LOD {lod}")
+                let auto = self.view.auto_lod;
+                let names: Vec<String> = (0..l.lod_count)
+                    .map(|i| match auto && i == lod {
+                        true => format!("LOD {i} (auto)"),
+                        false => format!("LOD {i}"),
                     })
-                    .show_ui(ui, |ui| {
-                        for i in 0..l.lod_count {
-                            ui.selectable_value(&mut lod, i, format!("LOD {i}"));
-                        }
-                    });
+                    .collect();
+                if let Some(i) = theme::dropdown(ui, "lod", 120.0, &names, Some(lod), "") {
+                    lod = i;
+                }
                 if lod != self.lod {
                     // Picking a LOD by hand turns Auto LOD off.
                     if self.view.auto_lod {
@@ -758,21 +856,21 @@ impl Viewport {
                     self.start_load(true);
                 }
             }
-            if ui
-                .button("Frame")
+            theme::button_group(ui, |ui| {
+if theme::button(ui, "Frame")
                 .on_hover_text("Fit the whole model in view (or double-click the view)")
                 .clicked()
             {
                 self.camera = None;
                 self.start_load(false);
             }
-            if ui
-                .button("Reload")
+            if theme::button(ui, "Reload")
                 .on_hover_text("Read every file again. This also happens by itself when a file is saved.")
                 .clicked()
             {
                 self.reload();
             }
+});
             ui.checkbox(&mut self.show_grid, "Grid");
             ui.checkbox(&mut self.flip_v, "Flip textures")
                 .on_hover_text("Turn every texture upside down. Use it if a livery shows up mirrored top to bottom, and tell me so the default can be fixed.");
@@ -897,6 +995,21 @@ impl Viewport {
                 self.intro_pending = false;
                 self.intro = Some(now);
             }
+            if self.arrive_pending {
+                self.arrive_pending = false;
+                let build = INTRO_SOLID_START + INTRO_SOLID;
+                self.arrived = Some(now + self.intro.map_or(0.0, |_| build));
+            }
+            let motion = theme::motion(&ctx).unwrap_or(theme::Motion::NONE);
+            let since = self.arrived.map_or(f64::NEG_INFINITY, |t| now - t);
+            if since < RING + 0.5 {
+                ctx.request_repaint();
+            }
+            let ring = if motion.ring && (0.0..RING).contains(&since) {
+                ring_mesh(cam, self.view.fov, (since / RING) as f32)
+            } else {
+                Vec::new()
+            };
             let intro_t = self.intro.map(|t0| now - t0);
             if intro_t.is_some_and(|t| t > INTRO_SOLID_START + INTRO_SOLID + 0.1) {
                 self.intro = None;
@@ -1031,6 +1144,7 @@ impl Viewport {
                 pose,
                 view: self.view.clone(),
                 lines: Arc::new(lines),
+                ring: Arc::new(ring),
                 view_proj,
                 eye: cam.eye(),
                 flip_v: self.flip_v,
@@ -1133,8 +1247,91 @@ impl Viewport {
         }
 
         self.overlay(ui, rect);
+        self.name_plate(ui, rect);
         self.poll_icons(&ctx);
         self.icons_window(&ctx);
+    }
+
+    /// The wireframe phase when a model opens (saved with the view settings).
+    pub fn load_animation(&self) -> bool {
+        self.view.load_animation
+    }
+
+    pub fn set_load_animation(&mut self, on: bool) {
+        self.view.load_animation = on;
+        self.view.save();
+    }
+
+    /// Play a model's arrival again without reading it from disk.
+    pub fn replay(&mut self) {
+        if self.loaded.is_some() {
+            self.intro = None;
+            self.intro_pending = self.view.load_animation;
+            self.arrived = None;
+            self.arrive_pending = true;
+        }
+    }
+
+    /// Bottom left: the model's name, what it's made of and the last result of
+    /// Validate. It opens once the model is all there.
+    fn name_plate(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let ctx = ui.ctx();
+        let (Some(plate), Some(t0)) = (&self.plate, self.arrived) else {
+            return;
+        };
+        let since = ctx.input(|i| i.time) - t0;
+        if !theme::motion(ctx).is_some_and(|m| m.name_plate)
+            || self.arrive_pending
+            || since < 0.0
+            || rect.height() < 160.0
+        {
+            return;
+        }
+        let c = theme::p();
+        let line = |text: &str, font: egui::FontId, col: Color32| {
+            ui.painter().layout_no_wrap(text.to_string(), font, col)
+        };
+        let title = line(
+            &plate.title,
+            egui::FontId::new(16.0, theme::semibold()),
+            c.text,
+        );
+        let detail = line(&plate.detail, egui::FontId::proportional(12.0), c.text_dim);
+        let chip = plate.result.as_ref().map(|(text, col)| {
+            let font = egui::FontId::new(12.0, theme::semibold());
+            (line(text, font, c.on_accent), *col)
+        });
+        let chip_w = chip.as_ref().map_or(0.0, |(g, _)| g.size().x + 20.0);
+        let gap = if chip.is_some() { 10.0 } else { 0.0 };
+        let w = (title.size().x + gap + chip_w).max(detail.size().x) + 28.0;
+        let full = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 12.0, rect.bottom() - 12.0 - 50.0),
+            egui::vec2(w.min(rect.width() - 24.0), 50.0),
+        );
+        let edge = chip.as_ref().map_or(c.accent, |(_, col)| *col);
+        let open = theme::ease_out(since as f32 / 0.26);
+        let mut seen = full;
+        seen.set_width(full.width() * open);
+        let p = ui.painter().with_clip_rect(seen.intersect(rect));
+        p.rect_filled(full, 0.0, c.chrome.gamma_multiply(0.92));
+        p.rect_filled(
+            egui::Rect::from_min_size(full.min, egui::vec2(4.0, full.height())),
+            0.0,
+            edge,
+        );
+        let at = full.min + egui::vec2(14.0, 6.0);
+        let title_size = title.size();
+        p.galley(at, title, c.text);
+        p.galley(at + egui::vec2(0.0, 21.0), detail, c.text_dim);
+        if let Some((g, col)) = chip {
+            let r = egui::Rect::from_min_size(
+                at + egui::vec2(title_size.x + gap, (title_size.y - 18.0) / 2.0),
+                egui::vec2(chip_w, 18.0),
+            );
+            theme::parallelogram(&p, r.left(), r.top(), r.width() - 5.0, r.height(), 5.0, col);
+            p.galley(r.center() - g.size() / 2.0, g, c.on_accent);
+            theme::stamp(ui, "name-plate", plate.validated, r, col);
+        }
     }
 
     /// View mode buttons and the Options window button.
@@ -1157,7 +1354,7 @@ impl Viewport {
             ui.checkbox(&mut self.view.ambient_occlusion, "AO")
                 .on_hover_text("Ambient occlusion from each material's metal/gloss/AO map");
             ui.checkbox(&mut self.view.shadow, "Shadow");
-            if ui.button("Options…").clicked() {
+            if theme::button(ui, "Options…").clicked() {
                 self.options_open = !self.options_open;
             }
             if self.view != before {
@@ -1200,19 +1397,21 @@ impl Viewport {
         ui.horizontal(|ui| {
             ui.label("Animation");
             let mut pick = self.anim.event.clone();
-            egui::ComboBox::from_id_salt("anim")
-                .selected_text(pick.clone().unwrap_or_else(|| "None (at rest)".into()))
-                .width(200.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut pick, None, "None (at rest)");
-                    for (n, l) in &names {
-                        ui.selectable_value(
-                            &mut pick,
-                            Some(n.clone()),
-                            format!("{n}  ({:.1} s)", l / 1000.0),
-                        );
-                    }
-                });
+            let labels: Vec<String> = std::iter::once("None (at rest)".to_string())
+                .chain(
+                    names
+                        .iter()
+                        .map(|(n, l)| format!("{n}  ({:.1} s)", l / 1000.0)),
+                )
+                .collect();
+            let here = match &pick {
+                None => Some(0),
+                Some(e) => names.iter().position(|(n, _)| n == e).map(|i| i + 1),
+            };
+            let missing = pick.clone().unwrap_or_default();
+            if let Some(i) = theme::dropdown(ui, "anim", 230.0, &labels, here, &missing) {
+                pick = i.checked_sub(1).map(|i| names[i].0.clone());
+            }
             if pick != self.anim.event {
                 crashlog::action(format!("3D preview: animation {pick:?}"));
                 self.anim.event = pick;
@@ -1221,7 +1420,7 @@ impl Viewport {
             }
             ui.add_enabled_ui(self.anim.event.is_some(), |ui| {
                 let label = if self.anim.playing { "Pause" } else { "Play" };
-                if ui.button(label).clicked() {
+                if theme::button(ui, label).clicked() {
                     if !self.anim.playing && self.anim.time >= len {
                         self.anim.time = 0.0;
                     }
@@ -1507,6 +1706,7 @@ impl Viewport {
             lamps: Arc::new(Vec::new()),
             ground: None,
             reveal: None,
+            ring: Default::default(),
             view_proj,
             eye,
             flip_v: self.flip_v,
@@ -1729,8 +1929,7 @@ impl Viewport {
                     }
                     None => {
                         ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("Make icons"))
+                            if theme::button_ex(ui, "Make icons", theme::Kind::Normal, !busy)
                                 .clicked()
                             {
                                 go = true;
@@ -1915,6 +2114,9 @@ struct Frame {
     view: ViewSettings,
     /// Overlay line vertices (see [`view::overlay_lines`]).
     lines: Arc<Vec<f32>>,
+    /// Triangles of the ring behind the model, in the same layout, added to
+    /// what is already drawn.
+    ring: Arc<Vec<f32>>,
     /// Meshes the model tree has hidden.
     hidden: Arc<std::collections::HashSet<String>>,
     /// Per label: where the playing animation has moved it. None hides labels.
@@ -2719,6 +2921,27 @@ impl Renderer {
                     gl.bind_vertex_array(Some(*vao));
                     gl.draw_arrays(glow::LINES, 0, *n);
                 }
+            }
+
+            // The ring goes behind the whole model, so it is drawn before it and
+            // leaves no depth.
+            if let (Some((vao, vbo)), false) = (&self.lines, f.ring.is_empty()) {
+                gl.disable(glow::DEPTH_TEST);
+                gl.depth_mask(false);
+                gl.enable(glow::BLEND);
+                gl.blend_func_separate(glow::ONE, glow::ONE, glow::ZERO, glow::ONE);
+                gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
+                gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &IDENTITY_F32);
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(*vbo));
+                let bytes: Vec<u8> = f.ring.iter().flat_map(|x| x.to_le_bytes()).collect();
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                gl.bind_vertex_array(Some(*vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, (f.ring.len() / 8) as i32);
+                gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
+                gl.disable(glow::BLEND);
+                gl.depth_mask(true);
+                gl.enable(glow::DEPTH_TEST);
             }
 
             let shown = |p: &GpuPart| !f.hidden.contains(&p.mesh_path);

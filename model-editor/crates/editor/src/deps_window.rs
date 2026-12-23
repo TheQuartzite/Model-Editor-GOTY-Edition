@@ -228,7 +228,7 @@ impl DepsWindow {
             });
             return None;
         };
-        if ui.button("Look again").clicked() {
+        if theme::button(ui, "Look again").clicked() {
             self.rescan(ws, cfg);
         }
         if deps.is_empty() {
@@ -284,8 +284,8 @@ impl DepsWindow {
                 if let Some(r) = &d.root {
                     ui.horizontal(|ui| {
                         ui.weak(where_from(r, cfg));
-                        if ui.small_button("Show").clicked() {
-                            let _ = std::process::Command::new("xdg-open").arg(r).spawn();
+                        if theme::small_button(ui, "Show").clicked() {
+                            platform::open(r);
                         }
                     });
                 }
@@ -295,8 +295,7 @@ impl DepsWindow {
                     }
                     if !d.found() || d.via.is_none() {
                         let label = if d.found() { "Use another copy…" } else { "Locate…" };
-                        if ui
-                            .small_button(label)
+                        if theme::small_button(ui, label)
                             .on_hover_text("Pick the dependency's mod folder (the one with mod.json). The editor reads it from there; it isn't copied or changed.")
                             .clicked()
                         {
@@ -312,8 +311,7 @@ impl DepsWindow {
                         && !d.declared
                         && !d.mod_id.is_empty()
                         && !d.used_by.is_empty()
-                        && ui
-                            .small_button("Add to mod.json")
+                        && theme::small_button(ui, "Add to mod.json")
                             .on_hover_text("Files of this mod use it, but mod.json doesn't list it, so the game may not load it first.")
                             .clicked()
                     {
@@ -350,7 +348,7 @@ impl DepsWindow {
                     } else {
                         ui.monospace(&self.dest);
                     }
-                    if ui.button("Choose folder…").clicked() {
+                    if theme::button(ui, "Choose folder…").clicked() {
                         let mut dlg =
                             rfd::FileDialog::new().set_title("Export the mod into which folder?");
                         if !self.dest.is_empty() {
@@ -394,8 +392,7 @@ impl DepsWindow {
             }
             changed |= ui.checkbox(on, label).changed();
         }
-        if ui
-            .small_button("Also compare with another mod…")
+        if theme::small_button(ui, "Also compare with another mod…")
             .on_hover_text(
                 "Pick a mod folder (with mod.json), e.g. the mod you started this repaint from.",
             )
@@ -502,8 +499,8 @@ impl DepsWindow {
             }
         }
         if let Some(d) = &self.last_export {
-            if ui.small_button("Show export in file manager").clicked() {
-                let _ = std::process::Command::new("xdg-open").arg(d).spawn();
+            if theme::small_button(ui, "Show export in file manager").clicked() {
+                platform::open(d);
             }
         }
         self.show_message(ui);

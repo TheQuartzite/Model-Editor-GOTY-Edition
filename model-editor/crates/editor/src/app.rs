@@ -16,6 +16,7 @@ use crate::commands::{fuzzy_score, Cmd};
 use crate::config::{self, Config};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::desktop;
+use crate::embellish::Embellishments;
 use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::hub::{HubEvent, HubWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
@@ -25,8 +26,10 @@ use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
-use crate::viewport::{Highlight, Viewport};
+use crate::viewport::{Highlight, NamePlate, Viewport};
+use crate::welcome::{self, FirstStart};
 use crate::wizard::{Draft, Wizard, WizardEvent};
+use blueprint::tour::{self, Tour};
 
 struct OpenModel {
     file: PathBuf,
@@ -131,6 +134,7 @@ pub struct App {
     palette: Option<Palette>,
     settings_open: bool,
     settings_text: Option<SettingsForm>,
+    settings_tab: SettingsTab,
     wizard: Option<Wizard>,
     hub: Option<HubWindow>,
     deps: Option<DepsWindow>,
@@ -149,6 +153,16 @@ pub struct App {
     last_autosave_check: f64,
     viewport: Viewport,
     updates: updater::ui::Updates,
+    /// The first-start animation and set-up, while they show.
+    first_start: Option<FirstStart>,
+    tour: Option<Tour>,
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum SettingsTab {
+    #[default]
+    General,
+    Embellishments,
 }
 
 #[derive(Clone)]
@@ -166,6 +180,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         let cfg = Config::load();
+        theme::set_motion(&cc.egui_ctx, cfg.embellishments);
         let crash =
             crashlog::latest_crash_log(None).filter(|p| cfg.last_seen_crash.as_ref() != Some(p));
         let resume =
@@ -209,6 +224,7 @@ impl App {
             palette: None,
             settings_open: false,
             settings_text: None,
+            settings_tab: Default::default(),
             wizard: None,
             hub: None,
             deps: None,
@@ -227,7 +243,14 @@ impl App {
                 "TF3-Model-Editor-",
                 env!("CARGO_PKG_VERSION"),
             ),
+            first_start: None,
+            tour: None,
         };
+        // Started with something to open: get to it, and leave the welcome for the
+        // next plain start.
+        if !app.cfg.welcomed && std::env::args_os().len() == 1 {
+            app.first_start = Some(FirstStart::new(&app.cfg));
+        }
         for arg in std::env::args().skip(1) {
             if arg == "--wizard" {
                 // Open the Livery Wizard straight away, resuming any autosave.
@@ -244,6 +267,11 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--settings" || arg == "--embellishments" {
+                app.settings_open = true;
+                if arg == "--embellishments" {
+                    app.settings_tab = SettingsTab::Embellishments;
+                }
             } else if arg == "--mod-details" {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--hub" {
@@ -414,7 +442,13 @@ impl App {
             Cmd::OpenCrashLogs => {
                 let dir = crashlog::default_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                open_with_system(&dir);
+                platform::open(&dir);
+            }
+            Cmd::Welcome => self.first_start = Some(FirstStart::new(&self.cfg)),
+            Cmd::Tour => {
+                // The Problems panel is one of its stops.
+                self.show_problems = true;
+                self.tour = Some(Tour::new(welcome::TOUR));
             }
             Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -574,7 +608,8 @@ impl App {
             self.status = "Set the art app command in Settings first.".into();
             return;
         }
-        let mut parts: Vec<&str> = cmd.split_whitespace().collect();
+        let words = command_words(&cmd);
+        let mut parts: Vec<&str> = words.iter().map(String::as_str).collect();
         // Inside the Flatpak sandbox, start the art app on the host.
         if std::env::var_os("FLATPAK_ID").is_some() {
             parts.splice(0..0, ["flatpak-spawn", "--host"]);
@@ -642,10 +677,7 @@ impl App {
         let mut check_updates = false;
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
             let sc = c.shortcut_text(b);
-            if ui
-                .add(egui::Button::new(c.label()).shortcut_text(sc))
-                .clicked()
-            {
+            if theme::menu_item(ui, c.label(), &sc).clicked() {
                 *out = Some(c);
                 ui.close();
             }
@@ -660,7 +692,8 @@ impl App {
                         .color(theme::p().text),
                 );
                 ui.add_space(10.0);
-                ui.menu_button("File", |ui| {
+                let menus = ui.cursor().min;
+                theme::menu(ui, "File", |ui| {
                     item(ui, Cmd::OpenModel, &mut cmd);
                     item(ui, Cmd::OpenMod, &mut cmd);
                     item(ui, Cmd::FindModel, &mut cmd);
@@ -668,12 +701,12 @@ impl App {
                     ui.separator();
                     item(ui, Cmd::CopyFile, &mut cmd);
                     item(ui, Cmd::RenameFile, &mut cmd);
-                    ui.menu_button("Recent", |ui| {
+                    theme::submenu(ui, "Recent", |ui| {
                         if recent.is_empty() {
-                            ui.weak("nothing yet");
+                            theme::menu_note(ui, "nothing yet");
                         }
                         for r in &recent {
-                            if ui.button(r.display().to_string()).clicked() {
+                            if theme::menu_item(ui, &r.display().to_string(), "").clicked() {
                                 open_recent = Some(r.clone());
                                 ui.close();
                             }
@@ -682,7 +715,7 @@ impl App {
                     ui.separator();
                     item(ui, Cmd::Quit, &mut cmd);
                 });
-                ui.menu_button("Tools", |ui| {
+                theme::menu(ui, "Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
                     item(ui, Cmd::ModDetails, &mut cmd);
                     item(ui, Cmd::Dependencies, &mut cmd);
@@ -694,51 +727,63 @@ impl App {
                     ui.separator();
                     item(ui, Cmd::Settings, &mut cmd);
                 });
-                ui.menu_button("View", |ui| {
+                theme::menu(ui, "View", |ui| {
                     item(ui, Cmd::ToggleProblems, &mut cmd);
                     item(ui, Cmd::CommandMenu, &mut cmd);
                 });
-                ui.menu_button("Help", |ui| {
+                theme::menu(ui, "Help", |ui| {
+                    item(ui, Cmd::Tour, &mut cmd);
+                    item(ui, Cmd::Welcome, &mut cmd);
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
                         desktop::MenuEntry::Missing => {
-                            if ui.button("Add to app menu").clicked() {
+                            if theme::menu_item(ui, "Add to app menu", "").clicked() {
                                 menu_action = Some(true);
                                 ui.close();
                             }
                         }
                         desktop::MenuEntry::Ours => {
-                            if ui.button("Remove from app menu").clicked() {
+                            if theme::menu_item(ui, "Remove from app menu", "").clicked() {
                                 menu_action = Some(false);
                                 ui.close();
                             }
                         }
                         desktop::MenuEntry::OtherTool(p) => {
-                            ui.weak("In the app menu").on_hover_text(format!(
+                            theme::menu_note(ui, "In the app menu").on_hover_text(format!(
                                 "Another tool (such as Gear Lever) added it: {}",
                                 p.display()
                             ));
                         }
                     }
-                    if ui.button("Check for updates…").clicked() {
+                    if theme::menu_item(ui, "Check for updates…", "").clicked() {
                         check_updates = true;
                         ui.close();
                     }
-                    ui.label(format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
+                    theme::menu_note(ui, format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
+                let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
+                tour::mark(ui.ctx(), "menus", egui::Rect::from_min_max(menus, end).expand(4.0));
                 // TF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Screenshot")
+                    theme::button_group(ui, |ui| {
+                    let r = theme::button(ui, "Screenshot");
+                    tour::mark(ui.ctx(), "screenshot", r.rect);
+                    if r
                         .on_hover_text("Make the open vehicle's in-game icons: store picture, small icon, list icon and their recolour masks")
                         .clicked()
                     {
                         cmd = Some(Cmd::MakeIcons);
                     }
-                    if theme::button(ui, "Validate").clicked() {
+                    let r = theme::button(ui, "Validate");
+                    tour::mark(ui.ctx(), "validate", r.rect);
+                    if r.clicked() {
                         cmd = Some(Cmd::Validate);
                     }
-                    if theme::primary(ui, "Livery Wizard").clicked() {
+                    });
+                    let r = theme::primary(ui, "Livery Wizard");
+                    tour::mark(ui.ctx(), "wizard", r.rect);
+                    if r.clicked() {
                         cmd = Some(Cmd::LiveryWizard);
                     }
                     ui.add_space(12.0);
@@ -747,7 +792,9 @@ impl App {
                     } else {
                         format!("Find a command   {find_hint}")
                     };
-                    if theme::button(ui, RichText::new(hint).color(theme::p().muted)).clicked() {
+                    let r = theme::button(ui, RichText::new(hint).color(theme::p().muted));
+                    tour::mark(ui.ctx(), "find", r.rect);
+                    if r.clicked() {
                         cmd = Some(Cmd::CommandMenu);
                     }
                 });
@@ -801,14 +848,16 @@ impl App {
                             "⚠ The editor crashed last time. A detailed log was saved:",
                         );
                         ui.monospace(log.display().to_string());
-                        if theme::button(ui, "Open log").clicked() {
-                            open_with_system(&log);
+                        theme::button_group(ui, |ui| {
+if theme::button(ui, "Open log").clicked() {
+                            platform::open(&log);
                         }
                         if theme::button(ui, "Dismiss").clicked() {
                             self.cfg.last_seen_crash = Some(log.clone());
                             self.crash_banner = None;
                             self.save_config();
                         }
+});
                     });
                 }
                 if self.menu_banner {
@@ -836,7 +885,8 @@ impl App {
                             format!("the unfinished livery \"{}\"", d.livery_name)
                         };
                         ui.label(format!("Autosave found {what}."));
-                        if theme::button(ui, "Resume").clicked() {
+                        theme::button_group(ui, |ui| {
+if theme::button(ui, "Resume").clicked() {
                             self.wizard = Some(Wizard::new(d, &self.ws));
                             self.resume_banner = None;
                         }
@@ -844,6 +894,7 @@ impl App {
                             let _ = std::fs::remove_file(config::autosave_path());
                             self.resume_banner = None;
                         }
+});
                     });
                 }
             });
@@ -854,7 +905,7 @@ impl App {
             return;
         }
         let mut open_file = None;
-        egui::Panel::bottom("problems")
+        let panel = egui::Panel::bottom("problems")
             .resizable(true)
             .default_size(160.0)
             .frame(theme::panel_frame())
@@ -871,13 +922,15 @@ impl App {
                     }
                     if let Some(r) = &self.report {
                         let c = theme::p();
+                        let done = self.validated_at;
                         let chip =
                             |ui: &mut egui::Ui, n: usize, one: &str, many: &str, col: Color32| {
                                 let text = format!("{n} {}", if n == 1 { one } else { many });
                                 if n == 0 {
                                     theme::pill(ui, text, c.muted, c.raised);
                                 } else {
-                                    theme::pill(ui, text, col, col.gamma_multiply(0.16));
+                                    let r = theme::pill(ui, text, col, col.gamma_multiply(0.16));
+                                    theme::stamp(ui, one, done, r.rect, col);
                                 }
                             };
                         chip(ui, r.count(Severity::Error), "error", "errors", c.err);
@@ -928,6 +981,7 @@ impl App {
                         }
                     });
             });
+        tour::mark(ui.ctx(), "problems", panel.response.rect);
         if let (Some(f), Some(root)) = (open_file, self.mod_root.clone()) {
             self.open_path(&root.join(f));
         }
@@ -969,7 +1023,7 @@ impl App {
             self.view = PanelView::Mods;
         }
         let mut nav = Nav::None;
-        egui::Panel::left("tree")
+        let panel = egui::Panel::left("tree")
             .resizable(true)
             .default_size(300.0)
             .frame(theme::panel_frame())
@@ -993,6 +1047,7 @@ impl App {
                         PanelView::Unit => self.unit_ui(ui, &mut nav),
                     });
             });
+        tour::mark(ui.ctx(), "mods", panel.response.rect);
         match nav {
             Nav::None => None,
             Nav::To(v) => {
@@ -1157,7 +1212,8 @@ impl App {
         let count = self.mods_rows().len();
         theme::section_label(ui, &format!("Mods ({count})"));
         ui.horizontal(|ui| {
-            if theme::button(ui, "Add mods folder…")
+            theme::button_group(ui, |ui| {
+if theme::button(ui, "Add mods folder…")
                 .on_hover_text("A folder that holds mods, such as your staging area. Every mod inside it is listed here.")
                 .clicked()
             {
@@ -1166,6 +1222,7 @@ impl App {
             if theme::button(ui, "Open mod…").clicked() {
                 *nav = Nav::Cmd(Cmd::OpenMod);
             }
+});
         });
         if count == 0 {
             ui.add_space(4.0);
@@ -1206,6 +1263,7 @@ impl App {
         }
         let mut fold = None;
         let folded = self.mods_folded;
+        theme::list_begin(ui, "mods");
         theme::visible_rows(ui, "mods", shown.len(), |ui, i| {
             let m = match shown[i] {
                 ModItem::Header(g, n) => {
@@ -1235,20 +1293,26 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 let here = mod_root.as_ref() == Some(&m.path);
-                let r = ui.selectable_label(here, &m.name).on_hover_text(&m.hover);
+                let r = theme::list_row(ui, "mods", hash(&m.path), here, &m.name)
+                    .on_hover_text(&m.hover);
                 if m.hub {
-                    r.context_menu(|ui| {
-                        if ui
-                            .button("Copy to edit it (staging area or mods folder)…")
-                            .clicked()
+                    theme::context_menu(&r, |ui| {
+                        if theme::menu_item(
+                            ui,
+                            "Copy to edit it (staging area or mods folder)…",
+                            "",
+                        )
+                        .clicked()
                         {
                             *nav = Nav::CopyHubMod(m.path.clone());
                             ui.close();
                         }
                     });
                 } else if m.group != ModGroup::Game {
-                    r.context_menu(|ui| {
-                        if ui.button("Edit name, description and creators…").clicked() {
+                    theme::context_menu(&r, |ui| {
+                        if theme::menu_item(ui, "Edit name, description and creators…", "")
+                            .clicked()
+                        {
                             *nav = Nav::ModDetails(m.path.clone());
                             ui.close();
                         }
@@ -1326,7 +1390,11 @@ impl App {
                 } else {
                     name
                 };
-                let rel = u.strip_prefix(&content).unwrap_or(u).display().to_string();
+                let rel = u
+                    .strip_prefix(&content)
+                    .unwrap_or(u)
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 if ui
                     .selectable_label(here, label)
                     .on_hover_text(rel)
@@ -1385,12 +1453,14 @@ impl App {
                     self.models_flat = tree;
                 }
                 if tree && self.model_filter.trim().is_empty() {
-                    if theme::button(ui, "Open all").clicked() {
-                        model_tree::all_paths(&self.model_tree, &mut self.model_tree_open);
-                    }
-                    if theme::button(ui, "Close all").clicked() {
-                        self.model_tree_open.clear();
-                    }
+                    theme::button_group(ui, |ui| {
+                        if theme::button(ui, "Open all").clicked() {
+                            model_tree::all_paths(&self.model_tree, &mut self.model_tree_open);
+                        }
+                        if theme::button(ui, "Close all").clicked() {
+                            self.model_tree_open.clear();
+                        }
+                    });
                 }
             });
         } else {
@@ -1427,26 +1497,26 @@ impl App {
         };
         let model_line = |ui: &mut egui::Ui, nav: &mut Nav, m: &ModelRow, show_folder: bool| {
             let here = open_file.as_ref() == Some(&m.path);
-            let r = ui.selectable_label(here, &m.stem).on_hover_text(&m.rel);
+            let r =
+                theme::list_row(ui, "models", hash(&m.path), here, &m.stem).on_hover_text(&m.rel);
             if r.clicked() {
                 open_model(nav, m);
             }
-            r.context_menu(|ui| {
-                if ui.button("Open").clicked() {
+            theme::context_menu(&r, |ui| {
+                if theme::menu_item(ui, "Open", "").clicked() {
                     open_model(nav, m);
                     ui.close();
                 }
                 if !read_only {
-                    if ui.button("Copy…").clicked() {
+                    if theme::menu_item(ui, "Copy…", "").clicked() {
                         *nav = Nav::FileOp(Op::Copy, m.path.clone());
                         ui.close();
                     }
-                    if ui.button("Rename…").clicked() {
+                    if theme::menu_item(ui, "Rename…", "").clicked() {
                         *nav = Nav::FileOp(Op::Rename, m.path.clone());
                         ui.close();
                     }
-                    if ui
-                        .button("New multiple unit from this car…")
+                    if theme::menu_item(ui, "New multiple unit from this car…", "")
                         .on_hover_text(
                             "Start a .mu.lua beside this model, with it as the front car",
                         )
@@ -1473,6 +1543,7 @@ impl App {
                     open_model(nav, m);
                 }
             }
+            theme::list_begin(ui, "models");
             theme::visible_rows(ui, "models", shown.len(), |ui, i| {
                 ui.horizontal(|ui| model_line(ui, nav, shown[i], true));
             });
@@ -1493,6 +1564,7 @@ impl App {
             }
             let indent = 14.0;
             let mut toggle = None;
+            theme::list_begin(ui, "models");
             theme::visible_rows(ui, "model_tree", rows.len(), |ui, i| {
                 ui.horizontal(|ui| match rows[i] {
                     model_tree::Row::Folder {
@@ -1770,7 +1842,8 @@ impl App {
             );
             if editable {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Rename…")
+                    theme::button_group(ui, |ui| {
+if theme::button(ui, "Rename…")
                         .on_hover_text("Rename this model and fix every path to it (F2)")
                         .clicked()
                     {
@@ -1790,6 +1863,7 @@ impl App {
                     {
                         *open_edit = true;
                     }
+});
                 });
             }
         });
@@ -1854,33 +1928,33 @@ impl App {
                     .filter(|f| editable && fileops::source_of(&self.ws, f).is_ok())
             })
             .collect();
+        theme::list_begin(ui, "materials");
         for ((path, uses), file) in uniq.iter().zip(&files) {
             let name = path.rsplit('/').next().unwrap_or(path);
             ui.horizontal(|ui| {
                 let sel = Selection::Material(path.clone());
-                let r = ui
-                    .selectable_label(self.selection == sel, name)
-                    .on_hover_text(if editable {
+                let here = self.selection == sel;
+                let r = theme::list_row(ui, "materials", hash(path), here, name).on_hover_text(
+                    if editable {
                         format!("{path}\nRight-click to copy or rename it.")
                     } else {
                         path.clone()
-                    });
+                    },
+                );
                 if editable {
-                    r.context_menu(|ui| {
+                    theme::context_menu(&r, |ui| {
                         if file.is_none() {
-                            ui.weak("This material isn't a loose file of this mod.");
+                            theme::menu_note(ui, "This material isn't a loose file of this mod.");
                             return;
                         }
-                        if ui
-                            .button("Copy…")
+                        if theme::menu_item(ui, "Copy…", "")
                             .on_hover_text("Copy this material, and use the copy in this model")
                             .clicked()
                         {
                             *pending = file.clone().map(|f| (Op::Copy, f));
                             ui.close();
                         }
-                        if ui
-                            .button("Rename…")
+                        if theme::menu_item(ui, "Rename…", "")
                             .on_hover_text("Rename this material and fix every path to it")
                             .clicked()
                         {
@@ -1969,8 +2043,8 @@ impl App {
                                     sel
                                 };
                             }
-                            r.context_menu(|ui| {
-                                if ui.button("Show only this").clicked() {
+                            theme::context_menu(&r, |ui| {
+                                if theme::menu_item(ui, "Show only this", "").clicked() {
                                     self.viewport.hidden = meshes
                                         .iter()
                                         .map(|m| m.path.clone())
@@ -1978,7 +2052,7 @@ impl App {
                                         .collect();
                                     ui.close();
                                 }
-                                if ui.button("Show all").clicked() {
+                                if theme::menu_item(ui, "Show all", "").clicked() {
                                     self.viewport.hidden.clear();
                                     ui.close();
                                 }
@@ -1994,6 +2068,12 @@ impl App {
     /// The 3D preview fills the middle of the window.
     fn preview_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
+            let all = ui.max_rect().expand(8.0);
+            tour::mark(ui.ctx(), "preview", all);
+            // Where the details panel opens.
+            let mut right = all;
+            right.min.x = right.max.x - (all.width() / 2.0).min(340.0);
+            tour::mark(ui.ctx(), "details", right);
             if self.model.is_none() && self.unit.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
@@ -2008,8 +2088,61 @@ impl App {
                 Selection::Mesh(p) => Highlight::Mesh(p.clone()),
                 Selection::Material(p) => Highlight::Material(p.clone()),
             };
+            self.viewport.plate = self.name_plate();
             self.viewport.show(ui, &highlight);
         });
+    }
+
+    /// What the preview's name plate says about the open model or multiple unit.
+    fn name_plate(&self) -> Option<NamePlate> {
+        let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        let name = |f: &Path| f.file_name().map(|n| n.to_string_lossy().into_owned());
+        let (title, detail) = if let Some(m) = &self.model {
+            let mdl = m.mdl.as_ref().ok()?;
+            let unique = |paths: Vec<String>| {
+                paths
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+            };
+            let meshes = unique(mdl.mesh_refs().into_iter().map(|r| r.path).collect());
+            let mats = unique(mdl.material_refs().into_iter().map(|r| r.path).collect());
+            (
+                name(&m.file)?,
+                format!(
+                    "{}, {}",
+                    if meshes == 1 {
+                        "1 mesh".to_string()
+                    } else {
+                        format!("{meshes} meshes")
+                    },
+                    count(mats, "material")
+                ),
+            )
+        } else {
+            (
+                name(&self.unit.as_ref()?.file)?,
+                "Multiple unit".to_string(),
+            )
+        };
+        // Validate checks the whole mod, so the label says so.
+        let result = self.report.as_ref().map(|r| {
+            let c = theme::p();
+            let (e, w) = (r.count(Severity::Error), r.count(Severity::Warning));
+            if e > 0 {
+                (format!("Mod: {}", count(e, "error")), c.err)
+            } else if w > 0 {
+                (format!("Mod: {}", count(w, "warning")), c.warn)
+            } else {
+                ("Mod: OK".to_string(), c.ok)
+            }
+        });
+        Some(NamePlate {
+            title,
+            detail,
+            result,
+            validated: self.validated_at,
+        })
     }
 
     /// Details of the mesh or material picked in the tree, on the right.
@@ -2024,6 +2157,7 @@ impl App {
             .show(ui, |ui| {
             let key = hash(&format!("{}{:?}", self.selection_key(), self.selected_texture));
             theme::change_sweep(ui, "details-sweep", key, ui.max_rect());
+            let land = theme::landing(ui, "details", hash(&self.selection_key()));
             let Some(m) = &self.model else { return };
             let from = m.at.clone();
             let mut browser_event = BrowserEvent::None;
@@ -2032,17 +2166,19 @@ impl App {
             match self.selection.clone() {
                 Selection::None => {}
                 Selection::Mesh(p) => {
-                    if self.detail_header(ui, "Detail · Mesh") {
+                    if self.detail_header(ui, "Detail · Mesh", &p) {
                         return;
                     }
+                    land.line(ui, 1);
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
                     ui.weak("Meshes are kept as they are; repaints only change materials and textures.");
                 }
                 Selection::Material(p) => {
-                    if self.detail_header(ui, "Detail · Material") {
+                    if self.detail_header(ui, "Detail · Material", &p) {
                         return;
                     }
+                    land.line(ui, 1);
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
                     let Some(from) = from else {
@@ -2060,12 +2196,14 @@ impl App {
                     };
                     match detail {
                         MaterialDetail::Read { kind, file, at, textures } => {
+                            land.line(ui, 2);
                             ui.label(format!("Type: {kind}"));
                             ui.weak("Click a texture to swap it for another file.");
                             ui.add_space(4.0);
                             let mut toggle = None;
                             egui::Grid::new("tex").num_columns(2).striped(true).show(ui, |ui| {
                                 for (i, t) in textures.iter().enumerate() {
+                                    land.line(ui, i + 3);
                                     let open = self
                                         .tex_browser
                                         .as_ref()
@@ -2528,7 +2666,7 @@ impl App {
     }
 
     /// The details panel's heading with a close button. True if it was closed.
-    fn detail_header(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
+    fn detail_header(&mut self, ui: &mut egui::Ui, title: &str, path: &str) -> bool {
         let mut close = false;
         ui.horizontal(|ui| {
             theme::section_label(ui, title);
@@ -2538,6 +2676,8 @@ impl App {
                     .clicked();
             });
         });
+        let name = path.rsplit('/').next().unwrap_or(path);
+        theme::title_band(ui, "details", hash(&self.selection_key()), name);
         if close {
             self.selection = Selection::None;
             self.selected_texture = None;
@@ -2682,10 +2822,26 @@ impl App {
         };
         let mut open = true;
         let mut save = false;
+        let tab = &mut self.settings_tab;
+        let mut fx = Embellishments {
+            motion: self.cfg.embellishments,
+            wireframe: self.viewport.load_animation(),
+            replay: false,
+        };
+        let before = fx;
         egui::Window::new("Settings")
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(tab, SettingsTab::General, "General");
+                    ui.selectable_value(tab, SettingsTab::Embellishments, "Embellishments");
+                });
+                ui.separator();
+                if *tab == SettingsTab::Embellishments {
+                    fx.show(ui);
+                    return;
+                }
                 egui::Grid::new("settings")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
@@ -2727,9 +2883,13 @@ impl App {
                                 egui::TextEdit::multiline(&mut form.hub_dirs)
                                     .desired_rows(2)
                                     .desired_width(300.0)
-                                    .hint_text("~/mod.io/common/10640/mods"),
+                                    .hint_text(if cfg!(windows) {
+                                        r"C:\Users\Public\mod.io\10640\mods"
+                                    } else {
+                                        "~/mod.io/common/10640/mods"
+                                    }),
                             );
-                            if ui.button("Add folder…").clicked() {
+                            if theme::button(ui, "Add folder…").clicked() {
                                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                                     if !form.hub_dirs.is_empty() {
                                         form.hub_dirs.push('\n');
@@ -2758,10 +2918,21 @@ impl App {
                         ui.text_edit_singleline(&mut form.author);
                         ui.end_row();
                         ui.label("Art app command");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut form.art_app)
-                                .hint_text("e.g. flatpak run org.example.ArtApp"),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut form.art_app).hint_text(
+                                if cfg!(windows) {
+                                    r"e.g. C:\Tools\Malen.org.exe"
+                                } else {
+                                    "e.g. flatpak run org.example.ArtApp"
+                                },
+                            ));
+                            if cfg!(windows) && theme::button(ui, "Browse…").clicked() {
+                                let pick = rfd::FileDialog::new().add_filter("Programs", &["exe"]);
+                                if let Some(f) = pick.pick_file() {
+                                    form.art_app = f.display().to_string();
+                                }
+                            }
+                        });
                         ui.end_row();
                     });
                 ui.add_space(6.0);
@@ -2788,6 +2959,17 @@ impl App {
                     save = true;
                 }
             });
+        if fx.motion != before.motion {
+            self.cfg.embellishments = fx.motion;
+            theme::set_motion(ctx, fx.motion);
+            self.save_config();
+        }
+        if fx.wireframe != before.wireframe {
+            self.viewport.set_load_animation(fx.wireframe);
+        }
+        if fx.replay {
+            self.viewport.replay();
+        }
         if save {
             let f = self.settings_text.clone().unwrap();
             self.cfg.game_dir = Some(f.game_dir.trim())
@@ -2833,10 +3015,52 @@ impl App {
     }
 }
 
+impl App {
+    /// The first start. Returns whether it hides everything else.
+    fn welcome_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(mut w) = self.first_start.take() else {
+            return false;
+        };
+        if let Some(outcome) = w.show(ui, &self.menu_entry) {
+            if let welcome::Outcome::Finished { cfg, add_to_menu } = outcome {
+                self.cfg = *cfg;
+                self.refresh_workspace();
+                if self.menu_banner {
+                    // Asked and answered on the last page.
+                    self.menu_banner = false;
+                    self.cfg.app_menu_declined = !add_to_menu;
+                }
+                if add_to_menu {
+                    self.add_to_app_menu();
+                }
+            }
+            self.cfg.welcomed = true;
+            self.save_config();
+        }
+        let covers = w.covers_app();
+        if w.is_done() {
+            let cmd = if w.tour { Some(Cmd::Tour) } else { w.then };
+            if let Some(cmd) = cmd {
+                self.run(cmd, ui.ctx());
+            }
+        } else {
+            self.first_start = Some(w);
+        }
+        covers
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.handle_shortcuts(&ctx);
+        self.updates.poll(&ctx);
+        if self.welcome_ui(ui) {
+            return;
+        }
+        // Keys wait for the wipe and the tour.
+        if self.first_start.is_none() && self.tour.is_none() {
+            self.handle_shortcuts(&ctx);
+        }
         self.poll_validate(&ctx);
         self.check_dependencies(&ctx);
         if let Some(c) = self.top_bar(ui) {
@@ -2899,6 +3123,12 @@ impl eframe::App for App {
                 }
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+
+        if let Some(mut t) = self.tour.take() {
+            if t.show(&ctx) {
+                self.tour = Some(t);
+            }
         }
     }
 
@@ -3055,7 +3285,7 @@ fn model_rows(root: &Path, models: Vec<PathBuf>) -> Vec<ModelRow> {
         .into_iter()
         .map(|m| {
             let rel = m.strip_prefix(&content).unwrap_or(&m).to_path_buf();
-            let rel_s = rel.to_string_lossy().into_owned();
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
             ModelRow {
                 stem: m
                     .file_stem()
@@ -3269,6 +3499,31 @@ fn w_root_changed(w: &DepsWindow, ws: &Workspace) -> bool {
     w.mod_root() != ws.current.root.as_path()
 }
 
+/// Splits the art app command into the program and its arguments. Quotes keep
+/// words together, and a path to an existing program may have spaces without
+/// them, e.g. `C:\Program Files\paint.net\paintdotnet.exe`.
+fn command_words(cmd: &str) -> Vec<String> {
+    if Path::new(cmd).is_file() {
+        return vec![cmd.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    for c in cmd.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => out.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(word);
+    out.retain(|w| !w.is_empty());
+    out
+}
+
 fn describe_path(p: &str) -> String {
     match ResPath::parse(p) {
         Ok(r) => format!(
@@ -3284,7 +3539,21 @@ fn describe_path(p: &str) -> String {
     }
 }
 
-/// Open a file or folder with the desktop's default app (works inside Flatpak).
-fn open_with_system(p: &Path) {
-    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+#[cfg(test)]
+mod tests {
+    use super::command_words;
+
+    #[test]
+    fn art_app_commands_split_into_words() {
+        assert_eq!(command_words("flatpak run a.b"), ["flatpak", "run", "a.b"]);
+        assert_eq!(
+            command_words(r#""C:\Program Files\Malen.exe"  --new"#),
+            [r"C:\Program Files\Malen.exe", "--new"]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("my paint app.exe");
+        std::fs::write(&app, "").unwrap();
+        let app = app.display().to_string();
+        assert_eq!(command_words(&app), [app.as_str()]);
+    }
 }

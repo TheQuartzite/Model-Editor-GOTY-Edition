@@ -26,7 +26,9 @@ use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
+use crate::welcome::{self, FirstStart};
 use crate::wizard::{Draft, Wizard, WizardEvent};
+use blueprint::tour::{self, Tour};
 
 struct OpenModel {
     file: PathBuf,
@@ -148,6 +150,9 @@ pub struct App {
     last_autosave_check: f64,
     viewport: Viewport,
     updates: updater::ui::Updates,
+    /// The first-start animation and set-up, while they show.
+    first_start: Option<FirstStart>,
+    tour: Option<Tour>,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -234,7 +239,14 @@ impl App {
                 "TF3-Model-Editor-",
                 env!("CARGO_PKG_VERSION"),
             ),
+            first_start: None,
+            tour: None,
         };
+        // Started with something to open: get to it, and leave the welcome for the
+        // next plain start.
+        if !app.cfg.welcomed && std::env::args_os().len() == 1 {
+            app.first_start = Some(FirstStart::new(&app.cfg));
+        }
         for arg in std::env::args().skip(1) {
             if arg == "--wizard" {
                 // Open the Livery Wizard straight away, resuming any autosave.
@@ -424,6 +436,12 @@ impl App {
                 let dir = crashlog::default_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 platform::open(&dir);
+            }
+            Cmd::Welcome => self.first_start = Some(FirstStart::new(&self.cfg)),
+            Cmd::Tour => {
+                // The Problems panel is one of its stops.
+                self.show_problems = true;
+                self.tour = Some(Tour::new(welcome::TOUR));
             }
             Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -667,6 +685,7 @@ impl App {
                         .color(theme::p().text),
                 );
                 ui.add_space(10.0);
+                let menus = ui.cursor().min;
                 theme::menu(ui, "File", |ui| {
                     item(ui, Cmd::OpenModel, &mut cmd);
                     item(ui, Cmd::OpenMod, &mut cmd);
@@ -705,6 +724,8 @@ impl App {
                     item(ui, Cmd::CommandMenu, &mut cmd);
                 });
                 theme::menu(ui, "Help", |ui| {
+                    item(ui, Cmd::Tour, &mut cmd);
+                    item(ui, Cmd::Welcome, &mut cmd);
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
@@ -733,20 +754,28 @@ impl App {
                     }
                     theme::menu_note(ui, format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
+                let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
+                tour::mark(ui.ctx(), "menus", egui::Rect::from_min_max(menus, end).expand(4.0));
                 // TF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     theme::button_group(ui, |ui| {
-if theme::button(ui, "Screenshot")
+                    let r = theme::button(ui, "Screenshot");
+                    tour::mark(ui.ctx(), "screenshot", r.rect);
+                    if r
                         .on_hover_text("Make the open vehicle's in-game icons: store picture, small icon, list icon and their recolour masks")
                         .clicked()
                     {
                         cmd = Some(Cmd::MakeIcons);
                     }
-                    if theme::button(ui, "Validate").clicked() {
+                    let r = theme::button(ui, "Validate");
+                    tour::mark(ui.ctx(), "validate", r.rect);
+                    if r.clicked() {
                         cmd = Some(Cmd::Validate);
                     }
-});
-                    if theme::primary(ui, "Livery Wizard").clicked() {
+                    });
+                    let r = theme::primary(ui, "Livery Wizard");
+                    tour::mark(ui.ctx(), "wizard", r.rect);
+                    if r.clicked() {
                         cmd = Some(Cmd::LiveryWizard);
                     }
                     ui.add_space(12.0);
@@ -755,7 +784,9 @@ if theme::button(ui, "Screenshot")
                     } else {
                         format!("Find a command   {find_hint}")
                     };
-                    if theme::button(ui, RichText::new(hint).color(theme::p().muted)).clicked() {
+                    let r = theme::button(ui, RichText::new(hint).color(theme::p().muted));
+                    tour::mark(ui.ctx(), "find", r.rect);
+                    if r.clicked() {
                         cmd = Some(Cmd::CommandMenu);
                     }
                 });
@@ -866,7 +897,7 @@ if theme::button(ui, "Resume").clicked() {
             return;
         }
         let mut open_file = None;
-        egui::Panel::bottom("problems")
+        let panel = egui::Panel::bottom("problems")
             .resizable(true)
             .default_size(160.0)
             .frame(theme::panel_frame())
@@ -942,6 +973,7 @@ if theme::button(ui, "Resume").clicked() {
                         }
                     });
             });
+        tour::mark(ui.ctx(), "problems", panel.response.rect);
         if let (Some(f), Some(root)) = (open_file, self.mod_root.clone()) {
             self.open_path(&root.join(f));
         }
@@ -983,7 +1015,7 @@ if theme::button(ui, "Resume").clicked() {
             self.view = PanelView::Mods;
         }
         let mut nav = Nav::None;
-        egui::Panel::left("tree")
+        let panel = egui::Panel::left("tree")
             .resizable(true)
             .default_size(300.0)
             .frame(theme::panel_frame())
@@ -1007,6 +1039,7 @@ if theme::button(ui, "Resume").clicked() {
                         PanelView::Unit => self.unit_ui(ui, &mut nav),
                     });
             });
+        tour::mark(ui.ctx(), "mods", panel.response.rect);
         match nav {
             Nav::None => None,
             Nav::To(v) => {
@@ -2027,6 +2060,12 @@ if theme::button(ui, "Rename…")
     /// The 3D preview fills the middle of the window.
     fn preview_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
+            let all = ui.max_rect().expand(8.0);
+            tour::mark(ui.ctx(), "preview", all);
+            // Where the details panel opens.
+            let mut right = all;
+            right.min.x = right.max.x - (all.width() / 2.0).min(340.0);
+            tour::mark(ui.ctx(), "details", right);
             if self.model.is_none() && self.unit.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
@@ -2911,10 +2950,51 @@ if theme::button(ui, "Rename…")
     }
 }
 
+impl App {
+    /// The first start. Returns whether it hides everything else.
+    fn welcome_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(mut w) = self.first_start.take() else {
+            return false;
+        };
+        if let Some(outcome) = w.show(ui, &self.menu_entry) {
+            if let welcome::Outcome::Finished { cfg, add_to_menu } = outcome {
+                self.cfg = *cfg;
+                self.refresh_workspace();
+                if self.menu_banner {
+                    // Asked and answered on the last page.
+                    self.menu_banner = false;
+                    self.cfg.app_menu_declined = !add_to_menu;
+                }
+                if add_to_menu {
+                    self.add_to_app_menu();
+                }
+            }
+            self.cfg.welcomed = true;
+            self.save_config();
+        }
+        let covers = w.covers_app();
+        if w.is_done() {
+            let cmd = if w.tour { Some(Cmd::Tour) } else { w.then };
+            if let Some(cmd) = cmd {
+                self.run(cmd, ui.ctx());
+            }
+        } else {
+            self.first_start = Some(w);
+        }
+        covers
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.handle_shortcuts(&ctx);
+        if self.welcome_ui(ui) {
+            return;
+        }
+        // Keys wait for the wipe and the tour.
+        if self.first_start.is_none() && self.tour.is_none() {
+            self.handle_shortcuts(&ctx);
+        }
         self.poll_validate(&ctx);
         self.check_dependencies(&ctx);
         if let Some(c) = self.top_bar(ui) {
@@ -2976,6 +3056,12 @@ impl eframe::App for App {
                 }
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+
+        if let Some(mut t) = self.tour.take() {
+            if t.show(&ctx) {
+                self.tour = Some(t);
+            }
         }
     }
 

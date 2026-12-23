@@ -90,6 +90,19 @@ pub fn motion(ctx: &egui::Context) -> Option<Motion> {
     ctx.data(|d| d.get_temp(motion_id()))
 }
 
+/// Runs `f` with the current look, also in an app that never chose any embellishments.
+pub(crate) fn with_motion<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    let chosen = motion(ctx).is_some();
+    if !chosen {
+        set_motion(ctx, Motion::default());
+    }
+    let r = f();
+    if !chosen {
+        ctx.data_mut(|d| d.remove::<Motion>(motion_id()));
+    }
+    r
+}
+
 pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
 }

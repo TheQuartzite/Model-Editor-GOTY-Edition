@@ -12,7 +12,7 @@ use tf3_formats::path::{ResPath, Resolved, Scope};
 use tf3_formats::validate::{validate, Report, Severity};
 use tf3_formats::workspace::{Location, Workspace};
 
-use crate::commands::{fuzzy_score, Cmd};
+use crate::commands::Cmd;
 use crate::config::{self, Config};
 use crate::decals::{DecalEvent, DecalTool};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
@@ -2974,7 +2974,7 @@ if theme::button(ui, "Rename…")
         let mut matches: Vec<(usize, Cmd)> = Cmd::ALL
             .iter()
             .filter(|c| **c != Cmd::CommandMenu)
-            .filter_map(|c| fuzzy_score(&pal.query, c.label()).map(|s| (s, *c)))
+            .filter_map(|c| c.score(&pal.query).map(|s| (s, *c)))
             .collect();
         matches.sort_by_key(|(s, _)| *s);
         egui::Window::new("Command menu")
@@ -3635,7 +3635,7 @@ impl App {
                     .collect();
                 if !missing.is_empty() {
                     self.status = format!(
-                        "Needs {} mod(s) that aren't on this machine ({}): see Tools → List the mods this mod needs ({})",
+                        "Needs {} mod(s) that aren't on this machine ({}): see Tools → Dependencies ({})",
                         missing.len(),
                         missing.join(", "),
                         Cmd::Dependencies.shortcut_text(&self.cfg.keybindings)

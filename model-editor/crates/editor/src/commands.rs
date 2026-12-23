@@ -99,23 +99,51 @@ impl Cmd {
             Cmd::CopyFile => "Copy model or selected material…",
             Cmd::RenameFile => "Rename model or selected material…",
             Cmd::ModHub => "Mod Hub mods (mod.io)…",
-            Cmd::LiveryWizard => "Repaint a vehicle (Livery Wizard)…",
-            Cmd::Dependencies => "List the mods this mod needs (dependencies)…",
-            Cmd::ExportMod => "Export the mod without other mods' files…",
-            Cmd::Validate => "Check the mod for problems (Validate)",
-            Cmd::MakeIcons => "Make store and list icons (Screenshot)…",
+            Cmd::LiveryWizard => "Livery Wizard…",
+            Cmd::Dependencies => "Dependencies…",
+            Cmd::ExportMod => "Export mod…",
+            Cmd::Validate => "Validate",
+            Cmd::MakeIcons => "Icon Maker…",
             Cmd::PanWell => "Recess Cutter…",
-            Cmd::Decals => "Put images on the model (Decals)…",
+            Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
-            Cmd::ModDetails => "Edit the mod's name, description and creators…",
+            Cmd::ModDetails => "Mod details…",
             Cmd::ToggleProblems => "Show/hide problems",
-            Cmd::OpenInArtApp => "Open the selected texture in your art app",
+            Cmd::OpenInArtApp => "Open in art app",
             Cmd::Settings => "Settings…",
             Cmd::OpenCrashLogs => "Open crash logs folder",
             Cmd::Welcome => "First-start setup…",
             Cmd::Tour => "Tour of the window",
             Cmd::Quit => "Quit",
         }
+    }
+
+    /// What else someone may type in the command menu to find it, now that the
+    /// names are short.
+    fn also(self) -> &'static str {
+        match self {
+            Cmd::LiveryWizard => "repaint a vehicle",
+            Cmd::Decals => "put images on the model",
+            Cmd::OpenInArtApp => "paint selected texture malen",
+            Cmd::Parts => "add a pantograph",
+            Cmd::PanWell => "cut a pan well into the roof",
+            Cmd::MakeIcons => "in-game store list icons screenshot",
+            Cmd::ModDetails => "edit name description creators",
+            Cmd::Dependencies => "mods this mod needs",
+            Cmd::Validate => "check the mod for problems",
+            Cmd::ExportMod => "without dependency files",
+            _ => "",
+        }
+    }
+
+    /// How well it matches what was typed (lower is better), or None.
+    pub fn score(self, query: &str) -> Option<usize> {
+        let by_name = fuzzy_score(query, self.label());
+        let by_use = self
+            .also()
+            .find(&query.trim().to_lowercase())
+            .map(|i| 50 + i);
+        by_name.into_iter().chain(by_use).min()
     }
 
     /// The picture beside its name. Only tools have one.
@@ -280,6 +308,13 @@ mod tests {
         b.insert("validate".to_string(), "Ctrl+R".to_string());
         assert_eq!(Cmd::Validate.shortcut(&b).unwrap().logical_key, Key::R);
         assert_eq!(Cmd::OpenModel.shortcut(&b).unwrap().logical_key, Key::O);
+    }
+
+    #[test]
+    fn tools_are_found_by_what_they_do() {
+        assert!(Cmd::PanWell.score("pan well").is_some());
+        assert!(Cmd::Parts.score("Pantograph").is_some());
+        assert!(Cmd::Settings.score("pantograph").is_none());
     }
 
     #[test]

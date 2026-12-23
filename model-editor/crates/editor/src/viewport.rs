@@ -1826,7 +1826,7 @@ if theme::button(ui, "Frame")
         }
     }
 
-    /// Show the In-game icons window (the Screenshot button).
+    /// Show the Icon Maker window (the Screenshot button).
     pub fn open_icons(&mut self) {
         crashlog::action("icons: window opened");
         self.icons.open = true;
@@ -2048,7 +2048,7 @@ if theme::button(ui, "Frame")
             Some(Source::Model(_, l, _)) => Some(l.file.clone()),
             _ => None,
         };
-        egui::Window::new("In-game icons")
+        egui::Window::new("Icon Maker")
             .open(&mut open)
             .resizable(true)
             .default_size([560.0, 720.0])

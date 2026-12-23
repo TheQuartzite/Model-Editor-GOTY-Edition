@@ -5,6 +5,9 @@
 //! Also holds the few custom widgets that carry the look: square [`button`]s with
 //! a short hover and press animation, mono section labels and count pills.
 
+mod motion;
+pub use motion::*;
+
 use std::sync::Arc;
 
 use egui::{
@@ -286,6 +289,9 @@ pub fn primary(ui: &mut Ui, text: impl Into<RichText>) -> Response {
 const SKEW: f32 = 10.0;
 
 pub fn button_ex(ui: &mut Ui, text: impl Into<RichText>, kind: Kind, enabled: bool) -> Response {
+    if let Some(m) = motion(ui.ctx()).filter(|m| !m.button_slant) {
+        return punch_button(ui, text.into(), kind, enabled, m);
+    }
     let c = p();
     let pad = Vec2::new(14.0, 4.0);
     let text: WidgetText = match kind {
@@ -432,7 +438,7 @@ pub fn button_ex(ui: &mut Ui, text: impl Into<RichText>, kind: Kind, enabled: bo
 
 /// A leaning four-sided shape: `x` is its bottom-left corner, `lean` how far the
 /// top is pushed right.
-fn parallelogram(p: &egui::Painter, x: f32, top: f32, w: f32, h: f32, lean: f32, col: Color32) {
+pub fn parallelogram(p: &egui::Painter, x: f32, top: f32, w: f32, h: f32, lean: f32, col: Color32) {
     if col.a() == 0 {
         return;
     }
@@ -491,6 +497,9 @@ fn corner_marks(p: &egui::Painter, r: Rect, t: f32, col: Color32) {
 /// When `key` changes, sweep a striped slanted band across `rect` (about a third
 /// of a second). Use it to make a panel "land" when its content changes.
 pub fn change_sweep(ui: &Ui, salt: &str, key: u64, rect: Rect) {
+    if motion(ui.ctx()).is_some_and(|m| !m.panel_sweep) {
+        return;
+    }
     let id = ui.scope_id().with(salt);
     let ctx = ui.ctx();
     let now = ctx.input(|i| i.time);
@@ -549,7 +558,12 @@ pub fn tag(ui: &mut Ui, salt: &str, key: u64, text: &str, col: Color32) {
         .unwrap_or((key, now));
     let start = if old != key { now } else { start };
     ctx.data_mut(|m| m.insert_temp(id, (key, start)));
-    let t = (((now - start) / 0.28) as f32).clamp(0.0, 1.0);
+    let still = motion(&ctx).is_some_and(|m| !m.status_tag);
+    let t = if still {
+        1.0
+    } else {
+        (((now - start) / 0.28) as f32).clamp(0.0, 1.0)
+    };
     if t < 1.0 {
         ctx.request_repaint();
     }

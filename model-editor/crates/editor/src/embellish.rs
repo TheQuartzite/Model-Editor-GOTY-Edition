@@ -1,0 +1,128 @@
+//! Settings › Embellishments: a switch for every animation. Changes apply and are
+//! saved at once.
+
+use eframe::egui::{self, RichText, Ui};
+
+use crate::theme::{self, Motion};
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Embellishments {
+    pub motion: Motion,
+    /// The wireframe phase, which is saved with the 3D preview's settings.
+    pub wireframe: bool,
+    /// Play the open model's arrival again.
+    pub replay: bool,
+}
+
+impl Embellishments {
+    pub fn show(&mut self, ui: &mut Ui) {
+        let row = |ui: &mut Ui, on: &mut bool, name: &str, what: &str| {
+            ui.checkbox(on, name);
+            ui.label(RichText::new(what).color(theme::p().muted));
+            ui.end_row();
+        };
+        let group = |ui: &mut Ui, title: &str, rows: &mut dyn FnMut(&mut Ui)| {
+            theme::section_label(ui, title);
+            egui::Grid::new(title)
+                .num_columns(2)
+                .min_col_width(150.0)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| rows(ui));
+            ui.add_space(8.0);
+        };
+        ui.label(
+            "These change how the editor looks, not what it does. They are saved as you click.",
+        );
+        ui.add_space(6.0);
+        let m = &mut self.motion;
+        group(ui, "Buttons", &mut |ui| {
+            row(
+                ui,
+                &mut m.button_glint,
+                "Glint",
+                "A band of light crosses once when you point at a button.",
+            );
+            row(
+                ui,
+                &mut m.button_click,
+                "Click outline",
+                "The button presses in and a white outline moves outwards.",
+            );
+            row(
+                ui,
+                &mut m.button_slant,
+                "Slanted stripes",
+                "The earlier buttons: slanted fill and moving stripes. Replaces the two above.",
+            );
+        });
+        group(ui, "Lists and panels", &mut |ui| {
+            row(
+                ui,
+                &mut m.selection,
+                "Moving highlight",
+                "The highlight moves to the mod, model or material you pick.",
+            );
+            row(
+                ui,
+                &mut m.panel_land,
+                "Lines in order",
+                "The Detail panel's title lights up and its lines fade in from the top.",
+            );
+            row(
+                ui,
+                &mut m.panel_sweep,
+                "Panel sweep",
+                "A slanted band crosses a panel when its content changes.",
+            );
+            row(
+                ui,
+                &mut m.status_tag,
+                "Status tag",
+                "The STATUS tag slides in with each new message.",
+            );
+            row(
+                ui,
+                &mut m.stamp,
+                "Validate stamp",
+                "The results flash when Validate finishes.",
+            );
+        });
+        let wire = &mut self.wireframe;
+        group(ui, "3D preview", &mut |ui| {
+            row(
+                ui,
+                wire,
+                "Wireframe phase",
+                "A model is drawn as a wireframe first, then its surfaces.",
+            );
+            row(
+                ui,
+                &mut m.name_plate,
+                "Name plate",
+                "The model's name, contents and Validate result, bottom left.",
+            );
+            row(
+                ui,
+                &mut m.ring,
+                "Ring",
+                "A ring passes behind the model once it has loaded.",
+            );
+        });
+        ui.horizontal(|ui| {
+            if theme::button(ui, "Play model loading")
+                .on_hover_text("Show the open model loading again with these settings")
+                .clicked()
+            {
+                self.replay = true;
+            }
+            if theme::button(ui, "Turn all off").clicked() {
+                self.motion = Motion::NONE;
+                self.wireframe = false;
+            }
+            if theme::button(ui, "Reset to default").clicked() {
+                self.motion = Motion::default();
+                self.wireframe = true;
+            }
+        });
+    }
+}

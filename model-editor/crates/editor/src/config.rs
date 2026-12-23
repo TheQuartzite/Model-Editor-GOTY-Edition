@@ -41,6 +41,9 @@ pub struct Config {
     pub recent: Vec<PathBuf>,
     /// You said "Not now" to adding the AppImage to the app menu.
     pub app_menu_declined: bool,
+    /// Settings › Embellishments. The wireframe phase has its own setting with the
+    /// 3D preview's.
+    pub embellishments: crate::theme::Motion,
 }
 
 fn app_dir(base: Option<PathBuf>) -> PathBuf {

@@ -7,12 +7,15 @@ license = "MIT"
 publish = false
 
 [dependencies]
+platform = { path = "../platform" }
 # TLS through rustls with the pure-Rust "ring" backend: no cmake or OpenSSL
 # needed to build, and certificates come from the bundled webpki roots.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
+# The apps' own buttons, for the banner and window.
+blueprint = { path = "../blueprint", optional = true }
 egui = { version = "0.37", default-features = false, optional = true }
 
 [dev-dependencies]
@@ -20,4 +23,4 @@ tempfile = "3"
 
 [features]
 # The banner and Updates window both apps show.
-ui = ["dep:egui"]
+ui = ["dep:egui", "dep:blueprint"]

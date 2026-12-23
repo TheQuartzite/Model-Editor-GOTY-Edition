@@ -25,6 +25,8 @@ pub enum Cmd {
     OpenInArtApp,
     Settings,
     OpenCrashLogs,
+    Welcome,
+    Tour,
     Quit,
 }
 
@@ -48,6 +50,8 @@ impl Cmd {
         Cmd::OpenInArtApp,
         Cmd::Settings,
         Cmd::OpenCrashLogs,
+        Cmd::Welcome,
+        Cmd::Tour,
         Cmd::Quit,
     ];
 
@@ -72,6 +76,8 @@ impl Cmd {
             Cmd::OpenInArtApp => "open_in_art_app",
             Cmd::Settings => "settings",
             Cmd::OpenCrashLogs => "open_crash_logs",
+            Cmd::Welcome => "welcome",
+            Cmd::Tour => "tour",
             Cmd::Quit => "quit",
         }
     }
@@ -96,6 +102,8 @@ impl Cmd {
             Cmd::OpenInArtApp => "Open selected texture in art app",
             Cmd::Settings => "Settings…",
             Cmd::OpenCrashLogs => "Open crash logs folder",
+            Cmd::Welcome => "First-start setup…",
+            Cmd::Tour => "Tour of the window",
             Cmd::Quit => "Quit",
         }
     }
@@ -120,6 +128,8 @@ impl Cmd {
             Cmd::OpenInArtApp => "Ctrl+E",
             Cmd::Settings => "Ctrl+Comma",
             Cmd::OpenCrashLogs => "",
+            Cmd::Welcome => "",
+            Cmd::Tour => "",
             Cmd::Quit => "Ctrl+Q",
         }
     }

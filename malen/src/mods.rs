@@ -33,11 +33,8 @@ impl EditorConfig {
     pub fn load() -> Self {
         let home = home();
         let mut places = Vec::new();
-        if let Some(x) = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-        {
-            places.push(x.join("tf3-model-editor/config.json"));
+        if let Some(c) = platform::config_dir() {
+            places.push(c.join("tf3-model-editor/config.json"));
         }
         places.push(home.join(".config/tf3-model-editor/config.json"));
         places.push(home.join(
@@ -53,13 +50,7 @@ impl EditorConfig {
 
     fn fill_gaps(mut self, home: &Path) -> Self {
         if self.game_dir.is_none() {
-            self.game_dir = tf3_formats::modio::steam_roots(home)
-                .into_iter()
-                .flat_map(|r| {
-                    ["Transport Fever 3", "TransportFever3"]
-                        .map(|n| r.join("steamapps/common").join(n))
-                })
-                .find(|d| d.join("base/content").is_dir());
+            self.game_dir = tf3_formats::modio::detect_game_dir(home);
         }
         if self.mods_dirs.is_empty() {
             self.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(home);
@@ -140,9 +131,7 @@ impl EditorConfig {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    platform::home().unwrap_or_default()
 }
 
 fn looks_like_staging(d: &Path) -> bool {
@@ -591,7 +580,7 @@ pub fn scan_textures(root: &Path) -> Vec<TexRow> {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 out.push(TexRow {
-                    rel_lc: rel.to_string_lossy().to_lowercase(),
+                    rel_lc: rel.to_string_lossy().replace('\\', "/").to_lowercase(),
                     path: p,
                     name,
                     folder,

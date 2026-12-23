@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "crashlog"
-version = "0.5.30"
+version = "0.5.31"
 dependencies = [
  "platform",
  "tempfile",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-formats"
-version = "0.5.30"
+version = "0.5.31"
 dependencies = [
  "bcdec_rs",
  "image",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-model-editor"
-version = "0.5.30"
+version = "0.5.31"
 dependencies = [
  "ab_glyph",
  "blueprint",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "tf3me"
-version = "0.5.30"
+version = "0.5.31"
 dependencies = [
  "clap",
  "crashlog",

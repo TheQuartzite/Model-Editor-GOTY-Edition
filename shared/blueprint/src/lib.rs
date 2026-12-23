@@ -5,7 +5,9 @@
 //! Also holds the few custom widgets that carry the look: square [`button`]s with
 //! a short hover and press animation, mono section labels and count pills.
 
+mod controls;
 mod motion;
+pub use controls::*;
 pub use motion::*;
 
 use std::sync::Arc;
@@ -289,8 +291,8 @@ pub fn primary(ui: &mut Ui, text: impl Into<RichText>) -> Response {
 const SKEW: f32 = 10.0;
 
 pub fn button_ex(ui: &mut Ui, text: impl Into<RichText>, kind: Kind, enabled: bool) -> Response {
-    if let Some(m) = motion(ui.ctx()).filter(|m| !m.button_slant) {
-        return punch_button(ui, text.into(), kind, enabled, m);
+    if motion(ui.ctx()).is_some_and(|m| !m.button_slant) {
+        return joined_button(ui, text.into(), kind, enabled);
     }
     let c = p();
     let pad = Vec2::new(14.0, 4.0);

@@ -3931,7 +3931,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-formats"
-version = "0.5.15"
+version = "0.5.16"
 dependencies = [
  "bcdec_rs",
  "image",
@@ -4221,6 +4221,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "updater"
 version = "0.1.0"
 dependencies = [
+ "blueprint",
  "egui",
  "platform",
  "rustls",

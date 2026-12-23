@@ -4,22 +4,25 @@
 //! does keeps the first Blueprint look (slanted fills and panel sweeps).
 
 use egui::{
-    Color32, CornerRadius, Id, Mesh, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
-    StrokeKind, TextStyle, Ui, Vec2, WidgetText,
+    Color32, Id, Mesh, Pos2, Rect, Response, RichText, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::{p, parallelogram, semibold, Kind, RADIUS};
+use crate::{p, semibold, RADIUS};
 
 /// A switch for every embellishment. None of them changes what the app does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Motion {
-    /// A glint crosses a button once when the pointer reaches it.
-    pub button_glint: bool,
-    /// A button presses in and sends out a white outline when clicked.
-    pub button_click: bool,
+    /// Triangles cross a button when it is pointed at or clicked.
+    pub button_sweep: bool,
     /// The first Blueprint buttons: slanted fill, moving stripes, corner marks.
     pub button_slant: bool,
+    /// Drop-down lists and menus roll down as they open.
+    pub list_roll: bool,
+    /// The highlight in an open list or menu travels between rows like a lift.
+    pub list_lift: bool,
+    /// The box of a drop-down rolls past the choices on the way to the new one.
+    pub list_value: bool,
     /// The highlight in lists moves to the row you pick.
     pub selection: bool,
     /// A panel's title lights up and its lines fade in one after another.
@@ -39,9 +42,11 @@ pub struct Motion {
 impl Default for Motion {
     fn default() -> Self {
         Motion {
-            button_glint: true,
-            button_click: true,
+            button_sweep: true,
             button_slant: false,
+            list_roll: true,
+            list_lift: true,
+            list_value: true,
             selection: true,
             panel_land: true,
             panel_sweep: false,
@@ -56,9 +61,11 @@ impl Default for Motion {
 impl Motion {
     /// Everything off.
     pub const NONE: Motion = Motion {
-        button_glint: false,
-        button_click: false,
+        button_sweep: false,
         button_slant: false,
+        list_roll: false,
+        list_lift: false,
+        list_value: false,
         selection: false,
         panel_land: false,
         panel_sweep: false,
@@ -102,138 +109,6 @@ pub fn since_change(ctx: &egui::Context, id: Id, key: u64, at_first: bool) -> f3
         ctx.data_mut(|d| d.insert_temp(id, (key, start)));
     }
     (now - start) as f32
-}
-
-const GLINT: f32 = 0.34;
-const CLICK: f32 = 0.26;
-
-/// A button that is still unless touched: one glint on hover, an outline that
-/// snaps outwards on click.
-pub(crate) fn punch_button(
-    ui: &mut Ui,
-    text: RichText,
-    kind: Kind,
-    enabled: bool,
-    m: Motion,
-) -> Response {
-    let c = p();
-    let pad = Vec2::new(14.0, 4.0);
-    let text: WidgetText = match kind {
-        Kind::Primary => text.family(semibold()).into(),
-        Kind::Normal => text.into(),
-    };
-    let galley = text.into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        TextStyle::Button,
-    );
-    let size = Vec2::new(
-        galley.size().x + pad.x * 2.0,
-        (galley.size().y + pad.y * 2.0).max(ui.spacing().interact_size.y + 2.0),
-    );
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    let ctx = ui.ctx().clone();
-    let id = resp.id;
-    // Keyboard focus shows the same as the pointer.
-    let hovered = enabled && (resp.hovered() || resp.has_focus());
-    let down = enabled && resp.is_pointer_button_down_on();
-    let quick = |on: f32| {
-        if m.button_glint || m.button_click {
-            on
-        } else {
-            0.0
-        }
-    };
-    let h = ctx.animate_bool_with_time(id.with("hover"), hovered, quick(0.12));
-    let d = if m.button_click {
-        ctx.animate_bool_with_time(id.with("press"), down, 0.05)
-    } else {
-        0.0
-    };
-    let glint = since_change(&ctx, id.with("glint"), hovered as u64, false) / GLINT;
-    let glint = (m.button_glint && hovered && glint < 1.0).then_some(glint);
-    let now = ctx.input(|i| i.time);
-    if resp.clicked() && m.button_click {
-        ctx.data_mut(|x| x.insert_temp(id.with("click"), now));
-    }
-    let click = ctx
-        .data(|x| x.get_temp::<f64>(id.with("click")))
-        .map(|t| (now - t) as f32 / CLICK)
-        .filter(|t| m.button_click && *t < 1.0);
-    if glint.is_some() || click.is_some() {
-        ctx.request_repaint();
-    }
-
-    let r = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.035 * d));
-    let radius = CornerRadius::same(RADIUS);
-    let (fill, stroke, bar, text_col) = match kind {
-        Kind::Normal => (
-            c.raised.lerp_to_gamma(LIT, h),
-            c.line_strong.lerp_to_gamma(c.accent, h),
-            c.line_strong.lerp_to_gamma(c.accent, h),
-            if enabled { c.text } else { c.muted },
-        ),
-        Kind::Primary => (
-            c.accent
-                .lerp_to_gamma(Color32::from_rgb(0x8A, 0xDD, 0xF5), h),
-            c.accent,
-            c.accent,
-            c.on_accent,
-        ),
-    };
-    let dim = if enabled { 1.0 } else { 0.6 };
-    let painter = ui.painter();
-    painter.rect_filled(r, radius, fill.gamma_multiply(dim));
-    if let Some(t) = glint {
-        let e = ease_out(t);
-        let w = 16.0;
-        let lean = r.height() * 0.3;
-        let x = r.left() - w - lean + (r.width() + w * 2.0 + lean) * e;
-        let inner = painter.with_clip_rect(r.intersect(ui.clip_rect()));
-        parallelogram(
-            &inner,
-            x,
-            r.top(),
-            w,
-            r.height(),
-            lean,
-            Color32::from_white_alpha((70.0 * (1.0 - t * t)) as u8),
-        );
-    }
-    painter.rect_filled(
-        Rect::from_min_size(r.min, Vec2::new(3.0, r.height())),
-        radius,
-        bar.gamma_multiply(dim),
-    );
-    painter.rect_stroke(
-        r,
-        radius,
-        Stroke::new(1.0, stroke.gamma_multiply(dim)),
-        StrokeKind::Inside,
-    );
-    if let Some(t) = click {
-        painter.rect_stroke(
-            rect.expand(6.0 * ease_out(t)),
-            radius,
-            Stroke::new(1.5, Color32::from_white_alpha((200.0 * (1.0 - t)) as u8)),
-            StrokeKind::Outside,
-        );
-    }
-    painter.galley(r.center() - galley.size() / 2.0, galley, text_col);
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
 }
 
 /// Fill of something lit up: a hovered button, the picked row.
@@ -443,7 +318,7 @@ mod tests {
     fn ring_and_first_look_start_off() {
         let m = Motion::default();
         assert!(!m.ring && !m.button_slant && !m.panel_sweep);
-        assert!(m.name_plate && m.selection && m.button_glint);
+        assert!(m.name_plate && m.selection && m.button_sweep && m.list_lift);
     }
 
     #[test]

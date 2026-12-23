@@ -54,6 +54,17 @@ impl Art {
         Ok(Art { image, cover })
     }
 
+    /// Turn the picture over: left to right, top to bottom, or both.
+    pub fn turn_over(&mut self, sideways: bool, upside_down: bool) {
+        if sideways {
+            image::imageops::flip_horizontal_in_place(&mut self.image);
+        }
+        if upside_down {
+            image::imageops::flip_vertical_in_place(&mut self.image);
+        }
+        self.cover = cover(&self.image);
+    }
+
     /// Width divided by height.
     pub fn aspect(&self) -> f32 {
         self.image.width() as f32 / self.image.height() as f32

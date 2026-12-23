@@ -5,6 +5,7 @@
 mod app;
 mod commands;
 mod config;
+mod decals;
 mod deps_window;
 mod desktop;
 mod file_ops;

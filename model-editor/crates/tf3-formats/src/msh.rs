@@ -343,7 +343,7 @@ impl RawMesh {
                 .into_iter()
                 .map(f32::from_bits)
                 .collect();
-            if num_comp == 0 || data.len() % num_comp != 0 {
+            if num_comp == 0 || !data.len().is_multiple_of(num_comp) {
                 return Err(format!(
                     "{what}: {} floats don't divide by numComp = {num_comp}",
                     data.len()

@@ -300,7 +300,7 @@ impl PanWellWindow {
                     Some(mdl.file.src.clone()),
                     p.mdl_text.clone(),
                 );
-                WellEvent::Saved(Done::written(msg, vec![changed]).with_new(p.files))
+                WellEvent::Saved(Done::written(msg, vec![changed]).with_created(p.files))
             }
             Err(e) => {
                 crashlog::action(format!("pan well failed: {e}"));

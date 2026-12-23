@@ -24,6 +24,7 @@ use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
+use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
@@ -100,6 +101,10 @@ pub struct App {
     model_edit: Option<ModelEditWindow>,
     /// The Pan well window (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
+    /// The Parts panel (take parts off, put parts on).
+    parts: Option<PartsWindow>,
+    /// The preview load the Parts panel last checked the file against.
+    parts_loads: u64,
     /// The Mod details window (name, description, creators).
     mod_details: Option<ModDetailsWindow>,
     /// The last copy or rename, for Undo.
@@ -205,6 +210,8 @@ impl App {
             file_op: None,
             model_edit: None,
             pan_well: None,
+            parts: None,
+            parts_loads: 0,
             mod_details: None,
             last_file_op: None,
             report: None,
@@ -271,6 +278,10 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--parts" {
+                app.open_parts(parts_window::Tab::Remove);
+            } else if arg == "--add-parts" {
+                app.open_parts(parts_window::Tab::Add);
             } else if arg == "--decals" || arg.starts_with("--decals=") {
                 // `--decals=logo.png` starts placing that image.
                 app.open_decals();
@@ -434,6 +445,7 @@ impl App {
                 Some(r) => self.open_mod_details(&r),
                 None => self.status = "Open a mod first to edit its name and description.".into(),
             },
+            Cmd::Parts => self.open_parts(parts_window::Tab::Remove),
             Cmd::Validate => self.validate_now(),
             Cmd::MakeIcons => {
                 if self.model.is_some() {
@@ -738,6 +750,7 @@ impl App {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
                     item(ui, Cmd::Decals, &mut cmd);
                     item(ui, Cmd::ModDetails, &mut cmd);
+                    item(ui, Cmd::Parts, &mut cmd);
                     item(ui, Cmd::Dependencies, &mut cmd);
                     item(ui, Cmd::ExportMod, &mut cmd);
                     item(ui, Cmd::Validate, &mut cmd);
@@ -1829,8 +1842,19 @@ if theme::button(ui, "Add mods folder…")
     fn model_summary_inner(&mut self, ui: &mut egui::Ui, pending: &mut Option<(Op, PathBuf)>) {
         let editable = self.editable_model();
         let mut open_edit = false;
+        let mut open_parts = false;
         let mut open_decals = false;
-        self.model_summary_head(ui, pending, editable, &mut open_edit, &mut open_decals);
+        self.model_summary_head(
+            ui,
+            pending,
+            editable,
+            &mut open_edit,
+            &mut open_parts,
+            &mut open_decals,
+        );
+        if open_parts {
+            self.open_parts(parts_window::Tab::Remove);
+        }
         if open_decals {
             self.open_decals();
         }
@@ -1850,6 +1874,7 @@ if theme::button(ui, "Add mods folder…")
         pending: &mut Option<(Op, PathBuf)>,
         editable: bool,
         open_edit: &mut bool,
+        open_parts: &mut bool,
         open_decals: &mut bool,
     ) {
         let Some(m) = &self.model else { return };
@@ -1897,14 +1922,23 @@ if theme::button(ui, "Rename…")
             ui.label(RichText::new(&at).small().color(theme::p().muted))
                 .on_hover_text(at);
         }
-        if editable
-            && theme::button(ui, "Decals…")
-                .on_hover_text(
-                    "Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)",
-                )
-                .clicked()
-        {
-            *open_decals = true;
+        if editable {
+            ui.horizontal(|ui| {
+                theme::button_group(ui, |ui| {
+                    if theme::button(ui, "Decals…")
+                        .on_hover_text("Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)")
+                        .clicked()
+                    {
+                        *open_decals = true;
+                    }
+                    if theme::button(ui, "Parts…")
+                        .on_hover_text("Take parts off this model, or add parts such as headlights and shoe gear from other models (Ctrl+Shift+P)")
+                        .clicked()
+                    {
+                        *open_parts = true;
+                    }
+                });
+            });
         }
     }
 
@@ -2181,7 +2215,8 @@ if theme::button(ui, "Rename…")
 
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
-        if self.selection == Selection::None || self.model.is_none() {
+        // The Parts panel takes its place.
+        if self.selection == Selection::None || self.model.is_none() || self.parts.is_some() {
             return;
         }
         egui::Panel::right("details")
@@ -2206,7 +2241,7 @@ if theme::button(ui, "Rename…")
                     land.line(ui, 1);
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
-                    ui.weak("Meshes are kept as they are; repaints only change materials and textures.");
+                    ui.weak("Repaints only change materials and textures. To take this part off the model, or add others, press Parts… by the model's name.");
                 }
                 Selection::Material(p) => {
                     if self.detail_header(ui, "Detail · Material", &p) {
@@ -2359,6 +2394,7 @@ if theme::button(ui, "Rename…")
             return;
         };
         self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
+        self.close_parts();
         self.decals_gen = self.ws_gen;
     }
 
@@ -2557,6 +2593,8 @@ if theme::button(ui, "Rename…")
         }
         crashlog::action(format!("pan well window: {}", m.file.display()));
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
+        // Both act on clicks in the 3D view.
+        self.close_parts();
     }
 
     fn close_pan_well(&mut self) {
@@ -2595,6 +2633,73 @@ if theme::button(ui, "Rename…")
                 self.last_file_op = Some(done);
                 self.after_file_change(None);
                 self.validate();
+            }
+        }
+    }
+
+    fn open_parts(&mut self, tab: parts_window::Tab) {
+        let Some(m) = &self.model else {
+            self.status = "Open a model first to change its parts.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "Parts can only be changed in a mod of your own. Copy this one somewhere editable first (Copy to edit, or the Livery Wizard).".into();
+            return;
+        }
+        if let (Ok(_), Some(at)) = (&m.mdl, &m.at) {
+            crashlog::action(format!("parts window: {}", m.file.display()));
+            self.parts = Some(PartsWindow::new(&m.file, at.clone(), tab));
+            // Both take the same place and the same clicks.
+            self.viewport.decal_tool = None;
+            self.close_pan_well();
+        }
+    }
+
+    fn close_parts(&mut self) {
+        self.parts = None;
+        self.viewport.picking = false;
+        self.viewport.picked = None;
+        self.viewport.set_extras(&[]);
+    }
+
+    fn parts_panel(&mut self, ui: &mut egui::Ui) {
+        // The preview follows edits made elsewhere (a text editor); picks need the
+        // same text here.
+        if self.parts.is_some() && self.parts_loads != self.viewport.loads {
+            self.parts_loads = self.viewport.loads;
+            let stale = self.model.as_ref().is_some_and(|m| {
+                let on_disk = std::fs::read_to_string(&m.file).ok();
+                matches!(&m.mdl, Ok(mdl) if on_disk.is_some_and(|t| t != mdl.file.src))
+            });
+            if stale {
+                self.reload_model();
+            }
+        }
+        let Some(w) = self.parts.as_mut() else {
+            return;
+        };
+        let Some(OpenModel { mdl: Ok(mdl), .. }) = self.model.as_ref().filter(|m| m.file == w.file)
+        else {
+            self.close_parts();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            PartsEvent::None => {}
+            PartsEvent::Close => self.close_parts(),
+            PartsEvent::Written(done) => {
+                crashlog::action(format!("parts: {}", done.message));
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                // Its node numbers are out of date.
+                self.model_edit = None;
             }
         }
     }
@@ -3204,6 +3309,7 @@ impl eframe::App for App {
         if self.viewport.decal_tool.is_some() {
             self.decals_panel(ui);
         } else {
+            self.parts_panel(ui);
             self.details_panel(ui);
         }
         self.preview_panel(ui);

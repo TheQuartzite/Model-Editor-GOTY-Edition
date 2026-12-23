@@ -390,7 +390,7 @@ fn writes_new_files_and_the_result_loads() {
             p.mdl_text.clone(),
         )],
     )
-    .with_new(p.files.clone());
+    .with_created(p.files.clone());
     fileops::undo(&done, &dir.join("backup"), vec![]).unwrap();
     assert_eq!(fs::read_to_string(&t.file).unwrap(), t.mdl.file.src);
     assert!(p.files.iter().all(|(f, _)| !f.exists()));

@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tf3_formats::texture::Rgba;
+use tf3_formats::texture::{encode_tga, Rgba};
 
 /// The five pictures the icon maker can write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,27 +329,6 @@ pub fn tga_size(path: &Path) -> Option<(u32, u32)> {
     let w = u16::from_le_bytes([b[12], b[13]]) as u32;
     let h = u16::from_le_bytes([b[14], b[15]]) as u32;
     (w > 0 && h > 0).then_some((w, h))
-}
-
-/// An uncompressed 32-bit TGA, top row first in `img`, stored bottom row first
-/// (the usual TGA order, which every reader handles).
-pub fn encode_tga(img: &Rgba) -> Vec<u8> {
-    let (w, h) = (img.width as usize, img.height as usize);
-    let mut out = Vec::with_capacity(18 + w * h * 4);
-    out.extend_from_slice(&[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    out.extend_from_slice(&(w as u16).to_le_bytes());
-    out.extend_from_slice(&(h as u16).to_le_bytes());
-    out.push(32);
-    // 8 alpha bits, origin bottom left.
-    out.push(8);
-    for y in (0..h).rev() {
-        for x in 0..w {
-            let i = (y * w + x) * 4;
-            let p = &img.pixels[i..i + 4];
-            out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
-        }
-    }
-    out
 }
 
 /// Shrink a supersampled picture by `factor` (box filter), from GL's

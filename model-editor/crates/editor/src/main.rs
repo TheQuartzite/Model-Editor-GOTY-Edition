@@ -14,6 +14,7 @@ mod labels;
 mod mod_details;
 mod model_edit;
 mod model_tree;
+mod pan_well;
 mod tex_browser;
 mod theme;
 mod unit_panel;

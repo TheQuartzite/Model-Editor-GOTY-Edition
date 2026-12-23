@@ -353,6 +353,35 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 ![In-game icons window](docs/screenshots/icons.png)
 
+## Pan wells
+
+**Tools › Cut a pan well into the roof** (Ctrl+Shift+W, or `--pan-well` on the
+command line) cuts a box-shaped recess into the open vehicle's roof. The model has
+to be in a mod you can edit; copy it there first if it isn't.
+
+![Pan well window](docs/screenshots/pan-well.png)
+
+- **Place it in the 3D view.** It starts round the pantograph if a part is named
+  so. Click the roof to move it, drag the outline, or drag its square handles to
+  resize it. Length, width, depth and position can also be typed. The view shows
+  the cut as it will be saved.
+- **Parts to cut.** Roof and ceiling are ticked; pantographs, insulators, horns and
+  anything that covers under a quarter of the outline are not, and stay whole.
+  Parts are kept or cut by ticking them.
+- **Walls and floor.** *Own texture* makes a new material and texture in the colour
+  you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.tga`). The
+  material is a copy of the roof's, so it has the shape the game accepts for that
+  vehicle. *Same as the roof* uses the roof's own materials and adds no textures.
+- **Cut every LOD** cuts the simpler models for further away too, to the same floor.
+
+The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on) and the `.mdl`
+is pointed at them. The original meshes aren't changed, so liveries that share them
+keep their roof. **Undo** in the status bar takes it all back. A pantograph isn't
+lowered into the well by itself: use **Edit… › Nodes** for that.
+
+Not confirmed yet: that TF3 loads meshes written by this editor. Please try one in
+game before building on it.
+
 ## The window
 
 Laid out like TF2's model editor: menus and the big **LIVERY WIZARD / VALIDATE /

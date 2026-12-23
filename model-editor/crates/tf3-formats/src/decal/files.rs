@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! msh/decal_logo_lod0.msh (.blob)   one per LOD, more if it crosses moving parts
-//! mat/decal_logo.mtl                see-through material; its first line keeps the settings
+//! mat/decal_logo.mtl                see-through material; a comment at its end keeps the settings
 //! mat/tex/decal_logo_alb.dds        the image
 //! mat/tex/decal_logo_mga.dds        plain metal / gloss / AO
 //! ```
@@ -18,17 +18,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::art::{self, Art};
-use super::geom::{self, Mask, Piece, Tri, V3};
+use super::geom::{self, Mask, Piece, Rect, Tri, V3};
+use super::test_sheet::Look;
 use super::Decal;
 use crate::fileops;
 use crate::lua::{Edits, LuaFile, Node, Span};
-use crate::mdl::Mdl;
+use crate::mdl::{Mdl, PlacedNode};
 use crate::mdl_edit::{lod_node_tables, set_field, world_of};
 use crate::msh;
 use crate::scene::{find_ref, invert, load_material, ModelLocation};
 use crate::workspace::Workspace;
 
-/// Starts the comment that keeps a decal's settings in its material.
+/// Starts the comment that keeps a decal's settings in its material. It's the last
+/// line, or the first in decals made before 0.5.20.
 const MARK: &str = "-- tf3me-decal ";
 
 /// A decal found in a model.
@@ -67,7 +69,7 @@ pub fn list(ws: &Workspace, model: &ModelLocation, mdl: &Mdl) -> Vec<Saved> {
             let found = by_material.entry(material.clone()).or_insert_with(|| {
                 let file = find_ref(ws, &model.file, model.at.as_ref(), material).ok()?;
                 let text = std::fs::read_to_string(&file).ok()?;
-                let json = text.lines().next()?.strip_prefix(MARK)?;
+                let json = text.lines().find_map(|l| l.strip_prefix(MARK))?;
                 Some((serde_json::from_str(json).ok()?, file))
             });
             let Some((decal, mtl_file)) = found else {
@@ -96,7 +98,7 @@ pub fn list(ws: &Workspace, model: &ModelLocation, mdl: &Mdl) -> Vec<Saved> {
 /// For each node of a LOD: the node that moves it, which is the nearest one that's
 /// animated or named by the metadata, or the root when nothing does. And whether
 /// it moves at all.
-fn carriers(mdl: &Mdl, lod: usize) -> Vec<(usize, bool)> {
+pub(super) fn carriers(mdl: &Mdl, lod: usize) -> Vec<(usize, bool)> {
     let named = metadata_strings(mdl);
     let mut out: Vec<(usize, bool)> = Vec::new();
     // Parents come before their children.
@@ -212,7 +214,7 @@ fn slug(name: &str) -> String {
     }
 }
 
-fn model_dir(model: &ModelLocation) -> &Path {
+pub(super) fn model_dir(model: &ModelLocation) -> &Path {
     model.file.parent().unwrap_or(Path::new("."))
 }
 
@@ -253,21 +255,26 @@ fn free_stem(model: &ModelLocation, mdl: &Mdl, name: &str) -> String {
         .expect("an unused name")
 }
 
-fn leaf(node_path: &str) -> &str {
+pub(super) fn leaf(node_path: &str) -> &str {
     node_path.rsplit('/').next().unwrap_or(node_path)
 }
 
+/// The material, laid out like the see-through ones in mods the game loads.
 /// `scaleDownAllowed` lets the game stream in smaller textures ("else the highest
-/// resolution is always used", says the wiki), the likely reason decals looked blurry
-/// in game unless the camera was very close. Text also needs some anisotropy to stay readable at a slant.
-fn material_text(stem: &str, d: &Decal) -> Result<String, String> {
-    let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
+/// resolution is always used", says the wiki), which makes text soft.
+pub(super) fn material_text(stem: &str, look: Look) -> String {
+    let old = look == Look::Before;
+    let filter = if old {
+        "\t\t\t\t\t\tmaxDegreeOfAnisotropy = 8,\n"
+    } else {
+        ""
+    };
     let map = |name: &str, sampler: &str, kind: &str| {
         format!(
             "\t\t\t{name} = {{\n\t\t\t\tfragmentSamplers = {{\n\t\t\t\t\t{sampler} = {{\n\
              \t\t\t\t\t\tfileName = \"tex/{stem}_{kind}.dds\",\n\t\t\t\t\t\ttype = \"TWOD\",\n\
              \t\t\t\t\t\tmagFilter = \"LINEAR\",\n\t\t\t\t\t\tminFilter = \"LINEAR_MIPMAP_LINEAR\",\n\
-             \t\t\t\t\t\tmaxDegreeOfAnisotropy = 8,\n\t\t\t\t\t\tscaleDownAllowed = false,\n\
+             {filter}\t\t\t\t\t\tscaleDownAllowed = false,\n\
              \t\t\t\t\t\twrapS = \"CLAMP_TO_EDGE\",\n\t\t\t\t\t\twrapT = \"CLAMP_TO_EDGE\",\n\
              \t\t\t\t\t}},\n\t\t\t\t}},\n\t\t\t}},\n"
         )
@@ -275,16 +282,50 @@ fn material_text(stem: &str, d: &Decal) -> Result<String, String> {
     let props = |name: &str, body: &str| {
         format!("\t\t\t{name} = {{\n\t\t\t\tfragmentProperties = {{\n\t\t\t\t\t{{ {body} }},\n\t\t\t\t}},\n\t\t\t}},\n")
     };
-    Ok(format!(
-        "{MARK}{json}\n\
-         -- Made by the TF3 model editor's Decals window, which reads its settings from the line above.\n\
-         function data()\nreturn {{\n\t\t__version = \"\",\n\t\torder = 1,\n\t\tparams = {{\n{}{}{}{}\t\t}},\n\
-         \t\ttype = \"PHYS_TRANSPARENT\",\n\t}}\nend\n",
-        props("light_receiver", "disableShadowMapWrite = true, lightMask = 2,"),
-        map("map_albedo_opacity", "albedoOpacityTex", "alb"),
-        map("map_metal_gloss_ao", "metalGlossAoTex", "mga"),
-        props("polygon_offset", "factor = -2, forceDepthWrite = false, units = -2,"),
-    ))
+    let mut params = String::new();
+    match look {
+        Look::Before | Look::Solid => {}
+        Look::Cutout => params += &props("alpha_test", "cutout = true, sorted = false,"),
+        _ => params += &props("alpha_test", "cutout = false, sorted = false,"),
+    }
+    params += &props(
+        "light_receiver",
+        if old {
+            "disableShadowMapWrite = true, lightMask = 2,"
+        } else {
+            "isLegacyMaterial = false, lightMask = 2,"
+        },
+    );
+    params += &if look == Look::Solid {
+        map("map_albedo", "albedoTex", "alb")
+    } else {
+        map("map_albedo_opacity", "albedoOpacityTex", "alb")
+    };
+    params += &map("map_metal_gloss_ao", "metalGlossAoTex", "mga");
+    match look {
+        Look::Before => {
+            params += &props(
+                "polygon_offset",
+                "factor = -2, forceDepthWrite = false, units = -2,",
+            )
+        }
+        Look::Forced => {
+            params += &props(
+                "polygon_offset",
+                "factor = -2, forceColorWrite = true, forceDepthWrite = true, units = -2,",
+            )
+        }
+        Look::TwoSided => params += &props("two_sided", "flipNormal = true, twoSided = true,"),
+        _ => {}
+    }
+    let kind = match look {
+        Look::Solid => "PHYSICAL",
+        _ => "PHYS_TRANSPARENT",
+    };
+    format!(
+        "function data()\nreturn {{\n\t\t__version = \"\",\n\t\torder = 1,\n\t\tparams = {{\n{params}\t\t}},\n\
+         \t\ttype = \"{kind}\",\n\t}}\nend\n"
+    )
 }
 
 /// Whether anything but the open model uses the decal's material.
@@ -319,12 +360,17 @@ fn own_files(ws: &Workspace, model: &ModelLocation, s: &Saved) -> Vec<PathBuf> {
 
 /// The `.mdl` text without the decal's nodes.
 fn without_nodes(mdl: &Mdl, s: &Saved) -> Result<String, String> {
+    drop_nodes(mdl, |n| n.materials[..] == [s.material.clone()])
+}
+
+/// The `.mdl` text without the nodes `gone` picks.
+pub(super) fn drop_nodes(mdl: &Mdl, gone: impl Fn(&PlacedNode) -> bool) -> Result<String, String> {
     let src = &mdl.file.src;
     let mut e = Edits::new();
     for lod in 0..mdl.lods().len() {
         let tables = lod_node_tables(mdl, lod);
         for n in mdl.placed_nodes(lod) {
-            if n.materials.len() != 1 || n.materials[0] != s.material {
+            if !gone(&n) {
                 continue;
             }
             let span = tables[n.node].span;
@@ -399,6 +445,7 @@ pub fn save(
     // Decals don't stick to each other: both lie on the body.
     let mut skip = hidden.clone();
     skip.extend(list(ws, model, mdl).into_iter().flat_map(|s| s.meshes));
+    skip.extend(super::test_sheet::meshes(mdl));
 
     let mut changes: Changes = Vec::new();
     let mut stem = None;
@@ -425,75 +472,145 @@ pub fn save(
     };
 
     let dir = model_dir(model);
-    let frames = d.frames();
-    let cover = art.cover_for(d.mirror);
+    let item = Item {
+        decal: d,
+        cover: art.cover_for(d.mirror),
+        material: format!("mat/{stem}.mtl"),
+        stem,
+    };
+    let laid = lay(ws, model, &base, std::slice::from_ref(&item), &skip, &[])?;
+    for (path, bytes) in laid.files {
+        put(path, bytes);
+    }
+    let stem = item.stem;
+
+    let [mtl, alb, mga] = material_files(dir, &stem);
+    let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
+    let text = format!(
+        "{}-- Made by the TF3 model editor's Decals window, which reads its settings from the line below.\n{MARK}{json}\n",
+        material_text(&stem, Look::Normal)
+    );
+    put(mtl, text.into_bytes());
+    let mut picture = art.texture(d.mirror, art::MAX_SIDE);
+    if d.flip_v {
+        // The mesh is turned over as well, so it looks the same if the game reads
+        // textures the way the preview does.
+        image::imageops::flip_vertical_in_place(&mut picture);
+    }
+    put(alb, art::to_dds(&picture));
+    put(mga, art::to_dds(&art::finish_texture(d.gloss)));
+    Ok(Plan {
+        changes,
+        triangles: laid.triangles,
+        notes: laid.notes,
+    })
+}
+
+/// One decal to lay onto the model.
+pub(super) struct Item<'a> {
+    pub decal: &'a Decal,
+    pub cover: Vec<Rect>,
+    /// Its node and mesh files start with this.
+    pub stem: String,
+    /// As the `.mdl` writes it.
+    pub material: String,
+}
+
+pub(super) struct Laid {
+    /// The meshes and the changed `.mdl`.
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+    pub triangles: usize,
+    pub notes: Vec<String>,
+}
+
+/// Press decals onto every LOD of `base`: their meshes, and the `.mdl` with their
+/// nodes. `extra` is more nodes to add: the LOD, the node they go under, the text.
+pub(super) fn lay(
+    ws: &Workspace,
+    model: &ModelLocation,
+    base: &Mdl,
+    items: &[Item],
+    skip: &HashSet<String>,
+    extra: &[(usize, usize, String)],
+) -> Result<Laid, String> {
+    let dir = model_dir(model);
     let src = &base.file.src;
+    let mut files = Vec::new();
     let mut edits = Edits::new();
     let mut notes = Vec::new();
     let mut triangles = 0;
     // The same surface node gets the same decal node name in every LOD.
-    let mut suffixes: Vec<String> = Vec::new();
+    let mut suffixes: Vec<Vec<String>> = vec![Vec::new(); items.len()];
     let mut missed = Vec::new();
 
     for lod in 0..base.lods().len() {
-        let (tris, problems) = surface(ws, model, &base, lod, &skip);
+        let (tris, problems) = surface(ws, model, base, lod, skip);
         notes.extend(problems);
-        let pieces: Vec<(Piece, V3)> = frames
-            .iter()
-            .flat_map(|f| {
-                let right = f.right;
-                geom::press(&tris, d, f, &cover)
-                    .into_iter()
-                    .map(move |p| (p, right))
-            })
-            .collect();
         let nodes = base.nodes(lod);
-        let carriers = carriers(&base, lod);
-        let mut by_node: BTreeMap<usize, Vec<(&Piece, V3)>> = BTreeMap::new();
-        for (p, r) in &pieces {
-            by_node.entry(carriers[p.node].0).or_default().push((p, *r));
-        }
-        if by_node.is_empty() {
-            missed.push(lod);
-            continue;
-        }
-        let tables = lod_node_tables(&base, lod);
+        let carriers = carriers(base, lod);
+        let tables = lod_node_tables(base, lod);
         // Where each new node goes: the table whose `children` it joins.
         let mut additions: BTreeMap<usize, String> = BTreeMap::new();
-        for (node, pieces) in by_node {
-            // The root's name often says which LOD it is, so it goes without.
-            let name = match nodes[node].parent {
-                Some(_) => leaf(&nodes[node].node_path).to_string(),
-                None => String::new(),
-            };
-            let k = suffixes.iter().position(|s| *s == name).unwrap_or_else(|| {
-                suffixes.push(name.clone());
-                suffixes.len() - 1
-            });
-            let part = if k == 0 {
-                String::new()
-            } else {
-                format!("_p{}", k + 1)
-            };
-            let inverse = invert(&world_of(&base, lod, node)).ok_or_else(|| {
-                format!(
-                    "node \"{}\" is squashed flat, so nothing can be put on it",
-                    nodes[node].node_path
-                )
-            })?;
-            let mesh = geom::to_mesh(&pieces, &inverse, d.flip_v);
-            mesh.check()?;
-            if lod == 0 {
-                triangles += mesh.submeshes[0].indices[0].1.len() / 3;
+        let mut found = false;
+        for (item, suffixes) in items.iter().zip(&mut suffixes) {
+            let (d, stem) = (item.decal, &item.stem);
+            let pieces: Vec<(Piece, V3)> = d
+                .frames()
+                .iter()
+                .flat_map(|f| {
+                    let right = f.right;
+                    geom::press(&tris, d, f, &item.cover)
+                        .into_iter()
+                        .map(move |p| (p, right))
+                })
+                .collect();
+            let mut by_node: BTreeMap<usize, Vec<(&Piece, V3)>> = BTreeMap::new();
+            for (p, r) in &pieces {
+                by_node.entry(carriers[p.node].0).or_default().push((p, *r));
             }
-            let (text, blob) = mesh.write();
-            let file = format!("msh/{stem}_lod{lod}{part}.msh");
-            put(dir.join(format!("{file}.blob")), blob);
-            put(dir.join(&file), text.into_bytes());
+            found |= !by_node.is_empty();
+            for (node, pieces) in by_node {
+                // The root's name often says which LOD it is, so it goes without.
+                let name = match nodes[node].parent {
+                    Some(_) => leaf(&nodes[node].node_path).to_string(),
+                    None => String::new(),
+                };
+                let k = suffixes.iter().position(|s| *s == name).unwrap_or_else(|| {
+                    suffixes.push(name.clone());
+                    suffixes.len() - 1
+                });
+                let part = if k == 0 {
+                    String::new()
+                } else {
+                    format!("_p{}", k + 1)
+                };
+                let inverse = invert(&world_of(base, lod, node)).ok_or_else(|| {
+                    format!(
+                        "node \"{}\" is squashed flat, so nothing can be put on it",
+                        nodes[node].node_path
+                    )
+                })?;
+                let mesh = geom::to_mesh(&pieces, &inverse, d.flip_v);
+                mesh.check()?;
+                if lod == 0 {
+                    triangles += mesh.submeshes[0].indices[0].1.len() / 3;
+                }
+                let (text, blob) = mesh.write();
+                let file = format!("msh/{stem}_lod{lod}{part}.msh");
+                files.push((dir.join(format!("{file}.blob")), blob));
+                files.push((dir.join(&file), text.into_bytes()));
 
-            additions.entry(node).or_default().push_str(&format!(
-                "{{ materials = {{ \"mat/{stem}.mtl\", }}, mesh = \"{file}\", name = \"{stem}{part}\", transf = {{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, }}, }},"
-            ));
+                additions.entry(node).or_default().push_str(&format!(
+                    "{{ materials = {{ \"{}\", }}, mesh = \"{file}\", name = \"{stem}{part}\", transf = {{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, }}, }},",
+                    item.material
+                ));
+            }
+        }
+        if !found {
+            missed.push(lod);
+        }
+        for (_, node, text) in extra.iter().filter(|(l, ..)| *l == lod) {
+            additions.entry(*node).or_default().push_str(text);
         }
         for (into, text) in additions {
             add_children(&mut edits, src, tables[into], &text);
@@ -514,27 +631,16 @@ pub fn save(
     let text = edits.apply(src).map_err(|e| e.to_string())?;
     // Never hand back a model the game couldn't read.
     LuaFile::parse(text.clone()).map_err(|e| format!("the changed model isn't readable: {e}"))?;
-    put(model.file.clone(), text.into_bytes());
-
-    let [mtl, alb, mga] = material_files(dir, &stem);
-    put(mtl, material_text(&stem, d)?.into_bytes());
-    let mut picture = art.texture(d.mirror, art::MAX_SIDE);
-    if d.flip_v {
-        // The mesh is turned over as well, so it looks the same if the game reads
-        // textures the way the preview does.
-        image::imageops::flip_vertical_in_place(&mut picture);
-    }
-    put(alb, art::to_dds(&picture));
-    put(mga, art::to_dds(&art::finish_texture(d.gloss)));
-    Ok(Plan {
-        changes,
+    files.push((model.file.clone(), text.into_bytes()));
+    Ok(Laid {
+        files,
         triangles,
         notes,
     })
 }
 
 /// Add node texts to the end of a node's `children`.
-fn add_children(edits: &mut Edits, src: &str, node: &Node, text: &str) {
+pub(super) fn add_children(edits: &mut Edits, src: &str, node: &Node, text: &str) {
     let children = node
         .as_table()
         .and_then(|t| t.get("children"))

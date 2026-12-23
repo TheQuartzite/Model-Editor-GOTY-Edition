@@ -11,6 +11,7 @@
 pub mod art;
 pub mod files;
 pub mod geom;
+pub mod test_sheet;
 
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +70,7 @@ impl Default for Decal {
             flip_v: false,
             both_sides: false,
             fit: Fit::Surface,
-            offset: 0.003,
+            offset: 0.005,
             reach: 0.3,
             gloss: 0.5,
         }

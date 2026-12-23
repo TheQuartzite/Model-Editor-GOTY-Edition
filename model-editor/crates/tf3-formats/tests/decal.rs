@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tf3_formats::decal::{art::Art, files, Decal, Fit};
+use tf3_formats::decal::{art::Art, files, test_sheet, Decal, Fit};
 use tf3_formats::fileops;
 use tf3_formats::mdl::Mdl;
 use tf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
@@ -181,7 +181,7 @@ fn saves_onto_every_lod_and_follows_the_door() {
     );
     assert_eq!(mdl.nodes(1).len(), 1);
 
-    // The preview puts it together: 3 mm off the panel, image the right way up.
+    // The preview puts it together: 5 mm off the panel, image the right way up.
     let ws = m.ws();
     let loc = ModelLocation::find(&ws, &m.file);
     let sc = scene::build(&ws, &loc, &mdl, 0);
@@ -199,7 +199,7 @@ fn saves_onto_every_lod_and_follows_the_door() {
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     for p in &parts {
         for (v, uv) in p.positions.iter().zip(&p.uvs) {
-            assert!((v[1] + 1.503).abs() < 1e-4, "{v:?}");
+            assert!((v[1] + 1.505).abs() < 1e-4, "{v:?}");
             assert!((uv[0] - (v[0] - 1.0) / 2.0).abs() < 1e-4, "{v:?} {uv:?}");
             assert!((uv[1] - (2.5 - v[2])).abs() < 1e-4, "{v:?} {uv:?}");
             (lo, hi) = (lo.min(v[0]), hi.max(v[0]));
@@ -300,4 +300,69 @@ fn a_decal_another_model_uses_is_left_for_it() {
     assert!(p.changes.iter().all(|(_, c)| c.is_some()));
     assert!(old.mtl_file.is_file());
     assert!(m.list()[0].material.contains("decal_yellow_logo_2"));
+}
+
+#[test]
+fn decals_saved_by_older_versions_are_still_found() {
+    let m = Mod::new();
+    m.save(&decal(), None);
+    let mtl = m.list()[0].mtl_file.clone();
+    let text = fs::read_to_string(&mtl).unwrap();
+    // The game sees nothing before the function, as in shipped materials.
+    assert!(text.starts_with("function data()"), "{text}");
+    let (code, settings) = text.split_once("-- Made by").unwrap();
+    let settings = settings.lines().nth(1).unwrap();
+    fs::write(&mtl, format!("{settings}\n{code}")).unwrap();
+    assert_eq!(m.list()[0].decal, decal());
+}
+
+#[test]
+fn the_test_sheet_goes_on_and_comes_off_again() {
+    let m = Mod::new();
+    let before = m.snapshot();
+    let backups = m.root.parent().unwrap().join("backups");
+    let ws = m.ws();
+    let loc = ModelLocation::find(&ws, &m.file);
+    let mut d = decal();
+    (d.center[0], d.width) = (0.0, 3.0);
+    // Twice: the second replaces the first.
+    for _ in 0..2 {
+        let p = test_sheet::save(&ws, &loc, &m.mdl(), &d, &HashSet::new()).unwrap();
+        fileops::write_files("test".into(), p.changes, &backups, vec![]).unwrap();
+    }
+    let mdl = m.mdl();
+    let placed = mdl.placed_nodes(0);
+    let test: Vec<_> = placed
+        .iter()
+        .filter(|n| n.node_path.contains("decaltest_"))
+        .collect();
+    assert_eq!(test.len(), 9);
+    let copy = test.iter().find(|n| n.node_path.ends_with("copy")).unwrap();
+    // The body, 3 m high, floats half a metre over itself.
+    assert_eq!(copy.mesh, "msh/body.msh");
+    assert!((copy.world[14] - 4.0).abs() < 1e-4 && (copy.world[12] - 2.0).abs() < 1e-4);
+    assert_eq!(
+        test_sheet::meshes(&mdl).len(),
+        8 + mdl
+            .placed_nodes(1)
+            .iter()
+            .filter(|n| n.mesh.contains("decaltest"))
+            .count()
+    );
+    // They aren't listed as decals, and everything they need is there.
+    assert!(m.list().is_empty());
+    let r = tf3_formats::validate::validate(&ws);
+    let about: Vec<_> = r
+        .issues
+        .iter()
+        .filter(|i| format!("{i:?}").contains("decaltest"))
+        .collect();
+    assert!(about.is_empty(), "{about:?}");
+
+    let ch = test_sheet::remove(&loc, &mdl).unwrap();
+    fileops::write_files("removed".into(), ch, &backups, vec![]).unwrap();
+    let names = |s: &[(PathBuf, Vec<u8>)]| s.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&m.snapshot()), names(&before));
+    assert_eq!(m.mdl().nodes(0), Mdl::parse(MDL).unwrap().nodes(0));
+    assert_eq!(m.mdl().nodes(1), Mdl::parse(MDL).unwrap().nodes(1));
 }

@@ -133,14 +133,10 @@ impl LightKind {
             "int_light",
         ]) {
             LightKind::Interior
-        } else if has(&[
-            "tail",
-            "red_light",
-            "rear",
-            "back_forward_parts",
-            "back_backward_parts",
-            "marker",
-        ]) {
+        } else if has(&["tail", "red_light", "rear", "marker"])
+            // A headlight at the back shines when driving backwards.
+            || (has(&["back_forward_parts", "back_backward_parts"]) && !has(&["headlight"]))
+        {
             LightKind::Tail
         } else if has(&["head", "front", "fwd", "all_lights", "main_light", "beam"]) {
             LightKind::Head
@@ -1428,6 +1424,11 @@ mod light_tests {
     #[test]
     fn guesses_light_switches_from_names() {
         let g = LightKind::guess;
+        assert_eq!(
+            g(&["led_headlights_2", "back_backward_parts_on"]),
+            LightKind::Head
+        );
+        assert_eq!(g(&["lamp", "back_backward_parts_on"]), LightKind::Tail);
         assert_eq!(
             g(&[
                 "root/headlights",

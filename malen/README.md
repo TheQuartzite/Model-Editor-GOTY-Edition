@@ -35,6 +35,12 @@ Download `Malen.org.exe` from the Releases page and run it; see the
 `%LOCALAPPDATA%\malen`. To build it yourself: `packaging/windows/build-exe.sh malen`
 in Git Bash.
 
+## First start
+
+The first start after installing plays a short animation (any key or click skips it),
+then lists the folders the Mods list uses and the main shortcuts, and offers a tour of
+the window. Updates don't show it. The Help menu shows both again.
+
 ## What it does
 
 | Area | What you get |

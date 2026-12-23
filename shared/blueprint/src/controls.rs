@@ -365,8 +365,7 @@ pub fn segments(
         )
     };
     ui.painter().rect_filled(rect, CORNER, BLIND);
-    ui.painter()
-        .rect_filled(cell(at).shrink(2.0), CORNER, LIT);
+    ui.painter().rect_filled(cell(at).shrink(2.0), CORNER, LIT);
     let mut picked = None;
     for (i, name) in options.iter().enumerate() {
         let r = cell(i as f32);
@@ -407,7 +406,8 @@ pub fn noted_row(ui: &mut Ui, text: &str, side: &str, chosen: bool) -> Response 
     let hot = resp.hovered() || resp.has_focus();
     if chosen || hot {
         let a = if chosen { 1.0 } else { 0.5 };
-        ui.painter().rect_filled(rect, CORNER, LIT.gamma_multiply(a));
+        ui.painter()
+            .rect_filled(rect, CORNER, LIT.gamma_multiply(a));
     }
     let font = TextStyle::Button.resolve(ui.style());
     let lay = |text: &str, font, col, room: f32| {
@@ -418,7 +418,11 @@ pub fn noted_row(ui: &mut Ui, text: &str, side: &str, chosen: bool) -> Response 
     let small = egui::FontId::new(font.size - 2.0, font.family.clone());
     let side = lay(side, small, c.muted, rect.width() * 0.45);
     let room = rect.width() - side.size().x - 30.0;
-    let col = if chosen || hot { Color32::WHITE } else { c.text };
+    let col = if chosen || hot {
+        Color32::WHITE
+    } else {
+        c.text
+    };
     let name = lay(text, font, col, room);
     let y = |g: &Galley| rect.center().y - g.size().y / 2.0;
     ui.painter()
@@ -680,7 +684,11 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
         let y = |g: &Galley| rect.center().y - g.size().y / 2.0;
         if let Some(icon) = look.icon {
             let mid = pos2(rect.left() + 20.0, rect.center().y);
-            icon(painter, Rect::from_center_size(mid, vec2(17.0, 17.0)), name_col);
+            icon(
+                painter,
+                Rect::from_center_size(mid, vec2(17.0, 17.0)),
+                name_col,
+            );
         }
         let x = rect.left() + 12.0 + indent;
         painter.galley(pos2(x, y(&name)), name.clone(), name_col);

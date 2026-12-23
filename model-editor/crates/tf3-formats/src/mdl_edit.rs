@@ -32,27 +32,101 @@ pub fn set_field(edits: &mut Edits, src: &str, table: &Node, key: &str, value: &
         edits.replace(old.span, value);
         return;
     }
-    insert_field(edits, src, table.span, key, value);
+    insert_field(edits, src, table, key, value);
 }
 
-fn insert_field(edits: &mut Edits, src: &str, table_span: Span, key: &str, value: &str) {
-    // table_span covers `{ ... }`; insert before the final `}`.
-    let close = table_span.end.saturating_sub(1);
-    let before = src[table_span.start..close].trim_end();
-    let last = before.chars().last().unwrap_or('{');
-    if last == '{' || last == ',' || last == ';' {
-        edits.replace(
-            Span {
-                start: close,
-                end: close,
-            },
-            format!(" {key} = {value}, "),
-        );
-    } else {
-        // Straight after the last value, so the comma sits where it belongs.
-        let at = table_span.start + before.len();
-        edits.replace(Span { start: at, end: at }, format!(", {key} = {value}"));
+fn insert_field(edits: &mut Edits, src: &str, table: &Node, key: &str, value: &str) {
+    insert_entry(edits, src, table, &format!("{key} = {value}"));
+}
+
+/// Skip white space and comments from `at`.
+fn skip_blank(src: &str, mut at: usize) -> usize {
+    loop {
+        let rest = &src[at..];
+        at += rest.len() - rest.trim_start().len();
+        let rest = &src[at..];
+        if let Some(c) = rest.strip_prefix("--") {
+            let level = c
+                .strip_prefix('[')
+                .map(|r| (r, r.len() - r.trim_start_matches('=').len()))
+                .filter(|(r, n)| r[*n..].starts_with('['));
+            let len = match level {
+                Some((_, n)) => {
+                    let close = format!("]{}]", "=".repeat(n));
+                    rest.find(&close).map(|i| i + close.len())
+                }
+                None => rest.find('\n'),
+            };
+            at += len.unwrap_or(rest.len());
+        } else {
+            return at;
+        }
     }
+}
+
+/// Just past the `,` or `;` that follows a value ending at `end`, if there is one.
+fn after_separator(src: &str, end: usize) -> Option<usize> {
+    let p = skip_blank(src, end);
+    matches!(src.as_bytes().get(p), Some(b',' | b';')).then_some(p + 1)
+}
+
+/// Add `entry` (a value, or `key = value`) at the end of the table at `table`,
+/// after any comments that belong to the entries before it.
+pub(crate) fn insert_entry(edits: &mut Edits, src: &str, table: &Node, entry: &str) {
+    let Some(t) = table.as_table() else { return };
+    let at = |p: usize| Span { start: p, end: p };
+    match t.entries.last() {
+        None => edits.replace(at(table.span.start + 1), format!(" {entry}, ")),
+        Some(last) => {
+            // Entries that start a line of their own get one here too.
+            let line = src[..last.value.span.start]
+                .rfind('\n')
+                .map_or(0, |i| i + 1);
+            let indent: String = src[line..]
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            let gap = if line > table.span.start && line > 0 {
+                format!("\n{indent}")
+            } else {
+                " ".to_string()
+            };
+            match after_separator(src, last.value.span.end) {
+                Some(p) => edits.replace(at(p), format!("{gap}{entry},")),
+                None => edits.replace(at(last.value.span.end), format!(",{gap}{entry}")),
+            }
+        }
+    }
+}
+
+/// Where the key of the pair whose value is `value` starts and ends
+/// (`name`, or `["name"]`).
+pub(crate) fn key_span(src: &str, value: Span) -> Option<Span> {
+    let eq = src[..value.start].trim_end().strip_suffix('=')?;
+    let end = eq.trim_end().len();
+    let start = if src[..end].ends_with(']') {
+        src[..end].rfind('[')?
+    } else {
+        src[..end]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |i| i + 1)
+    };
+    (start < end).then_some(Span { start, end })
+}
+
+/// Take out the entry that spans `start..end` (key included), with the comma
+/// after it and, if it had lines of its own, those lines.
+pub(crate) fn remove_entry(edits: &mut Edits, src: &str, start: usize, end: usize) {
+    let end = after_separator(src, end).unwrap_or(end);
+    let blank = |c: char| c == ' ' || c == '\t';
+    let head = src[..start].trim_end_matches(blank);
+    let tail = src[end..].trim_start_matches([' ', '\t', '\r']);
+    let start = if head.ends_with('\n') && tail.starts_with('\n') {
+        head.len() - 1
+    } else {
+        start
+    };
+    edits.replace(Span { start, end }, "");
 }
 
 /// Remove `key = value` (and a comma after it) from the table at `table`.
@@ -60,22 +134,9 @@ pub fn remove_field(edits: &mut Edits, src: &str, table: &Node, key: &str) {
     let Some(old) = table.as_table().and_then(|t| t.get(key)) else {
         return;
     };
-    // Walk back over `=`, the key (maybe `["key"]`) and whitespace.
-    let head = &src[..old.span.start];
-    let Some(eq) = head.trim_end().strip_suffix('=') else {
-        return;
-    };
-    let key_end = eq.trim_end().len();
-    let start = src[..key_end]
-        .rfind(['{', ',', ';'])
-        .map_or(key_end, |i| i + 1);
-    let mut end = old.span.end;
-    let rest = &src[end..];
-    let trimmed = rest.trim_start();
-    if trimmed.starts_with(',') || trimmed.starts_with(';') {
-        end += rest.len() - trimmed.len() + 1;
+    if let Some(k) = key_span(src, old.span) {
+        remove_entry(edits, src, k.start, old.span.end);
     }
-    edits.replace(Span { start, end }, "");
 }
 
 fn root_node(file: &LuaFile) -> &Node {

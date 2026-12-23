@@ -1224,6 +1224,7 @@ impl eframe::App for MalenApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_drops_and_close(&ctx);
+        self.updates.poll(&ctx);
         if self.welcome_ui(ui) {
             return;
         }

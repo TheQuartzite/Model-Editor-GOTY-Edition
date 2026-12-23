@@ -1,16 +1,15 @@
-//! The first start: a short launch animation (a wall of triangles opens
-//! and a sign on it shows the app's icon), a few set-up pages with the
-//! sign beside them, and the triangles closing up to show the app.
+//! The first start: a short launch animation (a wall of panels swings into place
+//! and a sign on it lights up with the app's icon), a few set-up pages with the
+//! sign beside them, and the panels turning away to show the app.
 //!
 //! The app owns a [`Welcome`] while it runs. Each frame it calls [`Welcome::show`]
 //! with a closure that fills in the current page, and draws itself underneath only
-//! once [`Welcome::covers_app`] says the triangles have started to close up.
+//! once [`Welcome::covers_app`] says the panels have started to open.
 
-use egui::emath::easing::{cubic_in_out, cubic_out};
+use egui::emath::easing::{back_out, cubic_in, cubic_in_out, cubic_out};
 use egui::{pos2, vec2, Align2, Color32, FontId, Id, LayerId, Order, Rect, RichText, Sense, Ui};
 
 use crate::art::{Drawing, Pictogram};
-use crate::controls::{Lift, LIFT, ON_LIFT};
 use crate::wall::{self, Wall};
 use crate::{p, semibold, Kind};
 
@@ -43,17 +42,17 @@ pub enum Event {
 }
 
 /// Seconds the launch animation takes, and when its parts start.
-const SPLASH: f32 = 3.3;
-const SIGN_ON: f32 = 1.35;
-const DRAW: (f32, f32) = (1.5, 2.5);
+const SPLASH: f32 = 3.1;
+const SIGN_ON: f32 = 1.15;
+const DRAW: (f32, f32) = (1.3, 2.3);
 /// The sign moves aside and the first page comes in.
 const SETTLE: f32 = 0.6;
-/// Triangles covering a page, and closing up over the next.
-const CLOSE: f32 = 0.34;
-const OPEN: f32 = 0.58;
-/// The end: triangles cover the pages, then close up over the app.
-const COVER: f32 = 0.54;
-const REVEAL: f32 = 1.0;
+/// Panels closing over a page, and opening on the next.
+const CLOSE: f32 = 0.24;
+const OPEN: f32 = 0.42;
+/// The end: panels cover the pages, then turn away from the app.
+const COVER: f32 = 0.4;
+const REVEAL: f32 = 0.75;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -73,10 +72,8 @@ pub struct Welcome {
     before: usize,
     /// Seconds since the page last changed.
     page_clock: f32,
-    /// The page asked for, while triangles cover the current one, and for how long.
+    /// The page asked for, while panels close over the current one, and for how long.
     turning: Option<(usize, f32)>,
-    /// The highlight in the list of pages.
-    lift: Option<Lift>,
 }
 
 impl Welcome {
@@ -89,7 +86,6 @@ impl Welcome {
             before: 0,
             page_clock: 0.0,
             turning: None,
-            lift: None,
         }
     }
 
@@ -110,7 +106,7 @@ impl Welcome {
         self.phase != Phase::Leaving || self.clock < COVER
     }
 
-    /// The triangles have gone: drop this.
+    /// The panels have gone: drop this.
     pub fn is_done(&self) -> bool {
         self.phase == Phase::Leaving && self.clock >= COVER + REVEAL
     }
@@ -183,208 +179,209 @@ impl Welcome {
         }
     }
 
-    /// The wall. Its triangles open from the middle outwards.
+    /// The wall. Its panels swing in from the middle outwards; a few arrive crooked
+    /// and are straightened last.
     fn backdrop(&self, ui: &Ui, r: Rect, t: f32) {
         ui.painter().rect_filled(r, 0.0, wall::BEHIND);
-        Wall::new(r).paint(ui.painter(), |cell| {
-            let start = cell.from_middle * 0.7 + cell.chance * 0.12;
-            cubic_in_out(((t - start) / 0.6).clamp(0.0, 1.0))
+        let wall = Wall::new(r);
+        wall.paint(ui.painter(), |cell| {
+            let start = cell.from_middle * 0.55 + cell.chance * 0.2;
+            let turned = 1.0 - back_out(((t - start) / 0.5).clamp(0.0, 1.0));
+            if cell.chance < 0.9 {
+                return turned;
+            }
+            let fix = back_out(((t - 1.5 - cell.from_middle * 0.4) / 0.25).clamp(0.0, 1.0));
+            turned.max(0.0) + 0.3 * (1.0 - fix) * ((t - start) / 0.5).clamp(0.0, 1.0)
         });
     }
 
-    /// Where the page begins: where two of the wall's triangles meet.
+    /// Where the page begins: on the edge between two of the wall's panels.
     fn column(r: Rect) -> f32 {
-        let w = Wall::new(r).cell.x / 2.0;
+        let w = Wall::new(r).cell.x;
         ((r.width() * 0.33 / w).round() * w).max(230.0)
     }
 
     fn sign_rect(r: Rect, aside: f32) -> Rect {
-        // Height for its width: the list of pages needs less than the icon.
-        const TALL: f32 = 1.4;
-        const LIST: f32 = 1.12;
+        const ASPECT: f32 = 1.4;
         let col = Self::column(r);
-        let big = (r.height() * 0.68 / TALL).min(r.width() * 0.45).min(360.0);
-        let small = (col - 44.0).min((r.height() - 48.0) / LIST).min(340.0);
+        let big = (r.height() * 0.68 / ASPECT)
+            .min(r.width() * 0.45)
+            .min(360.0);
+        let small = (col - 44.0).min((r.height() - 48.0) / ASPECT).min(340.0);
         let w = egui::lerp(big..=small, aside);
         let middle = r
             .center()
             .lerp(pos2(r.left() + col / 2.0, r.center().y), aside);
-        Rect::from_center_size(middle, vec2(w, w * egui::lerp(TALL..=LIST, aside)))
+        Rect::from_center_size(middle, vec2(w, w * ASPECT))
     }
 
-    /// The sign with the app's icon, which becomes the list of pages.
+    /// The lit sign with the app's icon, which becomes the list of pages.
     /// `aside` (0..1) moves it from the middle of the window to the left column.
     fn sign(&self, ui: &Ui, r: Rect, t: f32, aside: f32) -> Rect {
-        let c = p();
         let sign = Self::sign_rect(r, aside);
-        let light = cubic_out(((t - SIGN_ON) / 0.3).clamp(0.0, 1.0));
-        if light <= 0.0 {
-            return sign;
-        }
-        let mut painter = ui.painter().with_clip_rect(sign.expand(6.0));
-        painter.multiply_opacity(light);
-        painter.rect(
+        let w = sign.width();
+
+        // It stutters once as it comes on.
+        let on = t - SIGN_ON;
+        let light = match on {
+            _ if on < 0.0 => return sign,
+            _ if on < 0.07 => 0.65,
+            _ if on < 0.2 => 0.2,
+            _ => 0.2 + 0.8 * cubic_out(((on - 0.2) / 0.25).min(1.0)),
+        };
+        let painter = ui.painter().with_clip_rect(sign.expand(6.0));
+        painter.rect_filled(sign.expand(4.0), 2.0, wall::BEHIND);
+        painter.rect_filled(
             sign,
-            crate::WINDOW_RADIUS as f32,
-            c.panel,
-            egui::Stroke::new(1.0, c.line_strong),
-            egui::StrokeKind::Outside,
+            0.0,
+            wall::BEHIND.lerp_to_gamma(crate::art::PAPER, light),
         );
-        let k = sign.width() / 300.0;
+        let k = w / 300.0;
         let at = |x: f32, y: f32| sign.min + vec2(x, y) * k;
+        let ink = crate::art::INK;
 
         let fade = 1.0 - (aside * 3.0).min(1.0);
         if fade > 0.0 {
             let draw = ((t - DRAW.0) / (DRAW.1 - DRAW.0)).clamp(0.0, 1.0);
             let mut art = painter.clone();
             art.multiply_opacity(fade);
-            self.brand.art.paint(
+            self.brand.art.paint_on_paper(
                 &art,
-                Rect::from_min_size(at(48.0, 30.0), vec2(204.0, 204.0) * k),
+                Rect::from_min_size(at(48.0, 26.0), vec2(204.0, 204.0) * k),
                 draw,
             );
-            let text = cubic_out(((t - 2.1) / 0.3).clamp(0.0, 1.0));
+            let text = cubic_out(((t - 1.9) / 0.3).clamp(0.0, 1.0));
             art.text(
-                at(24.0, 276.0),
+                at(22.0, 262.0),
                 Align2::LEFT_CENTER,
                 self.brand.name,
                 FontId::new(26.0 * k, semibold()),
-                c.text.gamma_multiply(text),
+                ink.gamma_multiply(text),
             );
             let tagline = art.layout(
                 self.brand.tagline.to_owned(),
                 FontId::proportional(12.5 * k),
-                c.text_dim.gamma_multiply(text),
-                252.0 * k,
+                ink.gamma_multiply(text),
+                256.0 * k,
             );
-            art.galley(at(24.0, 298.0), tagline, c.text_dim);
-            let done = cubic_in_out(((t - 1.55) / 1.3).clamp(0.0, 1.0));
-            progress(
+            art.galley(at(22.0, 282.0), tagline, ink);
+            let done = cubic_in_out(((t - 1.35) / 1.3).clamp(0.0, 1.0));
+            ticks(
                 &art,
-                Rect::from_min_max(at(24.0, 362.0), at(276.0, 365.0)),
+                Rect::from_min_max(at(22.0, 344.0), at(278.0, 364.0)),
                 done,
+                k,
             );
             art.text(
-                at(24.0, 388.0),
+                at(22.0, 388.0),
                 Align2::LEFT_CENTER,
                 self.brand.version,
-                FontId::monospace(11.0 * k),
-                c.muted,
+                FontId::monospace(12.0 * k),
+                ink,
             );
         }
         let show = ((aside - 0.45) / 0.55).clamp(0.0, 1.0);
         if show > 0.0 {
-            painter.multiply_opacity(show);
+            let ink = ink.gamma_multiply(show);
             painter.text(
-                at(24.0, 32.0),
+                at(22.0, 26.0),
                 Align2::LEFT_CENTER,
                 self.brand.name,
-                FontId::new(17.0 * k, semibold()),
-                c.text,
+                FontId::new(14.0 * k, semibold()),
+                ink,
             );
             painter.text(
-                at(24.0, 53.0),
-                Align2::LEFT_CENTER,
+                at(278.0, 26.0),
+                Align2::RIGHT_CENTER,
                 self.brand.version,
                 FontId::monospace(11.0 * k),
-                c.muted,
+                ink,
             );
             // The number rolls over to the next one.
             let roll = cubic_out((self.page_clock / 0.4).min(1.0));
-            let window = Rect::from_min_max(at(24.0, 76.0), at(110.0, 132.0));
+            let window = Rect::from_min_max(at(10.0, 46.0), at(290.0, 214.0));
             let digits = painter.with_clip_rect(window);
             let way = if self.page >= self.before { 1.0 } else { -1.0 };
-            let rolling = self.page != self.before && roll < 1.0;
-            let old = rolling.then_some((self.before, -roll));
-            let new = (self.page, if rolling { 1.0 - roll } else { 0.0 });
-            for (page, off) in old.into_iter().chain([new]) {
+            for (page, off) in [(self.before, -roll), (self.page, 1.0 - roll)] {
+                if page == self.before && (roll >= 1.0 || self.page == self.before) && off < 0.0 {
+                    continue;
+                }
+                let off = if self.page == self.before { 0.0 } else { off };
                 digits.text(
-                    window.left_center() + vec2(0.0, off * way * window.height()),
-                    Align2::LEFT_CENTER,
+                    window.center() + vec2(0.0, off * way * window.height()),
+                    Align2::CENTER_CENTER,
                     format!("{:02}", page + 1),
-                    FontId::new(52.0 * k, semibold()),
-                    c.text,
+                    FontId::new(176.0 * k, semibold()),
+                    ink,
                 );
             }
             let n = self.brand.pages.len();
             painter.text(
-                at(276.0, 119.0),
-                Align2::RIGHT_CENTER,
-                format!("{}/{n}", self.page + 1),
-                FontId::monospace(12.0 * k),
-                c.muted,
+                at(22.0, 234.0),
+                Align2::LEFT_CENTER,
+                format!("{:02}/{n:02}", self.page + 1),
+                FontId::monospace(15.0 * k),
+                ink,
             );
             let part = |page: usize| (page + 1) as f32 / n as f32;
-            progress(
-                &painter,
-                Rect::from_min_max(at(24.0, 144.0), at(276.0, 147.0)),
+            let mut faded = painter.clone();
+            faded.multiply_opacity(show);
+            ticks(
+                &faded,
+                Rect::from_min_max(at(22.0, 250.0), at(278.0, 268.0)),
                 egui::lerp(part(self.before)..=part(self.page), roll),
+                k,
             );
         }
         sign
     }
 
-    /// The pages as rows of a list, below the number. The highlight travels between
-    /// them as it does in the apps' own lists.
-    fn page_rows(&mut self, ui: &Ui, sign: Rect, show: f32) -> Option<usize> {
-        let c = p();
-        let k = sign.width() / 300.0;
-        let rows = Rect::from_min_size(
-            sign.min + vec2(12.0, 164.0) * k,
-            vec2(276.0, 52.0 * self.brand.pages.len() as f32) * k,
-        );
-        let height = 52.0 * k;
-        let mut painter = ui.painter().clone();
-        painter.multiply_opacity(show);
-
-        let to = self.turning.map_or(self.page, |(to, _)| to) as f32 * height;
-        let dt = ui.input(|i| i.stable_dt.min(0.034));
-        let lift = match self.lift {
-            Some(l) if crate::motion(ui.ctx()).is_none_or(|m| m.list_lift) => l.step(to, dt),
-            _ => Lift::at(to),
-        };
-        self.lift = Some(lift);
-        if lift != Lift::at(to) {
-            ui.ctx().request_repaint();
-        }
-        let plate = Rect::from_min_size(rows.min + vec2(0.0, lift.y), vec2(rows.width(), height));
-        painter.rect_filled(plate, crate::RADIUS as f32, LIFT);
-
+    /// The pages as boxes with a picture, along the foot of the sign.
+    fn page_boxes(&self, ui: &Ui, sign: Rect, show: f32) -> Option<usize> {
         let mut go = None;
+        let k = sign.width() / 300.0;
+        let ink = crate::art::INK;
+        let heading_to = self.turning.map_or(self.page, |(to, _)| to);
+        let side = 76.0 * k;
         for (i, page) in self.brand.pages.iter().enumerate() {
             let r = Rect::from_min_size(
-                rows.min + vec2(0.0, i as f32 * height),
-                vec2(rows.width(), height),
+                sign.min + vec2(22.0 * k + i as f32 * (side + 14.0 * k), 290.0 * k),
+                vec2(side, side),
             );
-            let resp = ui.interact(r, Id::unique(("welcome-page", i)), Sense::click());
+            let hit = r.with_max_y(r.bottom() + 28.0 * k);
+            let resp = ui.interact(hit, Id::unique(("welcome-page", i)), Sense::click());
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, page.name.to_string())
             });
-            let idle = if resp.hovered() || resp.has_focus() {
-                c.accent
+            let here = i == heading_to;
+            let on = ui
+                .ctx()
+                .animate_bool_with_time(resp.id.with("on"), here, 0.15);
+            let hover = resp.hovered() || resp.has_focus();
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(show);
+            // Mixed rather than see-through, so overlapping shapes don't show.
+            let line = crate::art::PAPER.lerp_to_gamma(ink, if here || hover { 1.0 } else { 0.4 });
+            painter.rect_filled(r, 0.0, ink.gamma_multiply(on));
+            painter.rect_stroke(
+                r,
+                0.0,
+                egui::Stroke::new(2.0 * k, line),
+                egui::StrokeKind::Inside,
+            );
+            let (fg, bg) = if on > 0.5 {
+                (crate::art::PAPER, ink)
             } else {
-                c.text_dim
+                (line, crate::art::PAPER)
             };
-            // The text changes colour where the plate passes it.
-            for (clip, ink, paper) in [(r, idle, c.panel), (r.intersect(plate), ON_LIFT, LIFT)] {
-                let hidden = clip == r && plate.expand(0.5).contains_rect(r);
-                if !clip.is_positive() || (hidden && ink == idle) {
-                    continue;
-                }
-                let part = painter.with_clip_rect(clip);
-                let icon = Rect::from_center_size(
-                    pos2(r.left() + 26.0 * k, r.center().y),
-                    vec2(24.0, 24.0) * k,
-                );
-                page.icon.paint(&part, icon, ink, paper);
-                part.text(
-                    pos2(r.left() + 52.0 * k, r.center().y),
-                    Align2::LEFT_CENTER,
-                    page.name,
-                    FontId::proportional((14.0 * k).max(12.0)),
-                    ink,
-                );
-            }
+            page.icon.paint(&painter, r.shrink(12.0 * k), fg, bg);
+            painter.text(
+                pos2(r.left(), r.bottom() + 15.0 * k),
+                Align2::LEFT_CENTER,
+                page.name,
+                FontId::proportional((12.5 * k).max(10.5)),
+                ink.gamma_multiply(if here || hover { 1.0 } else { 0.7 }),
+            );
             if resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
@@ -408,7 +405,7 @@ impl Welcome {
         let foot_h = 72.0;
         let foot_top = sheet.bottom() - foot_h;
 
-        // The page, with triangles closing up over it.
+        // The page, with panels opening on it.
         let opening = self.page_clock - if self.page == self.before { 0.2 } else { 0.0 };
         if opening > 0.0 {
             let upper = sheet.with_max_y(foot_top);
@@ -437,12 +434,8 @@ impl Welcome {
                 Wall::new(r)
                     .part(upper)
                     .paint(&ui.painter().with_clip_rect(upper), |cell| match closing {
-                        Some(t) => cubic_out(((t - cell.along * 0.12) / 0.2).clamp(0.0, 1.0)),
-                        None => {
-                            1.0 - cubic_in_out(
-                                ((opening - cell.along * 0.22) / 0.36).clamp(0.0, 1.0),
-                            )
-                        }
+                        Some(t) => 1.0 - cubic_out(((t - cell.along * 0.1) / 0.13).clamp(0.0, 1.0)),
+                        None => cubic_in(((opening - cell.along * 0.18) / 0.24).clamp(0.0, 1.0)),
                     });
             }
         }
@@ -501,7 +494,7 @@ impl Welcome {
         let sign = self.sign(ui, r, SPLASH, cubic_in_out(settle));
         let show = ((settle - 0.6) / 0.4).clamp(0.0, 1.0);
         if show > 0.0 {
-            go = self.page_rows(ui, sign, show).or(go);
+            go = self.page_boxes(ui, sign, show).or(go);
         }
         if let Some(i) = go.filter(|i| self.turning.is_none() && *i != self.page) {
             self.turning = Some((i, 0.0));
@@ -510,11 +503,13 @@ impl Welcome {
         event
     }
 
-    /// Triangles cover the pages, then close up from the middle outwards with the
-    /// app behind them.
+    /// Panels swing shut over the pages, then turn away from the middle outwards
+    /// with the app behind them.
     fn open_up(&self, ctx: &egui::Context, r: Rect) {
-        let painter =
-            ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("welcome-wall")));
+        let painter = ctx.layer_painter(LayerId::new(
+            Order::Foreground,
+            Id::unique("welcome-panels"),
+        ));
         let covering = self.clock < COVER;
         let t = if covering {
             self.clock
@@ -523,22 +518,35 @@ impl Welcome {
         };
         Wall::new(r).paint(&painter, |cell| {
             if covering {
-                let start = (1.0 - cell.from_middle) * 0.2;
-                cubic_out(((t - start) / 0.32).clamp(0.0, 1.0))
+                let start = (1.0 - cell.from_middle) * 0.16;
+                1.0 - cubic_out(((t - start) / 0.22).clamp(0.0, 1.0))
             } else {
-                let start = cell.from_middle * 0.42 + cell.chance * 0.1;
-                1.0 - cubic_in_out(((t - start) / 0.46).clamp(0.0, 1.0))
+                let start = cell.from_middle * 0.32 + cell.chance * 0.1;
+                cubic_in(((t - start) / 0.32).clamp(0.0, 1.0))
             }
         });
     }
 }
 
-/// How far along something is, as a thin line that fills.
-pub(crate) fn progress(painter: &egui::Painter, r: Rect, done: f32) {
-    let c = p();
-    painter.rect_filled(r, 0.0, c.line_strong);
-    let done = r.with_max_x(r.left() + r.width() * done);
-    painter.rect_filled(done, 0.0, c.accent);
+/// How far along something is, as a row of ticks.
+pub(crate) fn ticks(painter: &egui::Painter, r: Rect, done: f32, k: f32) {
+    const N: usize = 32;
+    let ink = crate::art::INK;
+    let step = (r.width() - 3.0 * k) / (N - 1) as f32;
+    for i in 0..N {
+        let past = (i as f32 + 0.5) / N as f32 <= done;
+        let x = r.left() + i as f32 * step;
+        let (w, top, col) = if past {
+            (4.0 * k, r.top(), ink)
+        } else {
+            (1.5 * k, r.center().y, ink.gamma_multiply(0.45))
+        };
+        painter.rect_filled(
+            Rect::from_min_max(pos2(x, top), pos2(x + w, r.bottom())),
+            0.0,
+            col,
+        );
+    }
 }
 
 /// The heading and one-line introduction of a page.

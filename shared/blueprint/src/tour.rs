@@ -7,6 +7,7 @@
 use egui::emath::easing::cubic_out;
 use egui::{pos2, vec2, Color32, FontId, Id, Key, Order, Rect, RichText, Sense};
 
+use crate::art::{INK, PAPER};
 use crate::{p, semibold, Kind};
 
 pub struct Stop {
@@ -44,7 +45,7 @@ const MOVE: f32 = 0.3;
 const WIDTH: f32 = 340.0;
 const GAP: f32 = 14.0;
 /// Height of a note's head.
-const HEAD: f32 = 48.0;
+const HEAD: f32 = 62.0;
 
 impl Tour {
     pub fn new(stops: &'static [Stop]) -> Self {
@@ -141,7 +142,7 @@ impl Tour {
                     c.text_dim,
                     WIDTH - pad * 2.0,
                 );
-                let height = HEAD + 28.0 + text.size().y + 14.0 + 28.0;
+                let height = HEAD + pad * 2.0 + text.size().y + 14.0 + 28.0;
                 let note = place(screen, target, vec2(WIDTH, height))
                     .translate(vec2(16.0 * (1.0 - t), 0.0));
                 painter.rect(
@@ -151,33 +152,43 @@ impl Tour {
                     egui::Stroke::new(1.0, c.line_strong),
                     egui::StrokeKind::Inside,
                 );
-                // Its head: the stop's name, its place in the tour, and progress.
+                // Its head is a lit sign: the stop's number, name and progress.
                 let head = note.with_max_y(note.top() + HEAD);
+                painter.rect_filled(head, 0.0, PAPER);
+                painter.with_clip_rect(head).text(
+                    pos2(head.left() + 14.0, head.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:02}", n + 1),
+                    FontId::new(48.0, semibold()),
+                    INK,
+                );
+                let x = head.left() + 86.0;
                 painter.text(
-                    pos2(head.left() + pad, head.top() + 26.0),
+                    pos2(x, head.top() + 21.0),
                     egui::Align2::LEFT_CENTER,
                     stop.title,
-                    FontId::new(17.0, semibold()),
-                    c.text,
-                );
-                painter.text(
-                    pos2(head.right() - pad, head.top() + 26.0),
-                    egui::Align2::RIGHT_CENTER,
-                    format!("{}/{}", n + 1, parts.len()),
-                    FontId::monospace(12.0),
-                    c.muted,
+                    FontId::new(16.0, semibold()),
+                    INK,
                 );
                 let done = |n: usize| n as f32 / parts.len() as f32;
                 let before = done(self.before.min(parts.len()));
-                crate::welcome::progress(
+                crate::welcome::ticks(
                     &painter,
                     Rect::from_min_max(
-                        pos2(head.left() + pad, head.bottom() - 3.0),
-                        pos2(head.right() - pad, head.bottom()),
+                        pos2(x, head.top() + 38.0),
+                        pos2(head.right() - 62.0, head.top() + 50.0),
                     ),
                     egui::lerp(before..=done(n + 1), t),
+                    0.6,
                 );
-                let inner = note.with_min_y(head.bottom()).shrink2(vec2(pad, 14.0));
+                painter.text(
+                    pos2(head.right() - 14.0, head.top() + 44.0),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{:02}/{:02}", n + 1, parts.len()),
+                    FontId::monospace(11.0),
+                    INK,
+                );
+                let inner = note.with_min_y(head.bottom()).shrink(pad);
                 let text_h = text.size().y;
                 painter.galley(inner.min, text, c.text_dim);
 

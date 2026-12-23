@@ -329,8 +329,8 @@ pub fn plain_button(ui: &mut Ui, text: impl Into<RichText>) -> Response {
 const BLIND: Color32 = Color32::from_rgb(0x05, 0x09, 0x12);
 const HEM: Color32 = Color32::from_rgb(0x4A, 0x78, 0xA0);
 const HEM_HEIGHT: f32 = 4.0;
-pub(crate) const LIFT: Color32 = Color32::from_rgb(0xB9, 0xD5, 0xEC);
-pub(crate) const ON_LIFT: Color32 = Color32::from_rgb(0x07, 0x11, 0x1D);
+const LIFT: Color32 = Color32::from_rgb(0xB9, 0xD5, 0xEC);
+const ON_LIFT: Color32 = Color32::from_rgb(0x07, 0x11, 0x1D);
 const ROW: f32 = 26.0;
 /// How long a list takes to roll down, in seconds.
 const ROLL: f32 = 0.2;
@@ -340,19 +340,19 @@ const PULL: f32 = 28.0;
 /// The highlight of an open list. It travels between rows, and keeps its speed
 /// when it is sent somewhere else on the way.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Lift {
-    pub y: f32,
+struct Lift {
+    y: f32,
     speed: f32,
 }
 
 impl Lift {
-    pub fn at(y: f32) -> Self {
+    fn at(y: f32) -> Self {
         Lift { y, speed: 0.0 }
     }
 
     /// Travel towards `to` for `dt` seconds: it slows into its stop and never
     /// runs past it from a standstill.
-    pub fn step(self, to: f32, dt: f32) -> Self {
+    fn step(self, to: f32, dt: f32) -> Self {
         let off = self.y - to;
         let pull = (self.speed + PULL * off) * dt;
         let fade = (-PULL * dt).exp();

@@ -5,6 +5,10 @@ use egui::{pos2, Color32, Pos2, Rect, Shape, Stroke};
 
 use crate::{p, parallelogram};
 
+/// The lit face of a sign, and what is printed on it.
+pub(crate) const PAPER: Color32 = Color32::from_rgb(0xDD, 0xE9, 0xF3);
+pub(crate) const INK: Color32 = Color32::from_rgb(0x0B, 0x18, 0x2B);
+
 /// A small picture that says what a page is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pictogram {
@@ -317,8 +321,17 @@ impl Drawing {
         d
     }
 
-    /// Draw it into `rect` (a square), `t` of the way through (0..1).
-    pub fn paint(&self, painter: &egui::Painter, rect: Rect, t: f32) {
+    /// Draw it on a lit sign, into `rect` (a square), `t` of the way through (0..1).
+    pub fn paint_on_paper(&self, painter: &egui::Painter, rect: Rect, t: f32) {
+        // The accent is too pale to read on a light ground.
+        let accent = p().accent;
+        let on_paper = |col| {
+            if col == accent {
+                Color32::from_rgb(0x1D, 0x72, 0x9C)
+            } else {
+                col
+            }
+        };
         let k = rect.width() / 128.0;
         let place = |q: Pos2| rect.min + q.to_vec2() * k;
         for l in &self.lines {
@@ -345,7 +358,7 @@ impl Drawing {
                 }
             }
             let tip = pts.last().copied();
-            let stroke = Stroke::new(l.width * k, l.color);
+            let stroke = Stroke::new(l.width * k, on_paper(l.color));
             // Joined up properly once a closed shape is complete.
             if part >= 1.0 && l.pts.first() == l.pts.last() {
                 painter.add(Shape::closed_line(pts[1..].to_vec(), stroke));
@@ -362,7 +375,7 @@ impl Drawing {
                     s * 1.4,
                     s * 2.0,
                     s * 0.6,
-                    Color32::WHITE,
+                    INK,
                 );
             }
         }

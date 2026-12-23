@@ -16,6 +16,7 @@
 //! - [`mu`]: multiple units (`.mu.lua`), fixed train sets sold as one vehicle.
 //! - [`moddetails`]: a mod's name, description and creators, edited in place.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
+//! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
 //! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
@@ -38,6 +39,7 @@ pub mod msh;
 pub mod mtl;
 pub mod mu;
 pub mod names;
+pub mod panwell;
 pub mod path;
 pub mod scene;
 pub mod texture;

@@ -126,6 +126,12 @@ impl Done {
         }
         done
     }
+
+    /// Also undo these new files, which may be binary.
+    pub fn with_new(mut self, files: Vec<(PathBuf, Vec<u8>)>) -> Self {
+        self.created.extend(files);
+        self
+    }
 }
 
 /// Kinds this module will copy or rename.

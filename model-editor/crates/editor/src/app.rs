@@ -21,6 +21,7 @@ use crate::hub::{HubEvent, HubWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
+use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
@@ -93,6 +94,8 @@ pub struct App {
     file_op: Option<FileOpWindow>,
     /// The Edit model window (LODs, bounding box, nodes, materials, store group).
     model_edit: Option<ModelEditWindow>,
+    /// The Pan well window (cutting a recess into the roof).
+    pan_well: Option<PanWellWindow>,
     /// The Mod details window (name, description, creators).
     mod_details: Option<ModDetailsWindow>,
     /// The last copy or rename, for Undo.
@@ -183,6 +186,7 @@ impl App {
             last_swap: None,
             file_op: None,
             model_edit: None,
+            pan_well: None,
             mod_details: None,
             last_file_op: None,
             report: None,
@@ -238,6 +242,8 @@ impl App {
                         app.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
                     }
                 }
+            } else if arg == "--pan-well" {
+                app.run(Cmd::PanWell, &cc.egui_ctx);
             } else if arg == "--mod-details" {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--hub" {
@@ -398,6 +404,7 @@ impl App {
                             .into();
                 }
             }
+            Cmd::PanWell => self.open_pan_well(),
             Cmd::ToggleProblems => self.show_problems = !self.show_problems,
             Cmd::OpenInArtApp => self.open_in_art_app(),
             Cmd::Settings => {
@@ -682,6 +689,7 @@ impl App {
                     item(ui, Cmd::ExportMod, &mut cmd);
                     item(ui, Cmd::Validate, &mut cmd);
                     item(ui, Cmd::MakeIcons, &mut cmd);
+                    item(ui, Cmd::PanWell, &mut cmd);
                     item(ui, Cmd::OpenInArtApp, &mut cmd);
                     ui.separator();
                     item(ui, Cmd::Settings, &mut cmd);
@@ -2268,6 +2276,63 @@ impl App {
         }
     }
 
+    fn open_pan_well(&mut self) {
+        let Some(m) = self.model.as_ref().filter(|_| self.unit.is_none()) else {
+            self.status = "Open a vehicle model first, then cut a pan well into its roof.".into();
+            return;
+        };
+        let Ok(mdl) = &m.mdl else {
+            self.status = "This model can't be read, so its roof can't be cut.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then cut the copy.".into();
+            return;
+        }
+        crashlog::action(format!("pan well window: {}", m.file.display()));
+        self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
+    }
+
+    fn close_pan_well(&mut self) {
+        self.pan_well = None;
+        self.viewport.set_well_preview(None);
+        self.viewport.well = None;
+        self.viewport.well_input = None;
+    }
+
+    fn pan_well_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.pan_well.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file && self.unit.is_none())
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_pan_well();
+            return;
+        };
+        match w.show(
+            ctx,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            WellEvent::None => {}
+            WellEvent::Close => self.close_pan_well(),
+            WellEvent::Saved(done) => {
+                self.close_pan_well();
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                self.validate();
+            }
+        }
+    }
+
     fn model_edit_window(&mut self, ctx: &egui::Context) {
         let Some(w) = self.model_edit.as_mut() else {
             return;
@@ -2795,6 +2860,7 @@ impl eframe::App for App {
         self.deps_window(&ctx);
         self.file_op_window(&ctx);
         self.model_edit_window(&ctx);
+        self.pan_well_window(&ctx);
         self.mod_details_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {

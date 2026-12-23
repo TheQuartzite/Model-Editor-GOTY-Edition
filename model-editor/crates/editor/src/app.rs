@@ -2238,15 +2238,16 @@ if theme::button(ui, "Rename…")
                                         || (t.file.is_some() && self.selected_texture == t.file);
                                     let hover = format!(
                                         "{}\nClick to swap it for another file.",
-                                        t.file
-                                            .as_ref()
-                                            .map(|f| f.display().to_string())
-                                            .unwrap_or_else(|| "Not found".into())
+                                        match (&t.file, &t.doubt) {
+                                            (Some(f), _) => f.display().to_string(),
+                                            (None, Some(why)) => format!("Can't be checked: {why}"),
+                                            (None, None) => "Not found".into(),
+                                        }
                                     );
                                     let a = ui
                                         .selectable_label(sel, friendly_map_name(&t.map))
                                         .on_hover_text(&hover);
-                                    let col = if t.file.is_some() { theme::p().muted } else { theme::p().err };
+                                    let col = if t.file.is_some() || t.doubt.is_some() { theme::p().muted } else { theme::p().err };
                                     let b = ui
                                         .add(
                                             egui::Label::new(RichText::new(&t.path).monospace().color(col))
@@ -3224,6 +3225,8 @@ struct TexRow {
     /// Where that points, and the file if it was found.
     at: Option<Resolved>,
     file: Option<PathBuf>,
+    /// Not found, but why that may be no fault of the mod's.
+    doubt: Option<String>,
 }
 
 fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
@@ -3257,12 +3260,17 @@ fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
                                     .map(|(f, _)| f),
                             }
                         });
+                        let doubt = match (&file, &at) {
+                            (None, Some(at)) => ws.lookup_doubt(at),
+                            _ => None,
+                        };
                         TexRow {
                             map: t.map.to_string(),
                             sampler: t.sampler.to_string(),
                             path: t.path.to_string(),
                             at,
                             file,
+                            doubt,
                         }
                     })
                     .collect(),

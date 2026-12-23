@@ -146,7 +146,10 @@ fn source_file(src: &Source, content_path: &str) -> Option<PathBuf> {
     if p.is_file() {
         return Some(p);
     }
-    crate::archive::extract(&src.content, content_path)
+    match crate::archive::extract(&src.content, content_path) {
+        crate::archive::Extracted::File(p) => Some(p),
+        _ => None,
+    }
 }
 
 /// Loose files of a source by size, for finding binary files anywhere in it.

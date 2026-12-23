@@ -466,6 +466,42 @@ blend** colour, **dirt** and **rust** sliders, the **passenger/cargo** fill leve
 
 ![The Edit model window over the preview, with the new locators on](docs/screenshots/edit-model.png)
 
+### Parts: removing and adding
+
+**Parts…** above the open model (Tools menu, Ctrl+Shift+P) takes bits off a model and
+puts bits of other models on it. Click things in the 3D view; hold Shift for several.
+
+**Remove parts**
+
+- **Whole parts**: nodes of the model, such as a headlight unit. They go from the
+  other LODs too, along with their light sources and labels. A part that seats, axles
+  or doors refer to is emptied instead of removed, so nothing points at a missing name.
+- **Loose pieces**: something fused into a bigger mesh, as long as it isn't joined to
+  its surroundings. A copy of the mesh without the piece is written beside the model
+  (`msh/<name>_cutN.msh` and its `.blob`); the old mesh stays. This only cuts the LOD
+  on screen: pick another in the LOD box and cut there too.
+
+**Add parts**
+
+1. Choose any model of your mods, the Mod Hub or the game, or **This model** to
+   duplicate something.
+2. Tick the parts, e.g. headlights or shoe gear.
+3. Click the spot. A blue ghost shows where it lands; the numbers fine-tune it.
+   **Other side** and **Other end** add turned copies, with front/back light events
+   swapped to match. The part attaches to what you clicked, so shoe gear on a bogie
+   turns with it.
+
+Materials, animations and light sources come along. Parts are pointed at, not copied:
+a part from another mod makes that mod a dependency (added to `mod.json`), so ask its
+author before publishing. Every change is backed up and **Undo** in the status bar
+reverses it.
+
+Not possible yet: skinned or script-driven parts, true mirroring (copies are turned),
+and taking a fused piece out of another model.
+
+![Removing headlights](docs/screenshots/parts-remove.png)
+![Adding shoe gear to both bogies](docs/screenshots/parts-add.png)
+
 ### Mod details (name, description, creators)
 
 **Mod details…** above the Models list (or right-click a mod in the Mods list,
@@ -556,7 +592,8 @@ All problems are reported in one pass, errors first, each with file and line.
 model-editor/
   crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
-                        dependencies (deps.rs) and clean export (export.rs)
+                        dependencies (deps.rs), clean export (export.rs), removing and
+                        adding model parts (parts.rs)
   crates/crashlog/      verbose crash logs
   crates/tf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
@@ -600,8 +637,8 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
 
 ## Not done yet
 
-- `.msh`/`.msh.blob` are read for the preview but never written; repaints don't
-  change meshes. The layout (float attributes, a separate `uint32` index list per
+- `.msh`/`.msh.blob` are only written when a loose piece is cut out (see Parts), by
+  shortening the index lists. The game hasn't been seen loading such a mesh yet. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.
 - Icons: the store picture's size (512 × 288) is a guess, and the camera angles,

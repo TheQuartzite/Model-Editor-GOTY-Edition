@@ -123,7 +123,7 @@ fn mask(ws: &Workspace, model: &ModelLocation, material: &str) -> Option<Arc<Mas
     Some(Arc::new(Mask {
         width: t.width as usize,
         height: t.height as usize,
-        alpha: t.pixels.chunks_exact(4).map(|p| p[3]).collect(),
+        alpha: t.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
         seen,
     }))
     .filter(|m| !m.alpha.is_empty())

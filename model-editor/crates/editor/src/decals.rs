@@ -24,7 +24,7 @@ use tf3_formats::workspace::Workspace;
 use crate::theme;
 
 /// Longest side of the picture the preview shows while placing.
-const PREVIEW_SIDE: u32 = 1024;
+const PREVIEW_SIDE: u32 = 2048;
 
 pub enum DecalEvent {
     None,
@@ -38,6 +38,8 @@ pub enum DecalEvent {
 pub struct Drawn {
     /// Position, normal, uv per vertex.
     pub verts: Arc<Vec<f32>>,
+    /// The node each run of vertices lies on (so it moves with doors), and its length.
+    pub runs: Arc<Vec<(usize, usize)>>,
     pub picture: Arc<Rgba>,
     /// Changes whenever the picture does.
     pub picture_id: u64,
@@ -55,6 +57,7 @@ struct Editing {
     /// The decal the vertices below were made for.
     pressed: Option<Decal>,
     verts: Arc<Vec<f32>>,
+    runs: Arc<Vec<(usize, usize)>>,
     /// A new decal waiting to be put where the camera looks.
     unplaced: bool,
     keep_shape: bool,
@@ -230,6 +233,7 @@ impl DecalTool {
             decal,
             pressed: None,
             verts: Default::default(),
+            runs: Default::default(),
             keep_shape: true,
         });
         self.next_picture += 1;
@@ -299,6 +303,7 @@ impl DecalTool {
         if !e.unplaced && e.pressed.as_ref() != Some(&e.decal) {
             let cover = e.art.cover_for(e.decal.mirror);
             let mut v = Vec::new();
+            let mut runs = Vec::new();
             for f in e.decal.frames() {
                 for p in geom::press(&s.tris, &e.decal, &f, &cover) {
                     for i in 0..p.positions.len() {
@@ -306,9 +311,11 @@ impl DecalTool {
                         v.extend(p.normals[i]);
                         v.extend(p.uvs[i]);
                     }
+                    runs.push((p.node, p.positions.len()));
                 }
             }
             e.verts = Arc::new(v);
+            e.runs = Arc::new(runs);
             e.pressed = Some(e.decal.clone());
         }
     }
@@ -318,6 +325,7 @@ impl DecalTool {
         let e = self.editing.as_ref().filter(|e| !e.verts.is_empty())?;
         Some(Drawn {
             verts: e.verts.clone(),
+            runs: e.runs.clone(),
             picture: e.picture.clone(),
             picture_id: e.picture_id,
         })
@@ -332,8 +340,14 @@ impl DecalTool {
         view: &View,
         lod: usize,
         hidden: &HashSet<String>,
+        animated: bool,
     ) -> bool {
         self.update(ctx, lod, hidden);
+        // The surface is known at rest only, so doors have to be shut to move a decal.
+        if animated && self.editing.as_ref().is_some_and(|e| !e.unplaced) {
+            self.drag = None;
+            return false;
+        }
         let square = self.square;
         let (Some(e), Some(s)) = (&mut self.editing, &self.surface) else {
             return false;
@@ -421,8 +435,9 @@ impl DecalTool {
             self.drag = None;
         }
         if response.clicked() {
-            if let (Some(at), Some(h)) = (response.interact_pointer_pos(), &handles) {
-                if h.at(at).is_none() {
+            // No handles: part of the decal is behind the camera.
+            if let Some(at) = response.interact_pointer_pos() {
+                if handles.as_ref().is_none_or(|h| h.at(at).is_none()) {
                     if let Some((p, n)) = hit(at) {
                         (e.decal.center, e.decal.normal) = (p, n);
                     }
@@ -451,10 +466,18 @@ impl DecalTool {
     }
 
     /// The outline and handles, over the preview.
-    pub fn paint_handles(&self, ui: &egui::Ui, view: &View) {
+    pub fn paint_handles(&self, ui: &egui::Ui, view: &View, animated: bool) {
         let Some(e) = self.editing.as_ref().filter(|e| !e.unplaced) else {
             return;
         };
+        if animated {
+            hint(
+                ui,
+                view,
+                "Set Animation to None (at rest) to move the decal",
+            );
+            return;
+        }
         let painter = ui.painter().with_clip_rect(view.rect);
         let accent = theme::p().accent;
         for (i, f) in e.decal.frames().iter().enumerate() {
@@ -495,13 +518,7 @@ impl DecalTool {
         } else {
             "Drag to move · corner to scale · round handle to turn · click the model to put it there"
         };
-        painter.text(
-            view.visible.center_bottom() - egui::vec2(0.0, 12.0),
-            egui::Align2::CENTER_BOTTOM,
-            text,
-            egui::FontId::proportional(12.5),
-            theme::p().text_dim,
-        );
+        hint(ui, view, text);
     }
 
     /// The panel.
@@ -809,6 +826,17 @@ fn metres(v: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::DragValue<
         .speed(0.005)
         .range(range)
         .max_decimals(3)
+}
+
+/// A line at the bottom of the preview.
+fn hint(ui: &egui::Ui, view: &View, text: &str) {
+    ui.painter().with_clip_rect(view.rect).text(
+        view.visible.center_bottom() - egui::vec2(0.0, 12.0),
+        egui::Align2::CENTER_BOTTOM,
+        text,
+        egui::FontId::proportional(12.5),
+        theme::p().text_dim,
+    );
 }
 
 fn picture(art: &Art, mirror: bool) -> Arc<Rgba> {

@@ -614,8 +614,9 @@ impl Viewport {
         if let Some(cam) = self.camera.as_ref().filter(|_| !ctrl && !self.sun_drag) {
             let view_proj = self.view_proj(cam, rect);
             let v = decals::View::new(rect, ui.clip_rect(), view_proj, cam.eye());
+            let animated = self.anim.event.is_some();
             if let Some(t) = &mut self.decal_tool {
-                on_decal = t.interact(&ctx, &response, &v, self.lod, &self.hidden);
+                on_decal = t.interact(&ctx, &response, &v, self.lod, &self.hidden, animated);
             }
         }
         if response.drag_started_by(egui::PointerButton::Primary) {
@@ -821,7 +822,13 @@ impl Viewport {
                     }
                     h
                 }),
-                decal: decal.as_ref().map(|d| d.verts.clone()),
+                decal: decal.as_ref().map(|d| {
+                    let runs = d.runs.iter().map(|(node, n)| {
+                        let m = node_pose.as_ref().and_then(|p| p.get(*node));
+                        (m.copied().unwrap_or(IDENTITY_F32), *n)
+                    });
+                    (d.verts.clone(), runs.collect())
+                }),
                 label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
@@ -933,7 +940,7 @@ impl Viewport {
 
         if let (Some(t), Some(cam)) = (&self.decal_tool, &self.camera) {
             let v = decals::View::new(rect, ui.clip_rect(), self.view_proj(cam, rect), cam.eye());
-            t.paint_handles(ui, &v);
+            t.paint_handles(ui, &v, self.anim.event.is_some());
         }
         self.overlay(ui, rect);
         self.poll_icons(&ctx);
@@ -1709,6 +1716,9 @@ struct Reveal {
     band: f32,
 }
 
+/// Vertices, and a matrix and length per run of them.
+type DecalDraw = (Arc<Vec<f32>>, Vec<([f32; 16], usize)>);
+
 #[derive(Clone)]
 struct Frame {
     /// Brightness of sunlit surfaces (1 for the preview; icons are brighter,
@@ -1736,8 +1746,9 @@ struct Frame {
     hidden: Arc<std::collections::HashSet<String>>,
     /// Per label: where the playing animation has moved it. None hides labels.
     label_pose: Option<Arc<Vec<[f32; 16]>>>,
-    /// The decal being placed: position, normal, uv per vertex.
-    decal: Option<Arc<Vec<f32>>>,
+    /// The decal being placed: position, normal, uv per vertex, and where the
+    /// animation has moved each run of vertices.
+    decal: Option<DecalDraw>,
     /// Icons: clear to fully see-through instead of the background colour.
     see_through: bool,
     /// Icons: draw the recolour mask instead of the model's colours.
@@ -2759,7 +2770,7 @@ impl Renderer {
             gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
             glass.into_iter().for_each(|p| draw(p, (0.004, 0.98)));
             // The decal being placed: like a saved one, last so it's on top of glass.
-            if let (Some(v), Some((vao, vbo)), Some((tex, _))) =
+            if let (Some((v, runs)), Some((vao, vbo)), Some((tex, _))) =
                 (&f.decal, &self.decal, &self.decal_picture)
             {
                 gl.enable(glow::POLYGON_OFFSET_FILL);
@@ -2778,11 +2789,15 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_flip").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_alpha_min").as_ref(), 0.004);
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
-                gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &IDENTITY_F32);
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
                 gl.bind_vertex_array(Some(*vao));
-                gl.draw_arrays(glow::TRIANGLES, 0, (v.len() / 8) as i32);
+                let mut first = 0;
+                for (m, n) in runs {
+                    gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, m);
+                    gl.draw_arrays(glow::TRIANGLES, first, *n as i32);
+                    first += *n as i32;
+                }
                 gl.disable(glow::POLYGON_OFFSET_FILL);
                 gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
             }
@@ -3006,6 +3021,7 @@ unsafe fn upload_compressed(gl: &glow::Context, c: &Compressed) -> Result<glow::
         glow::TEXTURE_MAG_FILTER,
         glow::LINEAR as i32,
     );
+    anisotropic(gl);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
     gl.bind_texture(glow::TEXTURE_2D, None);
@@ -3018,6 +3034,21 @@ unsafe fn upload_compressed(gl: &glow::Context, c: &Compressed) -> Result<glow::
         ));
     }
     Ok(t)
+}
+
+/// Keep the bound texture sharp where it's seen at a slant, if the driver can.
+unsafe fn anisotropic(gl: &glow::Context) {
+    let ext = gl.supported_extensions();
+    if ext.contains("GL_EXT_texture_filter_anisotropic")
+        || ext.contains("GL_ARB_texture_filter_anisotropic")
+    {
+        let max = gl.get_parameter_f32(glow::MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+        gl.tex_parameter_f32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAX_ANISOTROPY_EXT,
+            max.clamp(1.0, 8.0),
+        );
+    }
 }
 
 /// Halve `img` (2x2 box filter) until both sides fit in `max`.
@@ -3081,6 +3112,7 @@ unsafe fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture
         glow::TEXTURE_MAG_FILTER,
         glow::LINEAR as i32,
     );
+    anisotropic(gl);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
     gl.bind_texture(glow::TEXTURE_2D, None);

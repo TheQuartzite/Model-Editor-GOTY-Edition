@@ -229,7 +229,7 @@ pub fn press(tris: &[Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piec
         .collect();
     match d.fit {
         Fit::Surface => press_surface(&near, d, frame, cover),
-        Fit::Sheet => press_sheet(&near, d, frame, cover).into_iter().collect(),
+        Fit::Sheet => press_sheet(&near, d, frame, cover),
     }
 }
 
@@ -255,7 +255,23 @@ fn clip(poly: &[Corner], axis: usize, sign: f32, at: f32) -> Vec<Corner> {
     out
 }
 
+/// The piece for `node`, added if it's the first on that node.
+fn piece_of(pieces: &mut Vec<Piece>, node: usize) -> &mut Piece {
+    let i = pieces
+        .iter()
+        .position(|p| p.node == node)
+        .unwrap_or_else(|| {
+            pieces.push(Piece {
+                node,
+                ..Default::default()
+            });
+            pieces.len() - 1
+        });
+    &mut pieces[i]
+}
+
 fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piece> {
+    let front = HeightMap::new(near, frame, d.reach, FRONT_CELLS, FRONT_CELLS);
     let mut pieces: Vec<Piece> = Vec::new();
     for t in near {
         let start: Vec<Corner> = (0..3).map(|i| (frame.local(t.p[i]), t.n[i])).collect();
@@ -277,6 +293,18 @@ fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec
             if poly.len() < 3 {
                 continue;
             }
+            // The wall behind a door mustn't show the decal once the door opens.
+            // Corners are drawn in a little: they often touch the next surface.
+            let n = poly.len() as f32;
+            let mid = scale(poly.iter().fold([0.0; 3], |a, c| add(a, c.0)), 1.0 / n);
+            let mut points: Vec<V3> = poly
+                .iter()
+                .map(|c| add(mid, scale(sub(c.0, mid), 0.95)))
+                .collect();
+            points.push(mid);
+            if front.covers(&points) {
+                continue;
+            }
             let corners: Vec<(V3, V3, [f32; 2])> = poly
                 .iter()
                 .map(|(l, n)| {
@@ -288,16 +316,7 @@ fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec
                     )
                 })
                 .collect();
-            let i = match pieces.iter().position(|p| p.node == t.node) {
-                Some(i) => i,
-                None => {
-                    pieces.push(Piece {
-                        node: t.node,
-                        ..Default::default()
-                    });
-                    pieces.len() - 1
-                }
-            };
+            let piece = piece_of(&mut pieces, t.node);
             for k in 1..corners.len() - 1 {
                 let (a, mut b, mut c) = (corners[0], corners[k], corners[k + 1]);
                 let area = cross(sub(b.0, a.0), sub(c.0, a.0));
@@ -309,7 +328,7 @@ fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec
                     std::mem::swap(&mut b, &mut c);
                 }
                 for v in [a, b, c] {
-                    pieces[i].corner(v.0, v.1, v.2);
+                    piece.corner(v.0, v.1, v.2);
                 }
             }
         }
@@ -318,67 +337,109 @@ fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec
     pieces
 }
 
+/// Squares along each side of the grid that tells what's in front.
+const FRONT_CELLS: usize = 96;
+/// Surface this far (metres) behind another one is hidden by it.
+const HIDDEN: f32 = 0.004;
 /// Squares along the longer side of a sheet.
 const SHEET_CELLS: f32 = 48.0;
 /// Grooves up to this wide (metres) are bridged.
 const BRIDGE: f32 = 0.06;
+/// A sheet isn't joined between two nodes over a step deeper than this (metres).
+const FLAP: f32 = 0.05;
 
-fn press_sheet(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Option<Piece> {
+/// The outermost surface seen through the decal, on a grid of points.
+struct HeightMap {
+    nx: usize,
+    ny: usize,
+    /// Per point: the height, or minus infinity where there's no surface.
+    h: Vec<f32>,
+    /// Per point: the node that surface belongs to.
+    owner: Vec<Option<usize>>,
+}
+
+impl HeightMap {
+    fn at(&self, x: usize, y: usize) -> usize {
+        y * (self.nx + 1) + x
+    }
+
+    fn new(near: &[&Tri], frame: &Frame, reach: f32, nx: usize, ny: usize) -> HeightMap {
+        let count = (nx + 1) * (ny + 1);
+        let mut m = HeightMap {
+            nx,
+            ny,
+            h: vec![f32::NEG_INFINITY; count],
+            owner: vec![None; count],
+        };
+        for t in near {
+            let l = t.p.map(|p| {
+                let l = frame.local(p);
+                [l[0] * nx as f32, l[1] * ny as f32, l[2]]
+            });
+            let lo = |k: usize| {
+                l.iter()
+                    .map(|v| v[k])
+                    .fold(f32::MAX, f32::min)
+                    .ceil()
+                    .max(0.0) as usize
+            };
+            let hi = |k: usize, n: usize| {
+                let far = l.iter().map(|v| v[k]).fold(f32::MIN, f32::max).floor();
+                if far < 0.0 {
+                    None
+                } else {
+                    Some((far as usize).min(n))
+                }
+            };
+            let (Some(x1), Some(y1)) = (hi(0, nx), hi(1, ny)) else {
+                continue;
+            };
+            let area = (l[1][0] - l[0][0]) * (l[2][1] - l[0][1])
+                - (l[2][0] - l[0][0]) * (l[1][1] - l[0][1]);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            for y in lo(1)..=y1 {
+                for x in lo(0)..=x1 {
+                    let (px, py) = (x as f32, y as f32);
+                    let edge = |a: V3, b: V3| {
+                        ((b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1])) / area
+                    };
+                    let w = [edge(l[1], l[2]), edge(l[2], l[0]), edge(l[0], l[1])];
+                    if w.iter().any(|v| *v < -1e-4) {
+                        continue;
+                    }
+                    let z = w[0] * l[0][2] + w[1] * l[1][2] + w[2] * l[2][2];
+                    if z.abs() <= reach && z > m.h[m.at(x, y)] {
+                        let i = m.at(x, y);
+                        m.h[i] = z;
+                        m.owner[i] = Some(t.node);
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    /// Whether every one of `points` (u, v, height) lies behind another surface.
+    fn covers(&self, points: &[V3]) -> bool {
+        let cell = |v: f32, n: usize| ((v * n as f32).max(0.0) as usize).min(n - 1);
+        points.iter().all(|p| {
+            let (x, y) = (cell(p[0], self.nx), cell(p[1], self.ny));
+            [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                .iter()
+                .all(|(x, y)| self.h[self.at(*x, *y)] > p[2] + HIDDEN)
+        })
+    }
+}
+
+fn press_sheet(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piece> {
     let step = (frame.width.max(frame.height) / SHEET_CELLS).max(0.005);
     let nx = (frame.width / step).ceil().max(1.0) as usize;
     let ny = (frame.height / step).ceil().max(1.0) as usize;
     let at = |x: usize, y: usize| y * (nx + 1) + x;
     let count = (nx + 1) * (ny + 1);
-    // The height of the outermost surface at every grid point.
-    let mut h = vec![f32::NEG_INFINITY; count];
-    let mut nodes: std::collections::BTreeMap<usize, usize> = Default::default();
-    for t in near {
-        let l = t.p.map(|p| {
-            let l = frame.local(p);
-            [l[0] * nx as f32, l[1] * ny as f32, l[2]]
-        });
-        let lo = |k: usize| {
-            l.iter()
-                .map(|v| v[k])
-                .fold(f32::MAX, f32::min)
-                .ceil()
-                .max(0.0) as usize
-        };
-        let hi = |k: usize, n: usize| {
-            let m = l.iter().map(|v| v[k]).fold(f32::MIN, f32::max).floor();
-            if m < 0.0 {
-                None
-            } else {
-                Some((m as usize).min(n))
-            }
-        };
-        let (Some(x1), Some(y1)) = (hi(0, nx), hi(1, ny)) else {
-            continue;
-        };
-        let area =
-            (l[1][0] - l[0][0]) * (l[2][1] - l[0][1]) - (l[2][0] - l[0][0]) * (l[1][1] - l[0][1]);
-        if area.abs() < 1e-9 {
-            continue;
-        }
-        for y in lo(1)..=y1 {
-            for x in lo(0)..=x1 {
-                let (px, py) = (x as f32, y as f32);
-                let edge = |a: V3, b: V3| {
-                    ((b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1])) / area
-                };
-                let w = [edge(l[1], l[2]), edge(l[2], l[0]), edge(l[0], l[1])];
-                if w.iter().any(|v| *v < -1e-4) {
-                    continue;
-                }
-                let z = w[0] * l[0][2] + w[1] * l[1][2] + w[2] * l[2][2];
-                if z.abs() <= d.reach && z > h[at(x, y)] {
-                    h[at(x, y)] = z;
-                    *nodes.entry(t.node).or_default() += 1;
-                }
-            }
-        }
-    }
-    let node = nodes.iter().max_by_key(|(_, n)| **n).map(|(k, _)| *k)?;
+    let HeightMap { h, owner, .. } = HeightMap::new(near, frame, d.reach, nx, ny);
     let r = ((BRIDGE * 0.5 / step).ceil() as usize).clamp(1, 6);
     // Closing: spread the high points, then pull back. Narrow dips and small holes
     // fill in, everything else keeps its height.
@@ -437,10 +498,19 @@ fn press_sheet(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Optio
         let p = add(frame.world([uv[0], uv[1], m]), scale(n, d.offset));
         (p, n, uv)
     };
-    let mut piece = Piece {
-        node,
-        ..Default::default()
+    // Bridged points belong to the closest surface.
+    let owner_near = |x: usize, y: usize| -> Option<usize> {
+        let (x0, x1) = (x.saturating_sub(r), (x + r).min(nx));
+        let (y0, y1) = (y.saturating_sub(r), (y + r).min(ny));
+        (y0..=y1)
+            .flat_map(|j| (x0..=x1).map(move |i| (i, j)))
+            .filter_map(|(i, j)| {
+                owner[at(i, j)].map(|o| (i.abs_diff(x).pow(2) + j.abs_diff(y).pow(2), o))
+            })
+            .min()
+            .map(|(_, o)| o)
     };
+    let mut pieces: Vec<Piece> = Vec::new();
     for y in 0..ny {
         for x in 0..nx {
             let (u0, u1) = (x as f32 / nx as f32, (x + 1) as f32 / nx as f32);
@@ -452,13 +522,30 @@ fn press_sheet(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Optio
             if !wanted || q.iter().any(|(x, y)| !h[at(*x, *y)].is_finite()) {
                 continue;
             }
+            // The node most of its corners lie on, so a door takes its part along.
+            let owners = q.map(|(x, y)| owner_near(x, y));
+            let Some(node) = owners
+                .iter()
+                .flatten()
+                .max_by_key(|o| owners.iter().filter(|p| **p == Some(**o)).count())
+            else {
+                continue;
+            };
+            // From a door down to a wall deeper in: a flap in the air once it opens.
+            let depth = q.map(|(x, y)| h[at(x, y)]);
+            let step = depth.iter().fold(f32::MIN, |a, v| a.max(*v))
+                - depth.iter().fold(f32::MAX, |a, v| a.min(*v));
+            if step > FLAP && owners.iter().any(|o| *o != Some(*node)) {
+                continue;
+            }
             let c = q.map(|(x, y)| point(x, y));
+            let piece = piece_of(&mut pieces, *node);
             for i in [0, 3, 2, 0, 2, 1] {
                 piece.corner(c[i].0, c[i].1, c[i].2);
             }
         }
     }
-    (!piece.positions.is_empty()).then_some(piece)
+    pieces
 }
 
 /// Pieces of one node as a mesh in that node's own space, each with its frame's
@@ -670,6 +757,44 @@ mod tests {
         assert!(p[0].positions.iter().all(|v| (v[1] + 1.503).abs() < 1e-4));
         for (t, n) in p[0].positions.chunks(3).zip(p[0].normals.chunks(3)) {
             assert!(dot(cross(sub(t[1], t[0]), sub(t[2], t[0])), n[0]) > 0.0);
+        }
+    }
+
+    /// Two flat layers of wall behind a door that covers x -0.5..0.5.
+    fn door_over_walls() -> Vec<Tri> {
+        let wall = |y: f32, x: f32, node: usize| {
+            quad([[-x, y, 0.], [x, y, 0.], [x, y, 3.], [-x, y, 3.]], node)
+        };
+        // The walls come first, as a body node before its doors does.
+        let mut t = wall(-1.3, 2.0, 1);
+        t.extend(wall(-1.4, 2.0, 1));
+        t.extend(wall(-1.5, 0.5, 2));
+        t
+    }
+
+    #[test]
+    fn a_decal_on_a_door_belongs_to_the_door_alone() {
+        for fit in [Fit::Surface, Fit::Sheet] {
+            let mut d = decal(fit);
+            d.center = [0.0, -1.5, 1.5];
+            (d.width, d.height) = (0.8, 0.4);
+            let p = press(&door_over_walls(), &d, &d.frames()[0], WHOLE);
+            let nodes: Vec<_> = p.iter().map(|p| p.node).collect();
+            assert_eq!(nodes, [2], "{fit:?}");
+            assert!((area(&p[0]) - 0.32).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_sheet_across_a_door_is_split() {
+        let mut d = decal(Fit::Sheet);
+        d.center = [0.5, -1.5, 1.5];
+        d.width = 1.0;
+        let p = press(&door_over_walls(), &d, &d.frames()[0], WHOLE);
+        assert_eq!(p.len(), 2);
+        for q in &p {
+            // The step itself takes one row of squares, about 2 cm.
+            assert!((area(q) - 0.5).abs() < 0.03, "{} {}", q.node, area(q));
         }
     }
 

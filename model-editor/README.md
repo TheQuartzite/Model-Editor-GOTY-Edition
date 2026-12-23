@@ -1,6 +1,6 @@
 # TF3 model editor
 
-A personal model editor for Transport Fever 3 reskins, built for Linux (Bazzite, Wayland).
+A personal model editor for Transport Fever 3 reskins, built for Linux (Bazzite, Wayland) and Windows.
 The goal is to turn "I want this vehicle in a new livery" into a few clicks, with every
 file TF3 needs written correctly the first time. TF3's official Model Editor stays
 installed alongside; nothing here replaces or touches it.
@@ -51,6 +51,22 @@ The icon is `flatpak/io.github.thequartzite.TF3ModelEditor.svg`. After changing 
 re-render the PNG sizes with
 `node packaging/icons/render-icons.js model-editor/flatpak/io.github.thequartzite.TF3ModelEditor.svg model-editor/crates/editor/assets/icon`
 from the repo root.
+
+## Windows
+
+Download `TF3-Model-Editor.exe` from the Releases page and run it; see the
+[main README](../README.md#download) for the first start. Differences from Linux:
+
+- Settings are in `%APPDATA%\tf3-model-editor`; crash logs, backups, autosaves and
+  unpacked game archives in `%LOCALAPPDATA%\tf3-model-editor`.
+- The game is found in every Steam library, and where GOG and Epic install by default.
+- For **Art app command** in Settings, **Browse…** picks the program, e.g. `Malen.org.exe`.
+- An update can't overwrite the running program, so the old one waits as
+  `TF3-Model-Editor.exe.old` until the next start.
+- The `tf3me` command line tool isn't in the download; build it with
+  `cargo build --release -p tf3me`.
+
+To build the `.exe` yourself: `packaging/windows/build-exe.sh model-editor` in Git Bash.
 
 ## Packed game files
 
@@ -134,11 +150,13 @@ it in Settings):
 | Native Linux (TF3 wiki) | `~/mod.io/common/10640/mods/` |
 | Older mod.io layout | `~/mod.io/10640/mods/` or `~/.local/share/mod.io/10640/mods/` |
 | Flatpak Steam | the same under `~/.var/app/com.valvesoftware.Steam/` |
+| Windows | `C:\Users\Public\mod.io\10640\mods\` |
 | Windows build under Proton | `…/steamapps/compatdata/3493540/pfx/drive_c/users/Public/mod.io/10640/mods/` |
 
 10640 is TF3's id on mod.io. Each mod sits in a folder named by its mod.io id; the
 editor finds `mod.json` in it or one or two folders down. Your own mods folder is
-found too, when none is set: `~/.local/share/Steam/userdata/<account>/3493540/local/mods`.
+found too, when none is set: `~/.local/share/Steam/userdata/<account>/3493540/local/mods`
+(on Windows, the same under the Steam folder, or `%APPDATA%\Transport Fever 3\mods` for GOG and Epic).
 
 Mod Hub mods also appear in the Livery Wizard's vehicle list, and references into
 them (`<id>::/...`) are checked by the validator. If you have an edited copy with the
@@ -396,14 +414,18 @@ model and cut to the shape of the surface underneath, live as you move it.
 - **Straight from the side** projects the picture level, so it stretches where the
   side curves into the roof. Untick it to wrap it around the curve.
 - A decal across a door is split, so the door takes its piece along when it opens.
+  To move a decal, set **Animation** back to **None (at rest)** first.
 
 **Save to the model** writes a thin mesh per LOD, a material and two textures
 (`decal_<name>…`) into the mod and adds them to the `.mdl`. Saved decals are listed in the
 panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
 
-These meshes haven't been checked in the game yet. If a decal flickers, raise
-**More → Gap**; if it is upside down, tick **Store the texture upside down**.
+The game is told to always use the texture at full resolution (no streaming), so
+decals stay sharp from further away. If a decal flickers, raise **More → Gap**; if
+it is upside down, tick **Store the texture upside down**. Decals made with 0.5.12
+get the sharper texture and the door fixes when they're saved again: **Change…**,
+then **Save to the model**.
 
 ![Placing a decal](docs/screenshots/decals.png)
 

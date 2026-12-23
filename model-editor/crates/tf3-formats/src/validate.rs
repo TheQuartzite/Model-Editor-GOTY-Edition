@@ -398,7 +398,7 @@ impl Ctx<'_> {
                             found
                                 .strip_prefix(&r)
                                 .ok()
-                                .map(|p| p.to_string_lossy().into_owned())
+                                .map(|p| p.to_string_lossy().replace('\\', "/"))
                         })
                         .unwrap_or_else(|| found.display().to_string());
                     let tf2 = how.contains("TF2");
@@ -660,11 +660,9 @@ impl Ctx<'_> {
                         .canonicalize()
                         .ok()
                         .and_then(|c| {
-                            file.canonicalize()
-                                .ok()?
-                                .strip_prefix(c)
-                                .ok()
-                                .map(|p| format!("content/{}", p.to_string_lossy()))
+                            file.canonicalize().ok()?.strip_prefix(c).ok().map(|p| {
+                                format!("content/{}", p.to_string_lossy().replace('\\', "/"))
+                            })
                         })
                         .unwrap_or_else(|| display.clone());
                     let line = if shown == display { Some(line) } else { None };

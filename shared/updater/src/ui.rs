@@ -4,8 +4,7 @@
 use std::path::PathBuf;
 
 use crate::{
-    open_in_browser, relaunch_requested, request_relaunch, running_appimage, Release, State,
-    Updater,
+    open_in_browser, relaunch_requested, request_relaunch, running_app, Release, State, Updater,
 };
 
 pub struct Updates {
@@ -23,8 +22,8 @@ pub struct Updates {
 
 impl Updates {
     /// Creates the updater and starts a quiet check in the background. When
-    /// automatic updates are on (the default) and the app runs from an
-    /// AppImage, a newer release is downloaded straight away and used from
+    /// automatic updates are on (the default) and the app is a released build
+    /// (an AppImage or a Windows .exe), a newer release is downloaded straight away and used from
     /// the next start. Set `TPF3_NO_UPDATE_CHECK=1` to skip the launch check.
     pub fn new(
         ctx: &egui::Context,
@@ -33,6 +32,7 @@ impl Updates {
         file_prefix: &'static str,
         current: &'static str,
     ) -> Self {
+        crate::clean_up();
         let tag_prefix: &'static str = Box::leak(format!("{app_key}-v").into_boxed_str());
         let mut u = Self {
             updater: Updater::new(tag_prefix, file_prefix, current),
@@ -97,7 +97,7 @@ impl Updates {
         if self.updater.poll() {
             match self.updater.state.clone() {
                 State::Available(r)
-                    if self.auto && r.asset.is_some() && running_appimage().is_some() =>
+                    if self.auto && r.asset.is_some() && running_app().is_some() =>
                 {
                     self.install(&ctx, r);
                 }
@@ -136,7 +136,7 @@ impl Updates {
                             r.version,
                             self.updater.current()
                         ));
-                        if r.asset.is_some() && running_appimage().is_some() {
+                        if r.asset.is_some() && running_app().is_some() {
                             if ui.button("Update and restart").clicked() {
                                 self.restart_when_installed = true;
                                 self.install(ctx, r.clone());
@@ -204,7 +204,7 @@ impl Updates {
             return;
         }
         let mut open = true;
-        let appimage = running_appimage().is_some();
+        let can_update = running_app().is_some();
         egui::Window::new("Updates")
             .open(&mut open)
             .collapsible(false)
@@ -234,7 +234,7 @@ impl Updates {
                                 .strong(),
                         );
                         ui.horizontal(|ui| {
-                            if appimage && r.asset.is_some() {
+                            if can_update && r.asset.is_some() {
                                 if ui.button("Update and restart").clicked() {
                                     self.restart_when_installed = true;
                                     self.install(ctx, r.clone());
@@ -277,7 +277,7 @@ impl Updates {
                     }
                 }
                 ui.add_space(6.0);
-                if appimage {
+                if can_update {
                     let mut auto = self.auto;
                     if ui
                         .checkbox(&mut auto, "Download and install updates automatically")
@@ -291,7 +291,7 @@ impl Updates {
                 } else {
                     ui.label(
                         egui::RichText::new(
-                            "This copy isn't an AppImage, so it can't update itself.",
+                            "This copy isn't a released build, so it can't update itself.",
                         )
                         .weak(),
                     );
@@ -319,10 +319,7 @@ fn fraction(done: u64, total: u64) -> f32 {
 
 /// While this file exists the app doesn't install updates by itself.
 fn off_marker(app_key: &str) -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let config = platform::config_dir()?;
     Some(
         config
             .join("model-editor-goty")

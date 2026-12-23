@@ -655,7 +655,7 @@ impl CutModel {
             }
         }
         if removed_triangles == 0 {
-            return Err("Nothing of the ticked parts is inside the well.".into());
+            return Err("Nothing of the ticked parts is inside the recess.".into());
         }
 
         let mut faces: Vec<(usize, [WellVert; 3])> = Vec::new();
@@ -2140,6 +2140,6 @@ fn own_material(
     );
     (
         text,
-        Some("The roof's material couldn't be used as a pattern, so the well has a plain PHYSICAL_NRML_MAP material. If it looks wrong in game, cut it again with the roof's own material.".into()),
+        Some("The roof's material couldn't be used as a pattern, so the recess has a plain PHYSICAL_NRML_MAP material. If it looks wrong in game, cut it again with the roof's own material.".into()),
     )
 }

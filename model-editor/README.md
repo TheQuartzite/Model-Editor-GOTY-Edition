@@ -390,13 +390,13 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 ![In-game icons window](docs/screenshots/icons.png)
 
-## Pan wells
+## Recess Cutter (pan wells)
 
-**Tools › Cut a recess into the roof (Pan well)** (Ctrl+Shift+W, or `--pan-well` on the
+**Tools › Recess Cutter** (Ctrl+Shift+W, or `--pan-well` on the
 command line) cuts a box-shaped recess into the open vehicle's roof. The model has
 to be in a mod you can edit; copy it there first if it isn't.
 
-![Pan well panel](docs/screenshots/pan-well.png)
+![Recess Cutter panel](docs/screenshots/pan-well.png)
 
 - **Place it in the 3D view.** It starts round the pantograph if a part is named
   so. Click the roof to move it, drag the outline, or drag its square handles to
@@ -410,28 +410,28 @@ to be in a mod you can edit; copy it there first if it isn't.
   you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.tga`). The
   material is a copy of the roof's, so it has the shape the game accepts for that
   vehicle. *Same as the roof* uses the roof's own materials and adds no textures.
-- **Choose a pantograph for it next** opens the Pantograph panel (below) once the well
-  is cut, and stands whichever you choose on the well's floor.
+- **Choose a pantograph for it next** opens the Pantograph tab (below) once the recess
+  is cut, and stands whichever you choose on its floor.
 - **Cut every LOD** cuts the simpler models for further away too, to the same floor.
 
 The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on) and the `.mdl`
 is pointed at them. The original meshes aren't changed, so liveries that share them
 keep their roof. **Undo** in the status bar takes it all back. A pantograph the
-vehicle already has isn't lowered into the well by itself: use **Edit… › Nodes** for
+vehicle already has isn't lowered into the recess by itself: use **Edit… › Nodes** for
 that.
 
 With its own texture the floor is two triangles and each wall one flat piece, and the
-roof is cut straight across at the well's ends and along its sides.
+roof is cut straight across at the recess's ends and along its sides.
 
-![A pantograph from another model in the well](docs/screenshots/pan-well-pantograph.png)
+![A pantograph from another model in the recess](docs/screenshots/pan-well-pantograph.png)
 
 Not confirmed yet: that TF3 loads a cut body mesh. (It does load the decals this
 editor writes.) Please try one in game before building on it.
 
 ## Pantographs
 
-**Tools › Add a pantograph** (Ctrl+Shift+G, or `--pantograph`) puts a pantograph from
-another vehicle on the open one.
+**Tools › Add or remove parts › Pantograph** (or `--pantograph`) puts a pantograph
+from another vehicle on the open one.
 
 1. **Choose a pantograph.** The list holds every vehicle of the game, your mods and
    the Mod Hub that has one. Click one to see it on the roof straight away; click
@@ -447,7 +447,7 @@ between (`pantographMin` and `pantographMax` in `metadata.transformatorConfig`),
 raised or lowered by as much as the pantograph was. Heights the model already has are
 kept. Not tried in game yet.
 
-![The Pantograph panel](docs/screenshots/pantograph.png)
+![The Pantograph tab](docs/screenshots/pantograph.png)
 
 ## The window
 
@@ -706,7 +706,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Livery Wizard | Ctrl+L |
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
-| Pan well / pantograph | Ctrl+Shift+W / Ctrl+Shift+G |
+| Recess Cutter | Ctrl+Shift+W |
 | Validate | F5 |
 | Show/hide problems | Ctrl+J |
 | Open texture in art app | Ctrl+E |

@@ -159,6 +159,8 @@ pub struct Viewport {
     pub decal_tool: Option<DecalTool>,
     /// Why icons can't be saved beside this model (game or Mod Hub files), if so.
     pub icons_read_only: Option<String>,
+    /// Emitters of the open Particles tab, drawn over the model.
+    pub emitters: Vec<view::EmitterMark>,
 }
 
 /// The plate in the preview's corner: the open model and how its mod validated.
@@ -359,6 +361,7 @@ impl Viewport {
             },
             decal_tool: None,
             icons_read_only: None,
+            emitters: Vec::new(),
         }
     }
 
@@ -853,7 +856,7 @@ if theme::button(ui, "Frame")
             let lines = self
                 .anim_scene
                 .as_ref()
-                .map(|sc| view::overlay_lines(&self.view, sc))
+                .map(|sc| view::overlay_lines(&self.view, sc, &self.emitters))
                 .unwrap_or_default();
             // Lights come on once the load animation has built the model.
             let lamps = if self.view.light_projection && reveal.is_none() {

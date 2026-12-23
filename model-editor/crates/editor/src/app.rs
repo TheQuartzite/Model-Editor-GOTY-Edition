@@ -259,10 +259,13 @@ impl App {
                     ..Default::default()
                 });
                 app.wizard = Some(Wizard::new(d, &app.ws));
-            } else if arg == "--edit-model" {
-                if let Some(m) = &app.model {
-                    if let Ok(mdl) = &m.mdl {
-                        app.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
+            } else if ["--edit-model", "--particles", "--all-values"].contains(&arg.as_str()) {
+                app.open_model_edit();
+                if let Some(w) = app.model_edit.as_mut() {
+                    match arg.as_str() {
+                        "--particles" => w.open_particles(),
+                        "--all-values" => w.open_values(),
+                        _ => {}
                     }
                 }
             } else if arg == "--decals" || arg.starts_with("--decals=") {
@@ -424,6 +427,7 @@ impl App {
                     self.wizard = Some(Wizard::new(d, &self.ws));
                 }
             }
+            Cmd::ModelDetails => self.open_model_edit(),
             Cmd::ModDetails => match self.mod_root.clone() {
                 Some(r) => self.open_mod_details(&r),
                 None => self.status = "Open a mod first to edit its name and description.".into(),
@@ -729,6 +733,7 @@ impl App {
                 });
                 theme::menu(ui, "Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
+                    item(ui, Cmd::ModelDetails, &mut cmd);
                     item(ui, Cmd::Decals, &mut cmd);
                     item(ui, Cmd::ModDetails, &mut cmd);
                     item(ui, Cmd::Dependencies, &mut cmd);
@@ -1827,11 +1832,7 @@ if theme::button(ui, "Add mods folder…")
             self.open_decals();
         }
         if open_edit {
-            if let Some(m) = &self.model {
-                if let Ok(mdl) = &m.mdl {
-                    self.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
-                }
-            }
+            self.open_model_edit();
         }
         self.model_summary_body(ui, pending, editable);
     }
@@ -1875,12 +1876,21 @@ if theme::button(ui, "Rename…")
                         *pending = Some((Op::Copy, m.file.clone()));
                     }
                     if theme::button(ui, "Edit…")
-                        .on_hover_text("LOD distances, bounding box, node transforms, material order and type, Vehicle Store group")
+                        .on_hover_text("Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+Shift+G)")
                         .clicked()
                     {
                         *open_edit = true;
                     }
 });
+                });
+            } else if m.mdl.is_ok() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::button(ui, "Details…")
+                        .on_hover_text("Look at this model's name, years, power, capacity, particles and every other value (Ctrl+Shift+G). It can't be changed here.")
+                        .clicked()
+                    {
+                        *open_edit = true;
+                    }
                 });
             }
         });
@@ -2528,6 +2538,30 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Open the Edit model window on the open model, or only to look if it can't be
+    /// changed.
+    fn open_model_edit(&mut self) {
+        let Some(m) = &self.model else {
+            self.status = "Open a model first to edit its details.".into();
+            return;
+        };
+        let Ok(mdl) = &m.mdl else {
+            self.status = "This model can't be read, so its details can't be edited.".into();
+            return;
+        };
+        if self
+            .model_edit
+            .as_ref()
+            .is_some_and(|w| w.file == m.file && w.is_dirty())
+        {
+            return;
+        }
+        let read_only = (!self.editable_model()).then(|| {
+            "this model is in the game, the Mod Hub or a packed mod, which the editor never changes. Copy it into your own mod to edit it.".to_string()
+        });
+        self.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl, read_only));
+    }
+
     fn model_edit_window(&mut self, ctx: &egui::Context) {
         let Some(w) = self.model_edit.as_mut() else {
             return;
@@ -2549,8 +2583,15 @@ if theme::button(ui, "Rename…")
         ) {
             EditEvent::None => {}
             EditEvent::Close => self.model_edit = None,
-            EditEvent::Written(status) => {
-                self.status = status;
+            ev @ (EditEvent::Written(_) | EditEvent::Saved(_)) => {
+                match ev {
+                    EditEvent::Written(status) => self.status = status,
+                    EditEvent::Saved(done) => {
+                        self.status = done.message.clone();
+                        self.last_file_op = Some(done);
+                    }
+                    _ => {}
+                }
                 self.after_file_change(None);
                 if let (Some(w), Some(Ok(mdl))) = (
                     self.model_edit.as_mut(),
@@ -3145,6 +3186,11 @@ impl eframe::App for App {
         self.deps_window(&ctx);
         self.file_op_window(&ctx);
         self.model_edit_window(&ctx);
+        self.viewport.emitters = self
+            .model_edit
+            .as_mut()
+            .map(|w| w.marks())
+            .unwrap_or_default();
         self.mod_details_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {

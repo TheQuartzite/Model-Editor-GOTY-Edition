@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/tf3-formats", "crates/crashlog", "crates/tf3me", "crates/editor"]
 
 [workspace.package]
-version = "0.5.20"
+version = "0.5.27"
 edition = "2021"
 license = "MIT"
 

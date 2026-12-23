@@ -14,6 +14,9 @@
 //! - [`deps`]: the mods a mod needs, found on this machine (and what they need).
 //! - [`export`]: a clean copy of a mod without the files it borrowed from them.
 //! - [`mu`]: multiple units (`.mu.lua`), fixed train sets sold as one vehicle.
+//! - [`mdl_details`]: a model's name, years, price, power, capacity and so on, edited in place.
+//! - [`mdl_tree`]: any value in a model, set, added or removed by its place in the file.
+//! - [`particles`]: a model's particle emitters (`metadata.particleSystem`).
 //! - [`moddetails`]: a mod's name, description and creators, edited in place.
 //! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
@@ -31,7 +34,9 @@ pub mod fileops;
 pub mod livery;
 pub mod lua;
 pub mod mdl;
+pub mod mdl_details;
 pub mod mdl_edit;
+pub mod mdl_tree;
 pub mod moddetails;
 pub mod model_checks;
 pub mod modio;
@@ -40,6 +45,7 @@ pub mod msh;
 pub mod mtl;
 pub mod mu;
 pub mod names;
+pub mod particles;
 pub mod path;
 pub mod scene;
 pub mod texture;

@@ -32,13 +32,24 @@ pub fn set_field(edits: &mut Edits, src: &str, table: &Node, key: &str, value: &
         edits.replace(old.span, value);
         return;
     }
-    insert_field(edits, src, table.span, key, value);
+    insert_field(edits, src, table, key, value);
 }
 
-fn insert_field(edits: &mut Edits, src: &str, table_span: Span, key: &str, value: &str) {
-    // table_span covers `{ ... }`; insert before the final `}`.
-    let close = table_span.end.saturating_sub(1);
-    let before = src[table_span.start..close].trim_end();
+fn insert_field(edits: &mut Edits, src: &str, table: &Node, key: &str, value: &str) {
+    let Span { start, end } = table.span;
+    // table.span covers `{ ... }`; insert before the final `}`.
+    let close = end.saturating_sub(1);
+    let last_value = table
+        .as_table()
+        .and_then(|t| t.entries.last())
+        .map_or(start + 1, |e| e.value.span.end);
+    if src[last_value..close].contains("--") {
+        // A comment sits at the end: text put after it could become part of it.
+        let at = start + 1;
+        edits.replace(Span { start: at, end: at }, format!(" {key} = {value},"));
+        return;
+    }
+    let before = src[start..close].trim_end();
     let last = before.chars().last().unwrap_or('{');
     if last == '{' || last == ',' || last == ';' {
         edits.replace(
@@ -50,7 +61,7 @@ fn insert_field(edits: &mut Edits, src: &str, table_span: Span, key: &str, value
         );
     } else {
         // Straight after the last value, so the comma sits where it belongs.
-        let at = table_span.start + before.len();
+        let at = start + before.len();
         edits.replace(Span { start: at, end: at }, format!(", {key} = {value}"));
     }
 }
@@ -65,15 +76,29 @@ pub fn remove_field(edits: &mut Edits, src: &str, table: &Node, key: &str) {
     let Some(eq) = head.trim_end().strip_suffix('=') else {
         return;
     };
-    let key_end = eq.trim_end().len();
-    let start = src[..key_end]
-        .rfind(['{', ',', ';'])
-        .map_or(key_end, |i| i + 1);
+    let head = eq.trim_end();
+    let mut start = if head.ends_with(']') {
+        head.rfind('[').unwrap_or(head.len())
+    } else {
+        head.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            .len()
+    };
     let mut end = old.span.end;
     let rest = &src[end..];
     let trimmed = rest.trim_start();
     if trimmed.starts_with(',') || trimmed.starts_with(';') {
         end += rest.len() - trimmed.len() + 1;
+    }
+    // A line of its own goes with its line break, but one shared with other
+    // values must not join a comment on the line above.
+    let line_ends = src[end..]
+        .trim_start_matches([' ', '\t', '\r'])
+        .starts_with('\n');
+    if line_ends {
+        start = src[..start].trim_end_matches([' ', '\t']).len();
+        if src[..start].ends_with('\n') {
+            start = src[..start - 1].trim_end_matches('\r').len();
+        }
     }
     edits.replace(Span { start, end }, "");
 }

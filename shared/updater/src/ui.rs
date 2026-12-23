@@ -91,24 +91,29 @@ impl Updates {
         }
     }
 
-    /// Call once per frame, before the central panel.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    /// Moves a check or download along. Call every frame, also when something
+    /// hides the banner, or updates wait until it has gone.
+    pub fn poll(&mut self, ctx: &egui::Context) {
         if self.updater.poll() {
             match self.updater.state.clone() {
                 State::Available(r)
                     if self.auto && r.asset.is_some() && running_app().is_some() =>
                 {
-                    self.install(&ctx, r);
+                    self.install(ctx, r);
                 }
                 State::Installed { .. } if self.restart_when_installed => {
                     self.restart_when_installed = false;
-                    self.restart(&ctx);
+                    self.restart(ctx);
                 }
                 State::Failed(_) => self.restart_when_installed = false,
                 _ => {}
             }
         }
+    }
+
+    /// Call once per frame, before the central panel.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         self.banner(ui, &ctx);
         self.window(&ctx);
     }

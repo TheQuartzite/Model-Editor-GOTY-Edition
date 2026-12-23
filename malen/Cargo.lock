@@ -592,6 +592,7 @@ name = "blueprint"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "serde",
 ]
 
 [[package]]
@@ -3930,7 +3931,7 @@ dependencies = [
 
 [[package]]
 name = "tf3-formats"
-version = "0.5.10"
+version = "0.5.15"
 dependencies = [
  "bcdec_rs",
  "image",

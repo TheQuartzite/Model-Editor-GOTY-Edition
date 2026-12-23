@@ -248,7 +248,7 @@ drop the pixels their alpha switches off.
   shows where the sun is and has **Reset sun**.
 - **Load animation:** a freshly opened model sweeps in as a wireframe, then its
   surfaces build over it (about a second). Reloads after a save don't replay it.
-  Turn it off in *Options › Graphics*.
+  Turn it off in *Options › Graphics* or *Settings › Embellishments*.
 
   ![Load animation](docs/screenshots/load-animation.gif)
 - **LOD:** pick any LOD from the list at the top.
@@ -379,6 +379,22 @@ slots) on the left, details in the middle, problems at the bottom. Clicking a
 problem's file opens that model. Selecting a material shows its textures by plain
 name. Select one and press Ctrl+E to open it in your art app (set the command in
 Settings).
+
+### Embellishments
+
+*Settings › Embellishments* has a switch for every animation. Changes show at once
+and are saved as you click; none of them changes what the editor does.
+
+- **Buttons:** a glint when you point at one, an outline when you click, or the
+  earlier slanted stripes in place of both.
+- **Lists and panels:** the highlight moves to the row you pick, the Detail panel's
+  lines fade in from the top, a sweep across changed panels (off to begin with),
+  the sliding STATUS tag, and a flash on the results when Validate finishes.
+- **3D preview:** the wireframe phase, the name plate (model name, contents, and how
+  the whole mod last validated) and a ring that passes behind a loaded model (off to
+  begin with). **Play model loading** shows them again.
+
+![Embellishments](docs/screenshots/embellishments.png)
 
 ### Swapping a material's textures
 

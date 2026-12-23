@@ -10,6 +10,7 @@ mod commands;
 mod config;
 mod deps_window;
 mod desktop;
+mod embellish;
 mod file_ops;
 mod hub;
 mod icons;

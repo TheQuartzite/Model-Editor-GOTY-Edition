@@ -174,6 +174,25 @@ fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Si
 
     // Keyboard focus shows the same as the pointer.
     let hovered = enabled && (resp.hovered() || resp.has_focus());
+    let lit = sweep(ui, rect, &resp, hovered, kind);
+    let col = match kind {
+        Kind::Primary => c.on_accent,
+        Kind::Normal if !enabled => c.muted.gamma_multiply(0.7),
+        Kind::Normal => c.text_dim.lerp_to_gamma(Color32::WHITE, lit),
+    };
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, col);
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Lights up something that can be clicked: triangles cross it when the pointer
+/// arrives or it is clicked. Returns how lit it is (0..1), for its text.
+pub(crate) fn sweep(ui: &Ui, rect: Rect, resp: &Response, hovered: bool, kind: Kind) -> f32 {
+    let ctx = ui.ctx().clone();
     let m = motion(&ctx).unwrap_or(Motion::NONE);
     let now = ctx.input(|i| i.time);
     let id = resp.id.with("sweep");
@@ -216,18 +235,7 @@ fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Si
         ui.painter()
             .rect_filled(rect, CORNER, highlight.gamma_multiply(lit));
     }
-    let col = match kind {
-        Kind::Primary => c.on_accent,
-        Kind::Normal if !enabled => c.muted.gamma_multiply(0.7),
-        Kind::Normal => c.text_dim.lerp_to_gamma(Color32::WHITE, lit),
-    };
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, col);
-    if enabled {
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+    lit
 }
 
 /// Where a triangle's size is in its life: 0 closed, 1 fully open. `front` is
@@ -260,10 +268,12 @@ fn triangles(ui: &Ui, r: Rect, t: f32, mirrored: bool, highlight: Color32, ahead
             highlight,
         );
     }
-    let side = h / 2.0;
+    // Buttons fit two rows; taller things get more of the same size.
+    let rows = ((h / 16.0).round() as usize).max(2);
+    let side = h / rows as f32;
     let front = t * (w + 90.0);
     for (col, passing) in [(highlight, false), (ahead, true)] {
-        for row in 0..2 {
+        for row in 0..rows {
             for i in 0..=((w + side) / (side / 2.0)) as usize {
                 let mid = i as f32 * side / 2.0;
                 let z = opened(front, mid);
@@ -319,8 +329,8 @@ pub fn plain_button(ui: &mut Ui, text: impl Into<RichText>) -> Response {
 const BLIND: Color32 = Color32::from_rgb(0x05, 0x09, 0x12);
 const HEM: Color32 = Color32::from_rgb(0x4A, 0x78, 0xA0);
 const HEM_HEIGHT: f32 = 4.0;
-const LIFT: Color32 = Color32::from_rgb(0xB9, 0xD5, 0xEC);
-const ON_LIFT: Color32 = Color32::from_rgb(0x07, 0x11, 0x1D);
+pub(crate) const LIFT: Color32 = Color32::from_rgb(0xB9, 0xD5, 0xEC);
+pub(crate) const ON_LIFT: Color32 = Color32::from_rgb(0x07, 0x11, 0x1D);
 const ROW: f32 = 26.0;
 /// How long a list takes to roll down, in seconds.
 const ROLL: f32 = 0.2;
@@ -330,19 +340,19 @@ const PULL: f32 = 28.0;
 /// The highlight of an open list. It travels between rows, and keeps its speed
 /// when it is sent somewhere else on the way.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Lift {
-    y: f32,
+pub(crate) struct Lift {
+    pub y: f32,
     speed: f32,
 }
 
 impl Lift {
-    fn at(y: f32) -> Self {
+    pub fn at(y: f32) -> Self {
         Lift { y, speed: 0.0 }
     }
 
     /// Travel towards `to` for `dt` seconds: it slows into its stop and never
     /// runs past it from a standstill.
-    fn step(self, to: f32, dt: f32) -> Self {
+    pub fn step(self, to: f32, dt: f32) -> Self {
         let off = self.y - to;
         let pull = (self.speed + PULL * off) * dt;
         let fade = (-PULL * dt).exp();

@@ -6,6 +6,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod art_app;
 mod commands;
 mod config;
 mod deps_window;
@@ -23,6 +24,7 @@ mod theme;
 mod unit_panel;
 mod view;
 mod viewport;
+mod welcome;
 mod wizard;
 
 fn main() -> eframe::Result {

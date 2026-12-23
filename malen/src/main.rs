@@ -22,6 +22,7 @@ mod settings;
 mod shapes;
 mod text;
 mod text_tool;
+mod welcome;
 mod wrap;
 
 use std::path::PathBuf;

@@ -1,7 +1,7 @@
 # Model Editor GOTY Edition
 
 Home-made tools for reskinning Transport Fever 3 on Linux (built and used on
-Bazzite, Wayland). Both apps are written in Rust and share one look.
+Bazzite, Wayland) and Windows. Both apps are written in Rust and share one look.
 
 | App | What it does |
 |---|---|
@@ -9,6 +9,18 @@ Bazzite, Wayland). Both apps are written in Rust and share one look.
 | [Malen.org](malen/) | A Paint.NET-style image editor tuned for TF3 textures: DDS and TGA in and out, layers, visible alpha, and a view of the texture on its 3D model. |
 
 ![TF3 Model Editor](model-editor/docs/screenshots/3d-preview.png)
+
+## Download
+
+Get both apps from the [Releases page](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/releases).
+After that they update themselves.
+
+- **Linux:** the `.AppImage`. Make it executable (`chmod +x`), or open it with
+  Gear Lever.
+- **Windows 10 and 11:** the `.exe`. There's nothing to install: keep it in a
+  folder of your own, such as `Documents\TF3 tools` (not Program Files, or it
+  can't update itself). The first time, Windows may say it "protected your PC"
+  because the file isn't signed: choose **More info**, then **Run anyway**.
 
 Each app's folder has its own README with install steps and details. These are
 personal tools, shared as they are; TF3's official Model Editor is still needed

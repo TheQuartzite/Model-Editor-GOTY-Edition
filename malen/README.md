@@ -1,6 +1,6 @@
 # Malen.org
 
-A small image editor for Linux with a familiar Paint.NET-style layout,
+A small image editor for Linux and Windows with a familiar Paint.NET-style layout,
 tuned for one job: making and editing Transport Fever 3 textures.
 
 Enough to do a whole reskin start to finish: open a game texture, recolour it on layers, edit its alpha, and save it back
@@ -27,6 +27,13 @@ malen/flatpak/build-flatpak.sh
 
 The Flatpak can read and write anywhere in your home folder and on drives
 under `/run/media`, so mod folders and the Steam library just work.
+
+## Windows
+
+Download `Malen.org.exe` from the Releases page and run it; see the
+[main README](../README.md#download) for the first start. Crash logs go to
+`%LOCALAPPDATA%\malen`. To build it yourself: `packaging/windows/build-exe.sh malen`
+in Git Bash.
 
 ## What it does
 

@@ -1,5 +1,6 @@
 //! Settings, saved to `~/.config/tf3-model-editor/config.json`, and the state
 //! folders (autosave, backups, crash logs) under `~/.local/state/tf3-model-editor/`.
+//! On Windows: `%APPDATA%` and `%LOCALAPPDATA%`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,21 +43,17 @@ pub struct Config {
     pub app_menu_declined: bool,
 }
 
-fn xdg(var: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(fallback)))
-        .unwrap_or_else(std::env::temp_dir)
+fn app_dir(base: Option<PathBuf>) -> PathBuf {
+    base.unwrap_or_else(std::env::temp_dir)
         .join("tf3-model-editor")
 }
 
 pub fn config_path() -> PathBuf {
-    xdg("XDG_CONFIG_HOME", ".config").join("config.json")
+    app_dir(platform::config_dir()).join("config.json")
 }
 
 pub fn state_dir() -> PathBuf {
-    xdg("XDG_STATE_HOME", ".local/state")
+    app_dir(platform::state_dir())
 }
 
 pub fn autosave_path() -> PathBuf {
@@ -78,9 +75,9 @@ impl Config {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         if cfg.game_dir.is_none() {
-            cfg.game_dir = detect_game_dir();
+            cfg.game_dir = platform::home().and_then(|h| tf3_formats::modio::detect_game_dir(&h));
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = platform::home();
         if cfg.mods_dirs.is_empty() {
             if let Some(h) = &home {
                 cfg.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(h);
@@ -129,8 +126,7 @@ impl Config {
         if let Some(d) = named {
             return Some(d.clone());
         }
-        let home = std::env::var_os("HOME")?;
-        tf3_formats::modio::detect_staging_dirs(Path::new(&home))
+        tf3_formats::modio::detect_staging_dirs(&platform::home()?)
             .into_iter()
             .find(ok)
     }
@@ -163,20 +159,6 @@ impl Config {
         self.recent.insert(0, p.to_path_buf());
         self.recent.truncate(10);
     }
-}
-
-/// Look in the usual Steam locations on Linux (native and Flatpak Steam).
-pub fn detect_game_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    for root in tf3_formats::modio::steam_roots(&home) {
-        for name in ["Transport Fever 3", "TransportFever3"] {
-            let dir = root.join("steamapps/common").join(name);
-            if dir.join("base/content").is_dir() {
-                return Some(dir);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

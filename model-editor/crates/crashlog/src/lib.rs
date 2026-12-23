@@ -33,11 +33,7 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
 /// Default folder for crash logs.
 pub fn default_dir() -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(std::env::temp_dir);
+    let state = platform::state_dir().unwrap_or_else(std::env::temp_dir);
     state.join("tf3-model-editor").join("crashes")
 }
 
@@ -164,7 +160,39 @@ fn render(s: &State, message: &str, location: &str, backtrace: &str) -> String {
     o
 }
 
+/// Windows version and graphics cards, from the registry.
+#[cfg(windows)]
+pub fn system_details() -> Vec<(&'static str, String)> {
+    use platform::registry::machine_string;
+    const VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    const DISPLAYS: &str =
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    let version = |name| machine_string(VERSION, name).unwrap_or_default();
+    // Windows 11 still calls itself "Windows 10" here; the build number tells.
+    let mut out = vec![
+        (
+            "os",
+            format!(
+                "{} {} build {}",
+                version("ProductName"),
+                version("DisplayVersion"),
+                version("CurrentBuild")
+            ),
+        ),
+        ("arch", std::env::consts::ARCH.to_string()),
+    ];
+    for i in 0..8 {
+        let key = format!("{DISPLAYS}\\{i:04}");
+        if let Some(card) = machine_string(&key, "DriverDesc") {
+            let driver = machine_string(&key, "DriverVersion").unwrap_or_default();
+            out.push(("gpu", format!("{card} driver {driver}")));
+        }
+    }
+    out
+}
+
 /// OS, kernel, display server, sandbox and GPU, as far as they can be read.
+#[cfg(not(windows))]
 pub fn system_details() -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let os = fs::read_to_string("/etc/os-release")
@@ -202,6 +230,7 @@ pub fn system_details() -> Vec<(&'static str, String)> {
     out
 }
 
+#[cfg(not(windows))]
 fn gpus() -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir("/sys/class/drm") else {
@@ -324,6 +353,11 @@ mod tests {
         assert!(text.contains("last 200 actions"));
         assert!(text.contains("step 204") && !text.contains("step 4\n"));
         assert!(text.contains("== backtrace"));
-        assert!(text.contains("display: session="));
+        let system = if cfg!(windows) {
+            "os: Windows"
+        } else {
+            "display: session="
+        };
+        assert!(text.contains(system));
     }
 }

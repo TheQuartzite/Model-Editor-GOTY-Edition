@@ -317,7 +317,11 @@ fn request(finish: Finish) -> Request {
 fn names(files: &[(PathBuf, Vec<u8>)], dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = files
         .iter()
-        .map(|(p, _)| p.strip_prefix(dir).unwrap().display().to_string())
+        .map(|(p, _)| {
+            let rel = p.strip_prefix(dir).unwrap();
+            // Windows shows some of the separators as backslashes.
+            rel.display().to_string().replace('\\', "/")
+        })
         .collect();
     v.sort();
     v

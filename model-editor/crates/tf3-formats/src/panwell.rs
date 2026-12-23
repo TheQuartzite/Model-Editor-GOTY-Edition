@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::decal::art::to_dds;
 use crate::mdl::Mdl;
 use crate::mdl_edit::{self, NodeMeshEdit};
 use crate::msh::{self, RawAttr, RawMesh, RawSubMesh};
@@ -2051,10 +2052,10 @@ pub fn plan(
             ("cblend", tex.cblend),
         ];
         for (name, img) in maps {
-            let file = format!("tex/{stem}_panwell{}_{name}.tga", suffix(n));
+            let file = format!("tex/{stem}_panwell{}_{}", suffix(n), texture_file(name));
             if text.contains(&file) {
                 out.files
-                    .push((dir.join("mat").join(file), encode_tga(&img)));
+                    .push((dir.join("mat").join(file), encode(name, &img)));
             }
         }
         out.files.push((dir.join(&mat), text.into_bytes()));
@@ -2111,7 +2112,7 @@ fn own_material(
         }
         m.rewrite_textures(|t| {
             if let Some(name) = ours(&t.map) {
-                return Some(format!("{tex}_{name}.tga"));
+                return Some(format!("{tex}_{}", texture_file(name)));
             }
             // Anything else keeps pointing at the file it used.
             let target = ResPath::parse(&t.path)
@@ -2127,19 +2128,106 @@ fn own_material(
     if let Some(t) = from_roof() {
         return (t, None);
     }
+    (
+        plain_material(tex),
+        Some("The roof's material couldn't be used as a pattern, so the well has a plain PHYSICAL material.".into()),
+    )
+}
+
+/// `alb.dds` and so on. The game wants `.dds` for models. A flat normal map stays a
+/// `.tga`: compressing it would tilt the surface a little.
+fn texture_file(name: &str) -> String {
+    format!("{name}.{}", if name == "nrm" { "tga" } else { "dds" })
+}
+
+fn encode(name: &str, img: &Rgba) -> Vec<u8> {
+    match image::RgbaImage::from_raw(img.width, img.height, img.pixels.clone()) {
+        Some(i) if name != "nrm" => to_dds(&i),
+        _ => encode_tga(img),
+    }
+}
+
+/// A plain solid material, made like the solid test decal that the game shows.
+/// Solid types take their colour from `map_albedo`; `map_albedo_opacity` is for
+/// types with a mask or see-through ones, and elsewhere the game ignores it.
+fn plain_material(tex: &str) -> String {
     let map = |param: &str, sampler: &str, name: &str| {
         format!(
-            "\t\t{param} = {{\n\t\t\tfragmentSamplers = {{\n\t\t\t\t{sampler} = {{\n\t\t\t\t\tfileName = \"{tex}_{name}.tga\",\n\t\t\t\t\tmagFilter = \"LINEAR\", minFilter = \"LINEAR_MIPMAP_LINEAR\",\n\t\t\t\t\twrapS = \"CLAMP_TO_EDGE\", wrapT = \"CLAMP_TO_EDGE\",\n\t\t\t\t}},\n\t\t\t}},\n\t\t}},\n"
+            "\t\t\t{param} = {{\n\t\t\t\tfragmentSamplers = {{\n\t\t\t\t\t{sampler} = {{\n\
+             \t\t\t\t\t\tfileName = \"{tex}_{}\",\n\t\t\t\t\t\ttype = \"TWOD\",\n\
+             \t\t\t\t\t\tmagFilter = \"LINEAR\",\n\t\t\t\t\t\tminFilter = \"LINEAR_MIPMAP_LINEAR\",\n\
+             \t\t\t\t\t\twrapS = \"CLAMP_TO_EDGE\",\n\t\t\t\t\t\twrapT = \"CLAMP_TO_EDGE\",\n\
+             \t\t\t\t\t}},\n\t\t\t\t}},\n\t\t\t}},\n",
+            texture_file(name)
         )
     };
-    let text = format!(
-        "function data()\nreturn {{\n\torder = 0,\n\tparams = {{\n{}{}{}\t}},\n\ttype = \"PHYSICAL_NRML_MAP\",\n}}\nend\n",
-        map("map_albedo_opacity", "albedoOpacityTex", "alb"),
+    format!(
+        "function data()\nreturn {{\n\t\t__version = \"\",\n\t\torder = 0,\n\t\tparams = {{\n\
+         \t\t\tlight_receiver = {{\n\t\t\t\tfragmentProperties = {{\n\
+         \t\t\t\t\t{{ isLegacyMaterial = false, lightMask = 2, }},\n\t\t\t\t}},\n\t\t\t}},\n\
+         {}{}\t\t}},\n\t\ttype = \"PHYSICAL\",\n\t}}\nend\n",
+        map("map_albedo", "albedoTex", "alb"),
         map("map_metal_gloss_ao", "metalGlossAoTex", "mga"),
-        map("map_normal", "normalTex", "nrm"),
-    );
-    (
-        text,
-        Some("The roof's material couldn't be used as a pattern, so the well has a plain PHYSICAL_NRML_MAP material. If it looks wrong in game, cut it again with the roof's own material.".into()),
     )
+}
+
+/// What puts a well's lost texture right.
+#[derive(Debug, Clone, Default)]
+pub struct Mend {
+    /// Each `.mtl`: the file, its text now, and its new text.
+    pub materials: Vec<(PathBuf, String, String)>,
+    /// New `.dds` files, made from the well's own `.tga` ones.
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+/// The materials of wells cut by 0.5.13 to 0.5.28 that show the game's checker
+/// pattern: a solid type whose colour was named `map_albedo_opacity`.
+pub fn broken_materials(ws: &Workspace, model: &ModelLocation, mdl: &Mdl) -> Vec<PathBuf> {
+    let mut written: Vec<String> = (0..mdl.lods().len())
+        .flat_map(|l| mdl.placed_nodes(l))
+        .flat_map(|n| n.materials)
+        .filter(|m| m.contains("_panwell"))
+        .collect();
+    written.sort();
+    written.dedup();
+    written
+        .iter()
+        .filter_map(|m| scene::find_ref(ws, &model.file, model.at.as_ref(), m).ok())
+        .filter(|f| {
+            ws.resolve_file(f).is_some_and(|r| ws.is_current(&r.scope))
+                && std::fs::read_to_string(f)
+                    .ok()
+                    .and_then(|s| Mtl::parse(s).ok())
+                    .is_some_and(|m| {
+                        let maps = m.textures();
+                        m.material_type() == Some("PHYSICAL_NRML_MAP")
+                            && maps.iter().any(|t| t.map == "map_albedo_opacity")
+                            && !maps.iter().any(|t| t.map == "map_albedo")
+                    })
+        })
+        .collect()
+}
+
+/// Work out how to mend those. Nothing is written. Pictures painted over since the
+/// cut are kept: the `.dds` files are made from what's in the `.tga` ones now.
+pub fn mend(broken: &[PathBuf]) -> Result<Mend, String> {
+    let mut out = Mend::default();
+    for f in broken {
+        let stem = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir = f.parent().ok_or("The material has no folder.")?;
+        let old = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        for name in ["alb", "mga"] {
+            let to = dir.join(format!("tex/{stem}_{name}.dds"));
+            if !to.exists() {
+                let (img, _) = crate::texture::load(&dir.join(format!("tex/{stem}_{name}.tga")))?;
+                out.files.push((to, encode(name, &img)));
+            }
+        }
+        out.materials
+            .push((f.clone(), old, plain_material(&format!("tex/{stem}"))));
+    }
+    Ok(out)
 }

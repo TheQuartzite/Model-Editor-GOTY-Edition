@@ -456,11 +456,16 @@ model and cut to the shape of the surface underneath, live as you move it.
 panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
 
-The game is told to always use the texture at full resolution (no streaming), so
-decals stay sharp from further away. If a decal flickers, raise **More → Gap**; if
-it is upside down, tick **Store the texture upside down**. Decals made with 0.5.18
-or earlier get the latest fixes when they're saved again: **Change…**,
-then **Save to the model**.
+Decals saved by 0.5.19 or earlier don't show in the game. Their material is now laid
+out like the see-through ones in mods the game loads; save them again to get it
+(**Change…**, then **Save to the model**). This hasn't been confirmed in the game yet.
+
+If a decal still doesn't show, place one on a flat part of the side and pick **More →
+Save a test sheet here**. It puts eight numbered squares there, each made another
+way, and a copy of the model's biggest part over the roof. Start the game once and
+note the numbers it shows: the Decals panel says what each one is, and **Remove**
+there takes the sheet off again. If a decal flickers, raise **More → Gap**; if it is
+upside down, tick **Store the texture upside down**.
 
 ![Placing a decal](docs/screenshots/decals.png)
 

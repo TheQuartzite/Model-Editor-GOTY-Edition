@@ -15,7 +15,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use tf3_formats::decal::art::Art;
 use tf3_formats::decal::files::{self, Saved};
 use tf3_formats::decal::geom::{self, Frame, Tri, V3};
-use tf3_formats::decal::{Decal, Fit};
+use tf3_formats::decal::{test_sheet, Decal, Fit};
 use tf3_formats::mdl::Mdl;
 use tf3_formats::scene::{self, ModelLocation};
 use tf3_formats::texture::Rgba;
@@ -89,6 +89,8 @@ pub struct DecalTool {
     surface: Option<Surface>,
     loading: Option<(usize, HashSet<String>, Receiver<Vec<Tri>>)>,
     saving: Option<Receiver<Result<files::Plan, String>>>,
+    /// `saving` is a test sheet, not the decal itself.
+    testing: bool,
     drag: Option<Drag>,
     /// Face straight sideways (or up, or along) on nearly flat surfaces.
     square: bool,
@@ -109,6 +111,7 @@ impl DecalTool {
             surface: None,
             loading: None,
             saving: None,
+            testing: false,
             drag: None,
             square: true,
             message: None,
@@ -281,6 +284,7 @@ impl DecalTool {
             let (ws, model, mdl) = (self.ws.clone(), self.model.clone(), self.mdl.clone());
             let mut skip = hidden.clone();
             skip.extend(self.saved.iter().flat_map(|s| s.meshes.clone()));
+            skip.extend(test_sheet::meshes(&self.mdl));
             std::thread::spawn(move || {
                 let (tris, problems) = files::surface(&ws, &model, &mdl, lod, &skip);
                 for p in problems {
@@ -552,7 +556,11 @@ impl DecalTool {
                 Ok(Ok(plan)) => {
                     self.saving = None;
                     let name = self.editing.as_ref().map_or("", |e| &e.decal.name);
-                    let mut m = format!("Saved decal \"{name}\" ({} triangles)", plan.triangles);
+                    let mut m = if self.testing {
+                        "Saved the test sheet".to_string()
+                    } else {
+                        format!("Saved decal \"{name}\" ({} triangles)", plan.triangles)
+                    };
                     for n in &plan.notes {
                         crashlog::action(format!("decal: {n}"));
                     }
@@ -602,14 +610,41 @@ impl DecalTool {
             }
         }
         ui.weak("PNG, JPG, WebP, BMP, TGA or DDS. See-through parts stay see-through. You can also drop a file here.");
+        let content = self.ws.current.content_dir();
+        if content.with_file_name("_content.json").is_file() {
+            ui.colored_label(theme::p().warn, "This mod has a _content.json, a list of its files that packed mods come with. New files aren't on it, so the game may not show new decals.");
+        }
         ui.add_space(10.0);
+        let mut event = None;
+        if !test_sheet::meshes(&self.mdl).is_empty() {
+            ui.horizontal(|ui| {
+                ui.strong("Test sheet");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::button(ui, "Remove")
+                        .on_hover_text("Take the numbered squares and the copy over the roof off the model, with their files")
+                        .clicked()
+                    {
+                        event = Some(
+                            test_sheet::remove(&self.model, &self.mdl)
+                                .map(|c| DecalEvent::Write("Removed the test sheet".into(), c))
+                                .map_err(|e| format!("Couldn't remove it: {e}")),
+                        );
+                    }
+                });
+            });
+            ui.label("Start the game and note which of these it shows:");
+            ui.label("Over the roof: a copy of the model's biggest part. If it's missing, the game isn't reading this file.");
+            for (i, (_, _, what)) in test_sheet::TILES.iter().enumerate() {
+                ui.label(format!("{}: {what}", i + 1));
+            }
+            ui.add_space(10.0);
+        }
         if self.saved.is_empty() {
             ui.weak("This model has no decals yet.");
-            return None;
+        } else {
+            ui.strong(format!("On this model ({})", self.saved.len()));
         }
-        ui.strong(format!("On this model ({})", self.saved.len()));
         let mut change = None;
-        let mut event = None;
         for s in &self.saved {
             ui.horizontal(|ui| {
                 ui.label(&s.decal.name).on_hover_text(&s.material);
@@ -655,6 +690,7 @@ impl DecalTool {
     fn settings(&mut self, ui: &mut egui::Ui, hidden: &HashSet<String>) {
         let mut new_image = None;
         let mut save = false;
+        let mut test = false;
         let mut cancel = false;
         let square_before = self.square;
         let Some(e) = &mut self.editing else { return };
@@ -761,6 +797,13 @@ impl DecalTool {
             });
             ui.checkbox(&mut d.flip_v, "Store the texture upside down")
                 .on_hover_text("Looks the same here. Tick it only if the decal is upside down in game.");
+            ui.add_space(4.0);
+            let ready = !e.verts.is_empty();
+            test = ui
+                .add_enabled_ui(ready, |ui| theme::button(ui, "Save a test sheet here"))
+                .inner
+                .on_hover_text("For when decals don't show in the game. Puts eight numbered squares in this decal's place, each made another way, and a copy of the model's biggest part over the roof. The numbers the game shows tell what works. The Decals panel takes it all off again.")
+                .clicked();
         });
         ui.add_space(4.0);
         ui.weak(format!("{} triangles", e.verts.len() / 24));
@@ -802,14 +845,16 @@ impl DecalTool {
             self.editing = None;
             self.drag = None;
             self.message = None;
-        } else if save {
-            self.save(hidden);
+        } else if save || test {
+            self.save(hidden, test);
         }
     }
 
-    fn save(&mut self, hidden: &HashSet<String>) {
+    fn save(&mut self, hidden: &HashSet<String>, test: bool) {
         let Some(e) = &self.editing else { return };
-        crashlog::action(format!("decal: save {:?}", e.decal));
+        let what = if test { "test sheet" } else { "save" };
+        crashlog::action(format!("decal: {what} {:?}", e.decal));
+        self.testing = test;
         self.message = None;
         let (tx, rx) = mpsc::channel();
         let (ws, model, mdl) = (self.ws.clone(), self.model.clone(), self.mdl.clone());
@@ -820,15 +865,11 @@ impl DecalTool {
             hidden.clone(),
         );
         std::thread::spawn(move || {
-            let _ = tx.send(files::save(
-                &ws,
-                &model,
-                &mdl,
-                &decal,
-                &art,
-                old.as_ref(),
-                &hidden,
-            ));
+            let _ = tx.send(if test {
+                test_sheet::save(&ws, &model, &mdl, &decal, &hidden)
+            } else {
+                files::save(&ws, &model, &mdl, &decal, &art, old.as_ref(), &hidden)
+            });
         });
         self.saving = Some(rx);
     }

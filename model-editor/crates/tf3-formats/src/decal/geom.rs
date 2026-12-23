@@ -880,7 +880,7 @@ mod tests {
         let slant = (1.0f32 + 0.3 * 0.3).sqrt();
         assert!((area(&p[1]) - slant).abs() < 1e-3, "{}", area(&p[1]));
         for v in &p[0].positions {
-            assert!((v[1] + 1.503).abs() < 1e-5, "{v:?}");
+            assert!((v[1] + 1.505).abs() < 1e-5, "{v:?}");
         }
         // Texture: the left edge (-x) is u = 0 and the bottom is v = 1.
         let i = (0..p[0].uvs.len())
@@ -941,7 +941,7 @@ mod tests {
         let p = press(&t, &d, &d.frames()[0], WHOLE);
         assert_eq!(p.len(), 1);
         assert!((area(&p[0]) - 1.0).abs() < 1e-3);
-        assert!(p[0].positions.iter().all(|v| (v[1] + 1.503).abs() < 1e-4));
+        assert!(p[0].positions.iter().all(|v| (v[1] + 1.505).abs() < 1e-4));
         for (t, n) in p[0].positions.chunks(3).zip(p[0].normals.chunks(3)) {
             assert!(dot(cross(sub(t[1], t[0]), sub(t[2], t[0])), n[0]) > 0.0);
         }

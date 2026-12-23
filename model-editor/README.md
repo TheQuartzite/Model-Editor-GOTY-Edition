@@ -407,7 +407,7 @@ to be in a mod you can edit; copy it there first if it isn't.
   more than 12 cm above the roof are not, and stay whole.
   Parts are kept or cut by ticking them.
 - **Walls and floor.** *Own texture* makes a new material and texture in the colour
-  you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.tga`). The
+  you pick, to paint over in Malen (`mat/tex/<model>_panwell_alb.dds`). The
   material is a copy of the roof's, so it has the shape the game accepts for that
   vehicle. *Same as the roof* uses the roof's own materials and adds no textures.
 - **Then add a pantograph** opens the Parts panel once the well is cut, listing the
@@ -426,8 +426,9 @@ roof is cut straight across at the well's ends and along its sides.
 
 ![A pantograph from another model in the well](docs/screenshots/pan-well-pantograph.png)
 
-Not confirmed yet: that TF3 loads a cut body mesh. (It does load the decals this
-editor writes.) Please try one in game before building on it.
+TF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Wells cut
+before 0.5.29 on a roof whose material couldn't be copied show a checker pattern in
+game: open the tool on that model and press **Repair its texture**.
 
 ## The window
 

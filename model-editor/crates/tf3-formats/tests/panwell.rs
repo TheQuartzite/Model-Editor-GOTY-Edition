@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use tf3_formats::fileops;
 use tf3_formats::mdl::Mdl;
 use tf3_formats::msh::{self, RawAttr, RawMesh, RawSubMesh};
+use tf3_formats::mtl::Mtl;
 use tf3_formats::panwell::{self, CutModel, Finish, NodeMesh, Request, Well};
 use tf3_formats::scene::{self, ModelLocation};
+use tf3_formats::texture::{self, encode_tga, Rgba};
 use tf3_formats::workspace::Workspace;
 
 type V3 = [f32; 3];
@@ -346,8 +348,8 @@ fn writes_new_files_and_the_result_loads() {
         names(&p.files, &dir),
         [
             "mat/emu_panwell.mtl",
-            "mat/tex/emu_panwell_alb.tga",
-            "mat/tex/emu_panwell_cblend.tga",
+            "mat/tex/emu_panwell_alb.dds",
+            "mat/tex/emu_panwell_cblend.dds",
             "mat/tex/emu_panwell_nrm.tga",
             "msh/emu_panwell_0.msh",
             "msh/emu_panwell_0.msh.blob",
@@ -600,4 +602,71 @@ fn a_dense_roof_cuts_quickly() {
     let took = start.elapsed();
     println!("{took:?}");
     assert!(took.as_secs() < 5, "{took:?}");
+}
+
+/// A roof material the well can't copy gets a plain one the game accepts, and wells
+/// from before that was right can be mended, keeping what was painted on them.
+#[test]
+fn a_plain_material_names_its_colour_as_solid_types_do() {
+    let t = train();
+    let dir = t.file.parent().unwrap().to_path_buf();
+    let loc = ModelLocation::find(&t.ws, &t.file);
+    // As in converted TF2 mods.
+    fs::write(
+        dir.join("mat/body.mtl"),
+        r#"function data() return { params = { map_color = { fileName = "vehicle/a.tga" } }, type = "PHYSICAL" } end"#,
+    )
+    .unwrap();
+    let p = panwell::plan(
+        &t.ws,
+        &loc,
+        &t.mdl,
+        &t.cm,
+        &request(Finish::Own([70, 72, 75])),
+    )
+    .unwrap();
+    assert_eq!(p.notes.len(), 1);
+    write_all(&p.files);
+    let mdl = Mdl::parse(p.mdl_text.clone()).unwrap();
+    let mtl = dir.join("mat/emu_panwell.mtl");
+    let check = || {
+        let m = Mtl::parse(fs::read_to_string(&mtl).unwrap()).unwrap();
+        assert_eq!(m.material_type(), Some("PHYSICAL"));
+        let maps: Vec<_> = m.textures().into_iter().map(|t| (t.map, t.path)).collect();
+        assert_eq!(
+            maps,
+            [
+                ("map_albedo", "tex/emu_panwell_alb.dds"),
+                ("map_metal_gloss_ao", "tex/emu_panwell_mga.dds"),
+            ]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+        assert!(maps.iter().all(|(_, f)| dir.join("mat").join(f).is_file()));
+        assert!(panwell::broken_materials(&t.ws, &loc, &mdl).is_empty());
+    };
+    check();
+
+    // What 0.5.25 wrote, with the colour painted red since.
+    let red = Rgba {
+        width: 16,
+        height: 16,
+        pixels: [200, 0, 0, 255].repeat(256),
+    };
+    for k in ["alb", "mga"] {
+        fs::remove_file(dir.join(format!("mat/tex/emu_panwell_{k}.dds"))).unwrap();
+        fs::write(
+            dir.join(format!("mat/tex/emu_panwell_{k}.tga")),
+            encode_tga(&red),
+        )
+        .unwrap();
+    }
+    fs::write(&mtl, r#"function data() return { params = { map_albedo_opacity = { fragmentSamplers = { albedoOpacityTex = { fileName = "tex/emu_panwell_alb.tga" } } } }, type = "PHYSICAL_NRML_MAP" } end"#).unwrap();
+    let broken = panwell::broken_materials(&t.ws, &loc, &mdl);
+    assert_eq!(broken, std::slice::from_ref(&mtl));
+    let m = panwell::mend(&broken).unwrap();
+    write_all(&m.files);
+    fs::write(&m.materials[0].0, &m.materials[0].2).unwrap();
+    check();
+    let (img, _) = texture::load(&dir.join("mat/tex/emu_panwell_alb.dds")).unwrap();
+    assert!(img.pixels[0] > 180 && img.pixels[1] < 20);
 }

@@ -49,6 +49,8 @@ pub struct PanWellWindow {
     /// What's worth saying about the cut, or why there is none.
     result: Result<Vec<String>, String>,
     error: Option<String>,
+    /// Wells of this model whose texture the game doesn't show.
+    broken: Vec<PathBuf>,
 }
 
 impl PanWellWindow {
@@ -70,6 +72,7 @@ impl PanWellWindow {
             survey: None,
             result: Ok(Vec::new()),
             error: None,
+            broken: Vec::new(),
         };
         w.load(ws, mdl);
         w
@@ -79,6 +82,7 @@ impl PanWellWindow {
     fn load(&mut self, ws: &Workspace, mdl: &Mdl) {
         self.mdl_src = mdl.file.src.clone();
         self.model = None;
+        self.broken = panwell::broken_materials(ws, &ModelLocation::find(ws, &self.file), mdl);
         let (tx, rx) = mpsc::channel();
         let (ws, file, mdl) = (ws.clone(), self.file.clone(), mdl.clone());
         std::thread::spawn(move || {
@@ -239,6 +243,42 @@ impl PanWellWindow {
         ))
     }
 
+    /// Give wells cut by earlier versions a material the game shows.
+    fn mend(&mut self, protected: Vec<PathBuf>, backup: PathBuf) -> WellEvent {
+        let r = panwell::mend(&self.broken).and_then(|m| {
+            let mut plan = WritePlan::new();
+            for (f, b) in &m.files {
+                plan.add(f.clone(), b.clone());
+            }
+            for (f, _, new) in &m.materials {
+                plan.add(f.clone(), new.clone().into_bytes());
+            }
+            plan.commit(&CommitOptions {
+                allow_overwrite: true,
+                backup_dir: Some(backup),
+                protected,
+            })
+            .map_err(|e| e.to_string())?;
+            Ok(m)
+        });
+        match r {
+            Ok(m) => {
+                crashlog::action("pan well: repaired the texture");
+                let changed = m
+                    .materials
+                    .into_iter()
+                    .map(|(f, old, new)| (f, Some(old), new))
+                    .collect();
+                let msg = "Repaired the texture of the well already in this model".to_string();
+                WellEvent::Saved(Done::written(msg, changed).with_created(m.files), None)
+            }
+            Err(e) => {
+                self.error = Some(format!("Couldn't repair the texture: {e}"));
+                WellEvent::None
+            }
+        }
+    }
+
     fn save(
         &mut self,
         ws: &Workspace,
@@ -353,6 +393,17 @@ impl PanWellWindow {
                         ui.label("Reading the meshes…");
                     });
                     return;
+                }
+                if !self.broken.is_empty() {
+                    ui.colored_label(theme::p().warn, "The well already in this model shows a checker pattern in game: its material names its colour texture wrongly.");
+                    if theme::primary(ui, "Repair its texture")
+                        .on_hover_text("Rewrites that well's .mtl and saves its textures as .dds. The cut and anything standing in it stay as they are.")
+                        .clicked()
+                    {
+                        ev = self.mend(protected, backup);
+                        return;
+                    }
+                    ui.add_space(8.0);
                 }
                 ui.label("Click the roof to put the well there. Drag the outline to move it, or its square handles to resize it.");
                 ui.add_space(6.0);

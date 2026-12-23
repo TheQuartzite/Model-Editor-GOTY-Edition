@@ -136,12 +136,14 @@ impl ModDetailsWindow {
                         }
                     }
                     if self.confirm_close {
-                        if theme::button(ui, "Discard changes").clicked() {
+                        theme::button_group(ui, |ui| {
+if theme::button(ui, "Discard changes").clicked() {
                             close = true;
                         }
                         if theme::button(ui, "Keep editing").clicked() {
                             self.confirm_close = false;
                         }
+});
                     } else if theme::button(ui, "Cancel").clicked() {
                         if dirty {
                             self.confirm_close = true;
@@ -235,24 +237,25 @@ impl ModDetailsWindow {
                             .desired_width(240.0)
                             .hint_text("name"),
                     );
-                    egui::ComboBox::from_id_salt("role")
-                        .width(150.0)
-                        .selected_text(role_label(&c.role))
-                        .show_ui(ui, |ui| {
-                            for (role, label) in ROLES {
-                                ui.selectable_value(&mut c.role, role.to_string(), *label);
-                            }
-                        });
-                    if theme::button_ex(ui, "Up", theme::Kind::Normal, i > 0)
-                        .on_hover_text("List this creator higher")
-                        .clicked()
-                        && i > 0
+                    let labels: Vec<&str> = ROLES.iter().map(|(_, l)| *l).collect();
+                    let here = ROLES.iter().position(|(r, _)| *r == c.role);
+                    if let Some(i) =
+                        theme::dropdown(ui, "role", 150.0, &labels, here, role_label(&c.role))
                     {
-                        up = Some(i);
+                        c.role = ROLES[i].0.to_string();
                     }
-                    if theme::button(ui, "Remove").clicked() {
-                        remove = Some(i);
-                    }
+                    theme::button_group(ui, |ui| {
+                        if theme::button_ex(ui, "Up", theme::Kind::Normal, i > 0)
+                            .on_hover_text("List this creator higher")
+                            .clicked()
+                            && i > 0
+                        {
+                            up = Some(i);
+                        }
+                        if theme::button(ui, "Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
                 });
             });
         }

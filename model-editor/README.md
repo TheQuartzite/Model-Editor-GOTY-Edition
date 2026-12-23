@@ -1,6 +1,6 @@
 # TF3 model editor
 
-A personal model editor for Transport Fever 3 reskins, built for Linux (Bazzite, Wayland).
+A personal model editor for Transport Fever 3 reskins, built for Linux (Bazzite, Wayland) and Windows.
 The goal is to turn "I want this vehicle in a new livery" into a few clicks, with every
 file TF3 needs written correctly the first time. TF3's official Model Editor stays
 installed alongside; nothing here replaces or touches it.
@@ -51,6 +51,35 @@ The icon is `flatpak/io.github.thequartzite.TF3ModelEditor.svg`. After changing 
 re-render the PNG sizes with
 `node packaging/icons/render-icons.js model-editor/flatpak/io.github.thequartzite.TF3ModelEditor.svg model-editor/crates/editor/assets/icon`
 from the repo root.
+
+## Windows
+
+Download `TF3-Model-Editor.exe` from the Releases page and run it; see the
+[main README](../README.md#download) for the first start. Differences from Linux:
+
+- Settings are in `%APPDATA%\tf3-model-editor`; crash logs, backups, autosaves and
+  unpacked game archives in `%LOCALAPPDATA%\tf3-model-editor`.
+- The game is found in every Steam library, and where GOG and Epic install by default.
+- For **Art app command** in Settings, **Browse…** picks the program, e.g. `Malen.org.exe`.
+- An update can't overwrite the running program, so the old one waits as
+  `TF3-Model-Editor.exe.old` until the next start.
+- The `tf3me` command line tool isn't in the download; build it with
+  `cargo build --release -p tf3me`.
+
+To build the `.exe` yourself: `packaging/windows/build-exe.sh model-editor` in Git Bash.
+
+## First start
+
+The first start after installing plays a short animation (any key or click skips it),
+then shows three pages:
+
+- **Folders:** searches for the staging area, the mod.io mod install folder and the
+  game. The switch *I know what I'm doing* lets you select each folder yourself.
+- **Art app:** links Malen.org if it is on the computer, or another art app.
+- **Tour:** points at each part of the window and says what it does.
+
+Updates don't show it: it only appears when there are no saved settings. *Help ›
+First-start setup…* and *Help › Tour of the window* show it again.
 
 ## Packed game files
 
@@ -134,11 +163,13 @@ it in Settings):
 | Native Linux (TF3 wiki) | `~/mod.io/common/10640/mods/` |
 | Older mod.io layout | `~/mod.io/10640/mods/` or `~/.local/share/mod.io/10640/mods/` |
 | Flatpak Steam | the same under `~/.var/app/com.valvesoftware.Steam/` |
+| Windows | `C:\Users\Public\mod.io\10640\mods\` |
 | Windows build under Proton | `…/steamapps/compatdata/3493540/pfx/drive_c/users/Public/mod.io/10640/mods/` |
 
 10640 is TF3's id on mod.io. Each mod sits in a folder named by its mod.io id; the
 editor finds `mod.json` in it or one or two folders down. Your own mods folder is
-found too, when none is set: `~/.local/share/Steam/userdata/<account>/3493540/local/mods`.
+found too, when none is set: `~/.local/share/Steam/userdata/<account>/3493540/local/mods`
+(on Windows, the same under the Steam folder, or `%APPDATA%\Transport Fever 3\mods` for GOG and Epic).
 
 Mod Hub mods also appear in the Livery Wizard's vehicle list, and references into
 them (`<id>::/...`) are checked by the validator. If you have an edited copy with the
@@ -230,7 +261,7 @@ drop the pixels their alpha switches off.
   shows where the sun is and has **Reset sun**.
 - **Load animation:** a freshly opened model sweeps in as a wireframe, then its
   surfaces build over it (about a second). Reloads after a save don't replay it.
-  Turn it off in *Options › Graphics*.
+  Turn it off in *Options › Graphics* or *Settings › Embellishments*.
 
   ![Load animation](docs/screenshots/load-animation.gif)
 - **LOD:** pick any LOD from the list at the top.
@@ -362,6 +393,25 @@ problem's file opens that model. Selecting a material shows its textures by plai
 name. Select one and press Ctrl+E to open it in your art app (set the command in
 Settings).
 
+### Embellishments
+
+*Settings › Embellishments* has a switch for every animation. Changes show at once
+and are saved as you click; none of them changes what the editor does.
+
+- **Buttons:** small triangles that cross a button when you point at it or click it,
+  or the earlier slanted stripes in its place.
+- **Drop-downs and menus:** they roll down as they open, the highlight travels between
+  rows, and the box of a drop-down rolls to the new choice. A drop-down stays open
+  after a choice: click its box, click elsewhere or press Esc to close it.
+- **Lists and panels:** the highlight moves to the row you pick, the Detail panel's
+  lines fade in from the top, a sweep across changed panels (off to begin with),
+  the sliding STATUS tag, and a flash on the results when Validate finishes.
+- **3D preview:** the wireframe phase, the name plate (model name, contents, and how
+  the whole mod last validated) and a ring that passes behind a loaded model (off to
+  begin with). **Play model loading** shows them again.
+
+![Embellishments](docs/screenshots/embellishments.png)
+
 ### Swapping a material's textures
 
 Click any texture of a material (its name or its path) and a small file browser
@@ -380,6 +430,44 @@ the Mod Hub folder can be browsed but not changed: copy the model into your mod
 first (Livery Wizard). Esc closes the browser.
 
 ![Swapping a texture](docs/screenshots/texture-swap.png)
+
+### Decals
+
+**Decals…** under the model's name (Ctrl+Shift+L, or the Tools menu) puts a logo,
+number or any other picture on the model. Choose a PNG, JPG, WebP, BMP, TGA or DDS,
+or drop one on the window. It starts as a flat square that is pressed onto the
+model and cut to the shape of the surface underneath, live as you move it.
+
+- Click the model to put it there, drag to move it, pull a corner to scale it, and
+  drag the round handle to turn it. The panel has exact numbers.
+- **Also on the other side** adds a copy that reads the right way round there.
+- **Follow every panel and rib** hugs every bump. **One smooth sheet** goes over
+  ribs and gaps like vinyl film.
+- **Straight from the side** projects the picture level, so it stretches where the
+  side curves into the roof. Untick it to wrap it around the curve.
+- A decal across a door is split, so the door takes its piece along when it opens.
+  To move a decal, set **Animation** back to **None (at rest)** first.
+- Only surfaces that can be seen take the decal. Parts whose texture is clear there
+  (a bodyside carrying on over a doorway, say) are looked through. The panel lists
+  the parts it sticks to after **On:**.
+
+**Save to the model** writes a thin mesh per LOD, a material and two textures
+(`decal_<name>…`) into the mod and adds them to the `.mdl`. Saved decals are listed in the
+panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
+last step back. Models outside your own mods can't be changed: copy them first.
+
+Decals saved by 0.5.19 or earlier don't show in the game: save them again
+(**Change…**, then **Save to the model**). Where one decal lies over another, give
+the upper one a bigger **More → Gap**, or the game may hide it.
+
+If a decal doesn't show in the game, place one on a flat part of the side and pick **More →
+Save a test sheet here**. It puts eight numbered squares there, each made another
+way, and a copy of the model's biggest part over the roof. Start the game once and
+note the numbers it shows: the Decals panel says what each one is, and **Remove**
+there takes the sheet off again. If a decal flickers, raise **More → Gap**; if it is
+upside down, tick **Store the texture upside down**.
+
+![Placing a decal](docs/screenshots/decals.png)
 
 ### Copying and renaming models and materials
 
@@ -637,8 +725,9 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
 
 ## Not done yet
 
-- `.msh`/`.msh.blob` are only written when a loose piece is cut out (see Parts), by
-  shortening the index lists. The game hasn't been seen loading such a mesh yet. The layout (float attributes, a separate `uint32` index list per
+- `.msh`/`.msh.blob` files are written for decals and for loose pieces cut out (see
+  Parts). TF3 loads the decals; a cut mesh hasn't been seen in the game yet. Repaints
+  don't change meshes. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.
 - Icons: the store picture's size (512 × 288) is a guess, and the camera angles,

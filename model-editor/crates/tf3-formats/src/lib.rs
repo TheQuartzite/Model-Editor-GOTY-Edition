@@ -15,6 +15,7 @@
 //! - [`export`]: a clean copy of a mod without the files it borrowed from them.
 //! - [`mu`]: multiple units (`.mu.lua`), fixed train sets sold as one vehicle.
 //! - [`moddetails`]: a mod's name, description and creators, edited in place.
+//! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
@@ -24,6 +25,7 @@
 
 pub mod anim;
 pub mod archive;
+pub mod decal;
 pub mod deps;
 pub mod export;
 pub mod fileops;

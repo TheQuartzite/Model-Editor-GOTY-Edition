@@ -39,6 +39,28 @@ pub enum Highlight {
     Material(String),
 }
 
+/// Where a click landed on the model.
+#[derive(Clone, Copy, Debug)]
+pub struct Pick {
+    /// Index into [`Scene::parts`].
+    pub part: usize,
+    /// Triangle within that part.
+    pub triangle: usize,
+    pub point: [f32; 3],
+    /// Unit normal of the surface, towards the camera.
+    pub normal: [f32; 3],
+    /// Shift or Ctrl was held: add to what's picked.
+    pub add: bool,
+}
+
+/// Triangles drawn over the model in one colour: what's picked, or a part about
+/// to be added. Where something is in front they show through faintly.
+pub struct Extra {
+    pub triangles: Vec<[f32; 3]>,
+    pub color: Color32,
+    pub alpha: f32,
+}
+
 struct Camera {
     target: [f32; 3],
     yaw: f32,
@@ -150,6 +172,11 @@ pub struct Viewport {
     icons: IconsUi,
     /// Why icons can't be saved beside this model (game or Mod Hub files), if so.
     pub icons_read_only: Option<String>,
+    /// Clicks pick a spot on the model (into `picked`) while this is on.
+    pub picking: bool,
+    pub picked: Option<Pick>,
+    /// Goes up each time a scene is loaded.
+    pub loads: u64,
 }
 
 /// Pictures to draw off screen on the next paint, for the icons.
@@ -261,18 +288,90 @@ impl Viewport {
                 error: None,
             },
             icons_read_only: None,
+            picking: false,
+            picked: None,
+            loads: 0,
         }
     }
 
+    /// The loaded scene (its textures and normals live on the GPU only).
+    pub fn scene(&self) -> Option<&Scene> {
+        self.anim_scene.as_ref().filter(|_| self.job.is_none())
+    }
+
+    /// Draw these over the model, instead of the ones before.
+    pub fn set_extras(&mut self, extras: &[Extra]) {
+        if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
+            if let Err(e) = r.lock().unwrap().set_extras(gl, extras) {
+                crashlog::action(format!("3D preview: highlight: {e}"));
+            }
+        }
+    }
+
+    /// The nearest surface under `pos` in the view.
+    fn pick(
+        &self,
+        view_proj: &[f32; 16],
+        rect: egui::Rect,
+        pos: egui::Pos2,
+        eye: [f32; 3],
+        add: bool,
+    ) -> Option<Pick> {
+        let sc = self.anim_scene.as_ref()?;
+        let inv = scene::invert(&view_proj.map(f64::from))?;
+        let x = f64::from((pos.x - rect.left()) / rect.width() * 2.0 - 1.0);
+        let y = f64::from(1.0 - (pos.y - rect.top()) / rect.height() * 2.0);
+        // A point well inside the view, on the line from the eye through the click.
+        let p: Vec<f64> = (0..4)
+            .map(|r| inv[r] * x + inv[4 + r] * y + inv[8 + r] * 0.5 + inv[12 + r])
+            .collect();
+        let far = [0, 1, 2].map(|k| (p[k] / p[3]) as f32);
+        let dir = [0, 1, 2].map(|k| far[k] - eye[k]);
+        let (part, triangle, t) = sc
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !self.hidden.contains(&p.mesh_path))
+            .filter_map(|(i, p)| {
+                let (tri, t) = nearest_hit(eye, dir, &p.positions)?;
+                Some((i, tri, t))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))?;
+        let v = &sc.parts[part].positions[triangle * 3..triangle * 3 + 3];
+        let mut normal = face_normal(v[0], v[1], v[2]);
+        if (0..3).map(|k| normal[k] * dir[k]).sum::<f32>() > 0.0 {
+            normal = normal.map(|v| -v);
+        }
+        Some(Pick {
+            part,
+            triangle,
+            point: [0, 1, 2].map(|k| eye[k] + dir[k] * t),
+            normal,
+            add,
+        })
+    }
+
     /// Show a new model (resets LOD and camera).
+    ///
+    /// The model that's already shown, opened again after an edit, keeps its LOD,
+    /// hidden parts and camera.
     pub fn set_model(&mut self, ws: Workspace, file: PathBuf, mdl: Option<Mdl>) {
+        let same = matches!(&self.source, Some(Source::Model(_, l, _)) if l.file == file);
+        let camera = self.camera.take().filter(|_| same);
         self.clear();
-        self.hidden.clear();
-        let Some(mdl) = mdl else { return };
+        let Some(mdl) = mdl else {
+            self.hidden.clear();
+            return;
+        };
         let loc = ModelLocation::find(&ws, &file);
+        if !same {
+            self.hidden.clear();
+            self.lod = 0;
+        }
+        self.lod = self.lod.min(mdl.lods().len().saturating_sub(1));
         self.source = Some(Source::Model(ws, loc, mdl));
-        self.lod = 0;
-        self.start_load(false);
+        self.camera = camera;
+        self.start_load(self.camera.is_some());
     }
 
     /// Show a multiple unit: its cars one behind the other, front car first.
@@ -476,14 +575,16 @@ impl Viewport {
                     self.anim.playing = false;
                 }
                 let mut sc = sc;
+                // Positions stay, for picking parts by clicking them.
                 for p in &mut sc.parts {
-                    p.positions = Vec::new();
+                    p.tangents = Vec::new();
                     p.normals = Vec::new();
                     p.uvs = Vec::new();
                 }
                 sc.textures.clear();
                 sc.gpu_textures.clear();
                 self.anim_scene = Some(sc);
+                self.loads += 1;
                 self.wear_loaded = false;
                 self.labels_drawn = None;
             }
@@ -655,7 +756,7 @@ impl Viewport {
                     cam.distance = (cam.distance * (-scroll * 0.002).exp()).clamp(0.05, 5000.0);
                 }
             }
-            if response.double_clicked() {
+            if response.double_clicked() && !self.picking {
                 self.camera = None;
                 self.start_load(false);
             }
@@ -732,6 +833,12 @@ impl Viewport {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             let view_proj = mul(&proj, &view);
+            if self.picking && response.clicked() && !self.sun_drag {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
+                    self.picked = self.pick(&view_proj, rect, pos, cam.eye(), add);
+                }
+            }
             let lines = self
                 .anim_scene
                 .as_ref()
@@ -1765,8 +1872,17 @@ struct GpuLabel {
     emissive: bool,
 }
 
+/// An [`Extra`] on the GPU.
+struct GpuExtra {
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    vertices: i32,
+    tint: [f32; 4],
+}
+
 pub struct Renderer {
     program: glow::Program,
+    extras: Vec<GpuExtra>,
     labels: Vec<GpuLabel>,
     white: glow::Texture,
     parts: Vec<GpuPart>,
@@ -1976,6 +2092,7 @@ impl Renderer {
             )?;
             let mut r = Renderer {
                 program,
+                extras: Vec::new(),
                 labels: Vec::new(),
                 white,
                 parts: Vec::new(),
@@ -2102,7 +2219,80 @@ impl Renderer {
         }
     }
 
+    fn set_extras(&mut self, gl: &glow::Context, extras: &[Extra]) -> Result<(), String> {
+        for e in self.extras.drain(..) {
+            unsafe {
+                gl.delete_vertex_array(e.vao);
+                gl.delete_buffer(e.vbo);
+            }
+        }
+        for e in extras.iter().filter(|e| e.triangles.len() >= 3) {
+            let mut v = Vec::with_capacity(e.triangles.len() * 8);
+            for t in e.triangles.as_chunks::<3>().0 {
+                let n = face_normal(t[0], t[1], t[2]);
+                for p in t {
+                    v.extend_from_slice(&[p[0], p[1], p[2], n[0], n[1], n[2], 0.0, 0.0]);
+                }
+            }
+            let (vao, vbo) = unsafe { make_vao(gl, &v)? };
+            let c = |x: u8| f32::from(x) / 255.0;
+            self.extras.push(GpuExtra {
+                vao,
+                vbo,
+                vertices: (v.len() / 8) as i32,
+                tint: [c(e.color.r()), c(e.color.g()), c(e.color.b()), e.alpha],
+            });
+        }
+        Ok(())
+    }
+
+    /// The highlight and the part about to be added: solid-looking where they can be
+    /// seen, faint where something is in front.
+    unsafe fn paint_extras(&self, gl: &glow::Context) {
+        let u = |n: &'static str| self.uniform(gl, n);
+        gl.enable(glow::BLEND);
+        gl.blend_func_separate(
+            glow::SRC_ALPHA,
+            glow::ONE_MINUS_SRC_ALPHA,
+            glow::ONE,
+            glow::ONE_MINUS_SRC_ALPHA,
+        );
+        gl.enable(glow::POLYGON_OFFSET_FILL);
+        gl.polygon_offset(-1.0, -4.0);
+        gl.depth_mask(false);
+        gl.uniform_1_i32(u("u_mode").as_ref(), 0);
+        gl.uniform_1_i32(u("u_nlamps").as_ref(), 0);
+        gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
+        gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
+        gl.uniform_3_f32(u("u_extra").as_ref(), 0.3, 0.3, 0.3);
+        gl.uniform_1_f32(u("u_alpha_min").as_ref(), -1.0);
+        gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+        gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &IDENTITY_F32);
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+        for (func, alpha) in [(glow::GREATER, 0.3), (glow::LEQUAL, 1.0)] {
+            gl.depth_func(func);
+            // The part in sight hides its own back.
+            gl.depth_mask(func == glow::LEQUAL);
+            for e in &self.extras {
+                let t = e.tint;
+                gl.uniform_4_f32(u("u_tint").as_ref(), t[0], t[1], t[2], t[3] * alpha);
+                gl.bind_vertex_array(Some(e.vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, e.vertices);
+            }
+        }
+        gl.depth_func(glow::LEQUAL);
+        gl.disable(glow::POLYGON_OFFSET_FILL);
+        gl.disable(glow::BLEND);
+        gl.depth_mask(true);
+    }
+
     fn destroy(&mut self, gl: &glow::Context) {
+        let _ = self.set_extras(gl, &[]);
         self.clear(gl);
         unsafe {
             if let Some((vao, vbo, _)) = self.grid.take() {
@@ -2706,6 +2896,9 @@ impl Renderer {
 
             // Overlays: vertex normals (with depth), then guides on top of everything.
             clip_off(None);
+            if !self.extras.is_empty() && !f.see_through {
+                self.paint_extras(gl);
+            }
             gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
             if f.view.tangents {
                 for p in self.parts.iter().filter(|p| shown(p)) {
@@ -2759,6 +2952,39 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     ];
     let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
     [n[0] / l, n[1] / l, n[2] / l]
+}
+
+/// The nearest triangle of a triangle list that the line `o + t × d` (t > 0) goes
+/// through: (triangle, t).
+fn nearest_hit(o: [f32; 3], d: [f32; 3], positions: &[[f32; 3]]) -> Option<(usize, f32)> {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let mut best: Option<(usize, f32)> = None;
+    for (i, t) in positions.as_chunks::<3>().0.iter().enumerate() {
+        let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
+        let p = cross(d, e2);
+        let det = dot(e1, p);
+        if det == 0.0 {
+            continue;
+        }
+        let s = sub(o, t[0]);
+        let u = dot(s, p) / det;
+        let q = cross(s, e1);
+        let v = dot(d, q) / det;
+        let at = dot(e2, q) / det;
+        // Written so that a NaN from a sliver of a triangle is never a hit.
+        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && at > 0.0 && best.is_none_or(|b| at < b.1) {
+            best = Some((i, at));
+        }
+    }
+    best
 }
 
 unsafe fn make_vao(
@@ -3091,6 +3317,16 @@ fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_hits_the_nearest_triangle() {
+        let tri = |z: f32| [[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]];
+        let list: Vec<[f32; 3]> = [tri(0.0), tri(2.0), tri(9.0)].concat();
+        let hit = |x: f32, dz: f32| nearest_hit([x, 0.2, 5.0], [0.0, 0.0, dz], &list);
+        assert_eq!(hit(0.2, -1.0), Some((1, 3.0)));
+        assert_eq!(hit(0.2, 1.0), Some((2, 4.0)));
+        assert_eq!(hit(0.9, -1.0), None);
+    }
 
     #[test]
     fn camera_maths_puts_the_target_in_the_middle() {

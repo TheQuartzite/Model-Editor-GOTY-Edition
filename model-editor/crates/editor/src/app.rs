@@ -21,6 +21,7 @@ use crate::hub::{HubEvent, HubWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
+use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
@@ -93,6 +94,10 @@ pub struct App {
     file_op: Option<FileOpWindow>,
     /// The Edit model window (LODs, bounding box, nodes, materials, store group).
     model_edit: Option<ModelEditWindow>,
+    /// The Parts panel (take parts off, put parts on).
+    parts: Option<PartsWindow>,
+    /// The preview load the Parts panel last checked the file against.
+    parts_loads: u64,
     /// The Mod details window (name, description, creators).
     mod_details: Option<ModDetailsWindow>,
     /// The last copy or rename, for Undo.
@@ -183,6 +188,8 @@ impl App {
             last_swap: None,
             file_op: None,
             model_edit: None,
+            parts: None,
+            parts_loads: 0,
             mod_details: None,
             last_file_op: None,
             report: None,
@@ -238,6 +245,10 @@ impl App {
                         app.model_edit = Some(ModelEditWindow::new(&m.file, m.at.clone(), mdl));
                     }
                 }
+            } else if arg == "--parts" {
+                app.open_parts(parts_window::Tab::Remove);
+            } else if arg == "--add-parts" {
+                app.open_parts(parts_window::Tab::Add);
             } else if arg == "--mod-details" {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--hub" {
@@ -388,6 +399,7 @@ impl App {
                 Some(r) => self.open_mod_details(&r),
                 None => self.status = "Open a mod first to edit its name and description.".into(),
             },
+            Cmd::Parts => self.open_parts(parts_window::Tab::Remove),
             Cmd::Validate => self.validate_now(),
             Cmd::MakeIcons => {
                 if self.model.is_some() {
@@ -678,6 +690,7 @@ impl App {
                 ui.menu_button("Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
                     item(ui, Cmd::ModDetails, &mut cmd);
+                    item(ui, Cmd::Parts, &mut cmd);
                     item(ui, Cmd::Dependencies, &mut cmd);
                     item(ui, Cmd::ExportMod, &mut cmd);
                     item(ui, Cmd::Validate, &mut cmd);
@@ -1729,7 +1742,11 @@ impl App {
     fn model_summary_inner(&mut self, ui: &mut egui::Ui, pending: &mut Option<(Op, PathBuf)>) {
         let editable = self.editable_model();
         let mut open_edit = false;
-        self.model_summary_head(ui, pending, editable, &mut open_edit);
+        let mut open_parts = false;
+        self.model_summary_head(ui, pending, editable, &mut open_edit, &mut open_parts);
+        if open_parts {
+            self.open_parts(parts_window::Tab::Remove);
+        }
         if open_edit {
             if let Some(m) = &self.model {
                 if let Ok(mdl) = &m.mdl {
@@ -1746,6 +1763,7 @@ impl App {
         pending: &mut Option<(Op, PathBuf)>,
         editable: bool,
         open_edit: &mut bool,
+        open_parts: &mut bool,
     ) {
         let Some(m) = &self.model else { return };
         ui.horizontal(|ui| {
@@ -1760,31 +1778,37 @@ impl App {
                 .size(14.5)
                 .color(theme::p().text),
             );
-            if editable {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Rename…")
-                        .on_hover_text("Rename this model and fix every path to it (F2)")
-                        .clicked()
-                    {
-                        *pending = Some((Op::Rename, m.file.clone()));
-                    }
-                    if theme::button(ui, "Copy…")
-                        .on_hover_text(
-                            "Make a copy of this model next to it or in another folder (Ctrl+D)",
-                        )
-                        .clicked()
-                    {
-                        *pending = Some((Op::Copy, m.file.clone()));
-                    }
-                    if theme::button(ui, "Edit…")
-                        .on_hover_text("LOD distances, bounding box, node transforms, material order and type, Vehicle Store group")
-                        .clicked()
-                    {
-                        *open_edit = true;
-                    }
-                });
-            }
         });
+        if editable {
+            ui.horizontal(|ui| {
+                if theme::button(ui, "Parts…")
+                    .on_hover_text("Take parts off this model, or add parts such as headlights and shoe gear from other models")
+                    .clicked()
+                {
+                    *open_parts = true;
+                }
+                if theme::button(ui, "Edit…")
+                    .on_hover_text("LOD distances, bounding box, node transforms, material order and type, Vehicle Store group")
+                    .clicked()
+                {
+                    *open_edit = true;
+                }
+                if theme::button(ui, "Copy…")
+                    .on_hover_text(
+                        "Make a copy of this model next to it or in another folder (Ctrl+D)",
+                    )
+                    .clicked()
+                {
+                    *pending = Some((Op::Copy, m.file.clone()));
+                }
+                if theme::button(ui, "Rename…")
+                    .on_hover_text("Rename this model and fix every path to it (F2)")
+                    .clicked()
+                {
+                    *pending = Some((Op::Rename, m.file.clone()));
+                }
+            });
+        }
         if let Some(at) = &m.at {
             let at = at.to_string();
             ui.label(RichText::new(&at).small().color(theme::p().muted))
@@ -2006,7 +2030,8 @@ impl App {
 
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
-        if self.selection == Selection::None || self.model.is_none() {
+        // The Parts panel takes its place.
+        if self.selection == Selection::None || self.model.is_none() || self.parts.is_some() {
             return;
         }
         egui::Panel::right("details")
@@ -2029,7 +2054,7 @@ impl App {
                     }
                     ui.monospace(&p);
                     ui.label(describe_path(&p));
-                    ui.weak("Meshes are kept as they are; repaints only change materials and textures.");
+                    ui.weak("Repaints only change materials and textures. To take this part off the model, or add others, press Parts… by the model's name.");
                 }
                 Selection::Material(p) => {
                     if self.detail_header(ui, "Detail · Material") {
@@ -2264,6 +2289,70 @@ impl App {
                 if self.mod_root.is_some() {
                     self.validate();
                 }
+            }
+        }
+    }
+
+    fn open_parts(&mut self, tab: parts_window::Tab) {
+        let Some(m) = &self.model else {
+            self.status = "Open a model first to change its parts.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "Parts can only be changed in a mod of your own. Copy this one somewhere editable first (Copy to edit, or the Livery Wizard).".into();
+            return;
+        }
+        if let (Ok(_), Some(at)) = (&m.mdl, &m.at) {
+            crashlog::action(format!("parts window: {}", m.file.display()));
+            self.parts = Some(PartsWindow::new(&m.file, at.clone(), tab));
+        }
+    }
+
+    fn close_parts(&mut self) {
+        self.parts = None;
+        self.viewport.picking = false;
+        self.viewport.picked = None;
+        self.viewport.set_extras(&[]);
+    }
+
+    fn parts_panel(&mut self, ui: &mut egui::Ui) {
+        // The preview follows edits made elsewhere (a text editor); picks need the
+        // same text here.
+        if self.parts.is_some() && self.parts_loads != self.viewport.loads {
+            self.parts_loads = self.viewport.loads;
+            let stale = self.model.as_ref().is_some_and(|m| {
+                let on_disk = std::fs::read_to_string(&m.file).ok();
+                matches!(&m.mdl, Ok(mdl) if on_disk.is_some_and(|t| t != mdl.file.src))
+            });
+            if stale {
+                self.reload_model();
+            }
+        }
+        let Some(w) = self.parts.as_mut() else {
+            return;
+        };
+        let Some(OpenModel { mdl: Ok(mdl), .. }) = self.model.as_ref().filter(|m| m.file == w.file)
+        else {
+            self.close_parts();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            PartsEvent::None => {}
+            PartsEvent::Close => self.close_parts(),
+            PartsEvent::Written(done) => {
+                crashlog::action(format!("parts: {}", done.message));
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                // Its node numbers are out of date.
+                self.model_edit = None;
             }
         }
     }
@@ -2784,6 +2873,7 @@ impl eframe::App for App {
         if let Some(c) = self.tree_panel(ui) {
             self.run(c, &ctx);
         }
+        self.parts_panel(ui);
         self.details_panel(ui);
         self.preview_panel(ui);
 

@@ -323,8 +323,7 @@ impl UnitEditor {
                         match car.map(|c| &c.file) {
                             Some(Ok(f)) => {
                                 r.on_hover_text(f.display().to_string());
-                                if ui
-                                    .small_button("Open")
+                                if theme::small_button(ui, "Open")
                                     .on_hover_text("Open this car's model")
                                     .clicked()
                                 {
@@ -336,8 +335,7 @@ impl UnitEditor {
                             }
                             None => {}
                         };
-                        if ui
-                            .add_enabled(editable, egui::Button::new("Remove").small())
+                        if theme::small_button_ex(ui, "Remove", editable)
                             .clicked()
                         {
                             action = Some((i, CarAction::Remove));
@@ -354,27 +352,26 @@ impl UnitEditor {
                             {
                                 action = Some((i, CarAction::Turn));
                             }
-                            if ui
-                                .add_enabled(i > 0, egui::Button::new("Up").small())
+                            theme::button_group(ui, |ui| {
+if theme::small_button_ex(ui, "Up", i > 0)
                                 .on_hover_text("Move towards the front")
                                 .clicked()
                             {
                                 action = Some((i, CarAction::Up));
                             }
-                            if ui
-                                .add_enabled(i + 1 < n, egui::Button::new("Down").small())
+                            if theme::small_button_ex(ui, "Down", i + 1 < n)
                                 .on_hover_text("Move towards the back")
                                 .clicked()
                             {
                                 action = Some((i, CarAction::Down));
                             }
-                            if ui
-                                .small_button("Copy")
+                            if theme::small_button(ui, "Copy")
                                 .on_hover_text("Add the same car again right behind it")
                                 .clicked()
                             {
                                 action = Some((i, CarAction::Duplicate));
                             }
+});
                         });
                     });
                     if let Some(car) = car.filter(|c| c.mdl.is_some()) {
@@ -389,8 +386,7 @@ impl UnitEditor {
                                 "multipleUnitOnly in the car's .mdl (metadata.transportVehicle). Cars made only for a unit set it to true so they don't show up alone in the store.",
                             );
                             if car.read_only.is_none()
-                                && ui
-                                    .small_button(if only { "Sell alone too" } else { "Unit only" })
+                                && theme::small_button(ui, if only { "Sell alone too" } else { "Unit only" })
                                     .on_hover_text(format!(
                                         "Set multipleUnitOnly = {} in this car's .mdl (backed up first)",
                                         !only
@@ -478,8 +474,7 @@ impl UnitEditor {
             let mut add: Option<PathBuf> = None;
             for (p, rel) in list.iter().take(shown) {
                 ui.horizontal(|ui| {
-                    if ui
-                        .small_button("+")
+                    if theme::small_button(ui, "+")
                         .on_hover_text("Add at the back")
                         .clicked()
                     {
@@ -558,16 +553,18 @@ impl UnitEditor {
                 .wrap(),
             );
             ui.horizontal(|ui| {
-                if theme::button(ui, "Save anyway").clicked() {
-                    ev = match self.save(protected.clone(), backup.clone(), true) {
-                        Ok(m) => UnitEvent::Status(m),
-                        Err(e) => UnitEvent::Status(format!("Not saved: {e}")),
-                    };
-                }
-                if theme::button(ui, "Reload from disk").clicked() {
-                    self.revert(ws);
-                    cars_changed = true;
-                }
+                theme::button_group(ui, |ui| {
+                    if theme::button(ui, "Save anyway").clicked() {
+                        ev = match self.save(protected.clone(), backup.clone(), true) {
+                            Ok(m) => UnitEvent::Status(m),
+                            Err(e) => UnitEvent::Status(format!("Not saved: {e}")),
+                        };
+                    }
+                    if theme::button(ui, "Reload from disk").clicked() {
+                        self.revert(ws);
+                        cars_changed = true;
+                    }
+                });
             });
         }
 

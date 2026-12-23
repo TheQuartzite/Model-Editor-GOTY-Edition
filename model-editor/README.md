@@ -431,6 +431,44 @@ first (Livery Wizard). Esc closes the browser.
 
 ![Swapping a texture](docs/screenshots/texture-swap.png)
 
+### Decals
+
+**Decals…** under the model's name (Ctrl+Shift+L, or the Tools menu) puts a logo,
+number or any other picture on the model. Choose a PNG, JPG, WebP, BMP, TGA or DDS,
+or drop one on the window. It starts as a flat square that is pressed onto the
+model and cut to the shape of the surface underneath, live as you move it.
+
+- Click the model to put it there, drag to move it, pull a corner to scale it, and
+  drag the round handle to turn it. The panel has exact numbers.
+- **Also on the other side** adds a copy that reads the right way round there.
+- **Follow every panel and rib** hugs every bump. **One smooth sheet** goes over
+  ribs and gaps like vinyl film.
+- **Straight from the side** projects the picture level, so it stretches where the
+  side curves into the roof. Untick it to wrap it around the curve.
+- A decal across a door is split, so the door takes its piece along when it opens.
+  To move a decal, set **Animation** back to **None (at rest)** first.
+- Only surfaces that can be seen take the decal. Parts whose texture is clear there
+  (a bodyside carrying on over a doorway, say) are looked through. The panel lists
+  the parts it sticks to after **On:**.
+
+**Save to the model** writes a thin mesh per LOD, a material and two textures
+(`decal_<name>…`) into the mod and adds them to the `.mdl`. Saved decals are listed in the
+panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
+last step back. Models outside your own mods can't be changed: copy them first.
+
+Decals saved by 0.5.19 or earlier don't show in the game: save them again
+(**Change…**, then **Save to the model**). Where one decal lies over another, give
+the upper one a bigger **More → Gap**, or the game may hide it.
+
+If a decal doesn't show in the game, place one on a flat part of the side and pick **More →
+Save a test sheet here**. It puts eight numbered squares there, each made another
+way, and a copy of the model's biggest part over the roof. Start the game once and
+note the numbers it shows: the Decals panel says what each one is, and **Remove**
+there takes the sheet off again. If a decal flickers, raise **More → Gap**; if it is
+upside down, tick **Store the texture upside down**.
+
+![Placing a decal](docs/screenshots/decals.png)
+
 ### Copying and renaming models and materials
 
 Right-click a model in the Models list, or a material of the open model, and pick
@@ -650,8 +688,8 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
 
 ## Not done yet
 
-- `.msh`/`.msh.blob` are read for the preview but never written; repaints don't
-  change meshes. The layout (float attributes, a separate `uint32` index list per
+- `.msh`/`.msh.blob` files are written for decals only, and no written mesh has been
+  loaded in the game yet; repaints don't change meshes. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.
 - Icons: the store picture's size (512 × 288) is a guess, and the camera angles,

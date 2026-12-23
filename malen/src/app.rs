@@ -18,6 +18,8 @@ use crate::io::{self, FileKind};
 use crate::paint::{self, Ink};
 use crate::selection::Mask;
 use crate::settings::{Settings, Tool};
+use crate::welcome::{self, FirstStart};
+use blueprint::tour::{self, Tour};
 
 pub struct MalenApp {
     pub docs: Vec<Doc>,
@@ -54,6 +56,9 @@ pub struct MalenApp {
     pub updates: updater::ui::Updates,
     /// The Mods list: switch between mods and their textures.
     pub mods: crate::mods::ModsPanel,
+    /// The first-start animation and pages, while they show.
+    pub first_start: Option<FirstStart>,
+    tour: Option<Tour>,
 }
 
 impl MalenApp {
@@ -93,6 +98,8 @@ impl MalenApp {
             wrap: Default::default(),
             wrap_full: true,
             mods: Default::default(),
+            first_start: None,
+            tour: None,
         };
         app.wrap.open = app.settings.wrap_open;
         app.wrap.flip_v = app.settings.wrap_flip_v;
@@ -102,10 +109,74 @@ impl MalenApp {
         }
         app.menu_banner =
             app.menu_entry == desktop::MenuEntry::Missing && !app.settings.app_menu_declined;
+        // Started with a texture to open: get to it, and leave the welcome for the
+        // next plain start.
+        if !app.settings.welcomed && files.is_empty() {
+            app.show_welcome();
+        }
         for f in files {
             app.open_path(&f);
         }
         app
+    }
+
+    pub fn show_welcome(&mut self) {
+        self.place_pending();
+        let folders = self.mods.cfg().clone();
+        self.first_start = Some(FirstStart::new(folders, self.settings.mods_open));
+    }
+
+    pub fn show_tour(&mut self) {
+        self.place_pending();
+        // The Mods list is one of its stops.
+        self.settings.mods_open = true;
+        self.tour = Some(Tour::new(welcome::TOUR));
+    }
+
+    /// The first start. Returns whether it hides everything else.
+    fn welcome_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(mut w) = self.first_start.take() else {
+            return false;
+        };
+        // A dropped file, or a question about closing, needs the app itself.
+        if self.dialog.is_some() || ui.ctx().input(|i| !i.raw.dropped_files.is_empty()) {
+            self.settings.welcomed = true;
+            w.leave();
+        }
+        if let Some(outcome) = w.show(ui, &self.menu_entry) {
+            if let welcome::Outcome::Finished {
+                mods_open,
+                add_to_menu,
+            } = outcome
+            {
+                self.settings.mods_open = mods_open;
+                if self.menu_banner {
+                    // Asked and answered on the last page.
+                    self.menu_banner = false;
+                    self.settings.app_menu_declined = !add_to_menu;
+                }
+                if add_to_menu {
+                    self.add_to_app_menu();
+                }
+            }
+            self.settings.welcomed = true;
+        }
+        let covers = w.covers_app();
+        if w.is_done() {
+            if w.tour {
+                self.show_tour();
+            }
+            match w.then {
+                Some(welcome::Then::NewImage) => {
+                    self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+                }
+                Some(welcome::Then::Open) => self.open_dialog(),
+                None => {}
+            }
+        } else {
+            self.first_start = Some(w);
+        }
+        covers
     }
 
     // ------------------------------------------------------------ helpers
@@ -1153,7 +1224,13 @@ impl eframe::App for MalenApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_drops_and_close(&ctx);
-        self.shortcuts(&ctx);
+        if self.welcome_ui(ui) {
+            return;
+        }
+        // Keys wait for the wipe and the tour.
+        if self.first_start.is_none() && self.tour.is_none() {
+            self.shortcuts(&ctx);
+        }
         self.shape_upkeep();
         self.text_upkeep();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
@@ -1170,40 +1247,53 @@ impl eframe::App for MalenApp {
                 .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
                 .show(ui, |ui| self.menu_banner_ui(ui));
         }
-        egui::Panel::top("tool_options")
+        let r = egui::Panel::top("tool_options")
             .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ui, |ui| self.tool_options(ui));
-        egui::Panel::bottom("status")
+        tour::mark(&ctx, "options", r.response.rect);
+        let r = egui::Panel::bottom("status")
             .frame(theme::chrome_frame())
             .show(ui, |ui| self.status_bar(ui));
+        tour::mark(&ctx, "status", r.response.rect);
         if self.settings.mods_open {
-            egui::Panel::left("mods")
+            let r = egui::Panel::left("mods")
                 .resizable(true)
                 .default_size(250.0)
                 .min_size(180.0)
                 .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(8, 8)))
                 .show(ui, |ui| self.mods_panel(ui));
+            tour::mark(&ctx, "mods", r.response.rect);
         }
-        egui::Panel::left("tools")
+        let r = egui::Panel::left("tools")
             .resizable(false)
             .exact_size(84.0)
             .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(8, 8)))
             .show(ui, |ui| self.tool_column(ui));
-        egui::Panel::right("panels")
+        tour::mark(&ctx, "tools", r.response.rect);
+        let r = egui::Panel::right("panels")
             .resizable(true)
             .default_size(260.0)
             .min_size(200.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| self.side_panels(ui));
-        egui::CentralPanel::default()
+        tour::mark(&ctx, "panels", r.response.rect);
+        let r = egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(theme::p().viewport)
                     .inner_margin(egui::Margin::same(6)),
             )
             .show(ui, |ui| self.central(ui));
+        tour::mark(&ctx, "canvas", r.response.rect);
 
         self.show_dialog(&ctx);
+        // A question about closing comes before the tour.
+        if self.dialog.is_none()
+            && let Some(mut t) = self.tour.take()
+            && t.show(&ctx)
+        {
+            self.tour = Some(t);
+        }
         if self.drag.is_none() {
             if let Some(d) = self.doc_mut() {
                 d.update_thumbs(&ctx);

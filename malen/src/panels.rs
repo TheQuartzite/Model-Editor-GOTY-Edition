@@ -27,6 +27,7 @@ impl MalenApp {
                     .color(theme::p().text),
             );
             ui.add_space(10.0);
+            let menus = ui.cursor().min;
             ui.menu_button("File", |ui| {
                 if ui.add(egui::Button::new("New…").shortcut_text("Ctrl+N")).clicked() {
                     self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
@@ -266,6 +267,14 @@ impl MalenApp {
                 if ui.button("Keyboard Shortcuts").clicked() {
                     self.dialog = Some(Dialog::Shortcuts);
                 }
+                if ui.button("Tour of the Window").clicked() {
+                    self.show_tour();
+                    ui.close();
+                }
+                if ui.button("First-Start Setup…").clicked() {
+                    self.show_welcome();
+                    ui.close();
+                }
                 match self.menu_entry.clone() {
                     MenuEntry::NotAppImage => {}
                     MenuEntry::Missing => {
@@ -300,6 +309,9 @@ impl MalenApp {
                     });
                 }
             });
+            let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
+            let menus = egui::Rect::from_min_max(menus, end).expand(4.0);
+            blueprint::tour::mark(ui.ctx(), "menus", menus);
         });
     }
 
@@ -435,9 +447,9 @@ impl MalenApp {
             } else {
                 theme::Kind::Normal
             };
-            if ui
-                .scope(|ui| theme::button_ex(ui, "Wrapped View", kind, true))
-                .inner
+            let r = ui.scope(|ui| theme::button_ex(ui, "Wrapped View", kind, true));
+            blueprint::tour::mark(ui.ctx(), "wrapped", r.inner.rect);
+            if r.inner
                 .on_hover_text("See the image on its model, live as you paint (Ctrl+Shift+W)")
                 .clicked()
             {

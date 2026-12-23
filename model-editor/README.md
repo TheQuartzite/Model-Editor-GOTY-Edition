@@ -68,6 +68,19 @@ Download `TF3-Model-Editor.exe` from the Releases page and run it; see the
 
 To build the `.exe` yourself: `packaging/windows/build-exe.sh model-editor` in Git Bash.
 
+## First start
+
+The first start after installing plays a short animation (any key or click skips it),
+then shows three pages:
+
+- **Folders:** searches for the staging area, the mod.io mod install folder and the
+  game. The switch *I know what I'm doing* lets you select each folder yourself.
+- **Art app:** links Malen.org if it is on the computer, or another art app.
+- **Tour:** points at each part of the window and says what it does.
+
+Updates don't show it: it only appears when there are no saved settings. *Help ›
+First-start setup…* and *Help › Tour of the window* show it again.
+
 ## Packed game files
 
 The game ships the base game, the DLCs and mods it has cooked with `content/` packed

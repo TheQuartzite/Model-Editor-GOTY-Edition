@@ -456,11 +456,11 @@ model and cut to the shape of the surface underneath, live as you move it.
 panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
 
-Decals saved by 0.5.19 or earlier don't show in the game. Their material is now laid
-out like the see-through ones in mods the game loads; save them again to get it
-(**Change…**, then **Save to the model**). This hasn't been confirmed in the game yet.
+Decals saved by 0.5.19 or earlier don't show in the game: save them again
+(**Change…**, then **Save to the model**). Where one decal lies over another, give
+the upper one a bigger **More → Gap**, or the game may hide it.
 
-If a decal still doesn't show, place one on a flat part of the side and pick **More →
+If a decal doesn't show in the game, place one on a flat part of the side and pick **More →
 Save a test sheet here**. It puts eight numbered squares there, each made another
 way, and a copy of the model's biggest part over the roof. Start the game once and
 note the numbers it shows: the Decals panel says what each one is, and **Remove**

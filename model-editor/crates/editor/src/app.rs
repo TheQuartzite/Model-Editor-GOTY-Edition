@@ -2537,8 +2537,14 @@ if theme::button(ui, "Rename…")
     }
 
     fn open_pan_well(&mut self) {
-        let Some(m) = self.model.as_ref().filter(|_| self.unit.is_none()) else {
-            self.status = "Open a vehicle model first, then cut a pan well into its roof.".into();
+        // A train set opened earlier stays in memory, so only the lack of an open
+        // model says that the set is what's on screen.
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then cut a pan well into its roof.".into()
+            } else {
+                "Open a vehicle model first, then cut a pan well into its roof.".into()
+            };
             return;
         };
         let Ok(mdl) = &m.mdl else {
@@ -2567,7 +2573,7 @@ if theme::button(ui, "Rename…")
         let mdl = self
             .model
             .as_ref()
-            .filter(|m| m.file == w.file && self.unit.is_none())
+            .filter(|m| m.file == w.file)
             .and_then(|m| m.mdl.as_ref().ok());
         let Some(mdl) = mdl else {
             self.close_pan_well();

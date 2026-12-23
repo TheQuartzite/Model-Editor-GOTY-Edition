@@ -536,8 +536,37 @@ exists.
 
 ### Edit model window
 
-**Edit…** (next to Copy/Rename above the open model) opens the editing tools of the
-official Model Editor that a reskin needs:
+**Edit…** (next to Copy/Rename above the open model, in the Tools menu as **Model
+details**, or Ctrl+M) edits what's in the `.mdl` without opening the file. Its
+first two tabs and the last share one **Save** and one **Undo**:
+
+- **Details**: name and description, first and last year, store group, price, running
+  costs, lifespan, top speed, weights, engines (type, power, tractive effort; add and
+  remove), capacity and cargo of every compartment, loading speed, comfort, track and
+  road types, noise and pollution. Ships and aircraft show their own values. Speeds are
+  in km/h, power in kW, lifespan in years. **Auto** lets the game work a value out
+  (`-1` in the file); an empty box means the value isn't in the file.
+- **Particles**: the emitters of `metadata.particleSystem`, with every key the TF3 wiki
+  lists: node, position, amount, lifetime, speed, size, opacity and colour over a
+  particle's life, rotation, textures and more. **Copy** and **Paste** carry an emitter
+  from one model to another, with its texture paths fixed. The preview marks each
+  emitter on the model, with an arrow for its speed; it doesn't draw the particles.
+- **All values**: every value in the file as a tree, with a search box. **…** on a row
+  adds, duplicates or removes values.
+
+If the name is a translation key that the mod's `strings.json` has, the texts there
+are edited, one per language. **Give this model its own text** writes the name in the
+`.mdl` instead. If the key isn't in the mod's `strings.json`, typing over it replaces it.
+
+Models of the game, the Mod Hub and packed mods open read only (**Details…**), to look
+up values or copy an emitter. `tf3-model-editor <model> --edit-model`, `--particles` and
+`--all-values` open the window directly.
+
+![The Details tab](docs/screenshots/model-details.png)
+![The Particles tab](docs/screenshots/model-particles.png)
+
+The other tabs are the editing tools of the official Model Editor that a reskin needs,
+and save at once:
 
 - **LODs**: `visibleFrom` / `visibleTo` per LOD and the texture LOD flag
   (`textureLodBase`); gaps between LODs are pointed out;
@@ -736,6 +765,9 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   don't change meshes. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.
+- Particles: the wiki doesn't show how a random amount is written inside a vector such as
+  `velocity`. Existing ones keep their form; a new one is written with one amount per
+  axis, which hasn't been tried in the game.
 - Icons: the store picture's size (512 × 288) is a guess, and the camera angles,
   lighting and track strip are matched by eye to the official editor's output. Buses, trucks, ships and planes
   use the rail height (112 px) until a base game icon of theirs is checked.

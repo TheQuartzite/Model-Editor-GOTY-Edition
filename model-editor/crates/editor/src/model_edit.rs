@@ -1,4 +1,5 @@
-//! The "Edit model" window: the editing tools of the official Model Editor that
+//! The "Edit model" window. Details, Particles and All values are in
+//! [`crate::model_details`]; the rest are the editing tools of the official Model Editor that
 //! a reskinner reaches for, per the TF3 docs (Model editor guide):
 //!
 //! - **LODs**: `visibleFrom` / `visibleTo` and the texture LOD flag (`textureLodBase`);
@@ -24,10 +25,13 @@ use tf3_formats::scene;
 use tf3_formats::workspace::Workspace;
 use tf3_formats::write::{CommitOptions, WritePlan};
 
+use crate::model_details::{DetailsEditor, Page};
 use crate::theme;
+use crate::view::EmitterMark;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Page(Page),
     Lods,
     Bounds,
     Nodes,
@@ -40,6 +44,8 @@ pub enum EditEvent {
     Close,
     /// Files were written: reload the model. The text goes in the status bar.
     Written(String),
+    /// Files were written, and this puts them back.
+    Saved(fileops::Done),
 }
 
 pub struct ModelEditWindow {
@@ -58,6 +64,9 @@ pub struct ModelEditWindow {
     mat_order: String,
     group: String,
     message: Option<(bool, String)>,
+    details: DetailsEditor,
+    /// Closing was asked for with unsaved changes.
+    confirm_close: bool,
 }
 
 fn f(v: f64) -> String {
@@ -73,11 +82,14 @@ fn parse(s: &str) -> Option<f64> {
 }
 
 impl ModelEditWindow {
-    pub fn new(file: &Path, at: Option<Resolved>, mdl: &Mdl) -> Self {
+    /// `read_only` says why the model can't be saved, if it can't; only the tabs of
+    /// [`crate::model_details`] are shown then.
+    pub fn new(file: &Path, at: Option<Resolved>, mdl: &Mdl, read_only: Option<String>) -> Self {
+        let details = DetailsEditor::new(file, at.clone(), mdl, read_only);
         let mut w = ModelEditWindow {
             file: file.to_path_buf(),
             at,
-            tab: Tab::Lods,
+            tab: Tab::Page(Page::Details),
             lod_fields: Vec::new(),
             bb: Default::default(),
             include_lights: true,
@@ -90,13 +102,39 @@ impl ModelEditWindow {
             mat_order: String::new(),
             group: String::new(),
             message: None,
+            details,
+            confirm_close: false,
         };
         w.refresh(mdl);
         w
     }
 
+    /// Show the particle emitters, for `--particles`.
+    pub fn open_particles(&mut self) {
+        self.tab = Tab::Page(Page::Particles);
+    }
+
+    /// Show every value, for `--all-values`.
+    pub fn open_values(&mut self) {
+        self.tab = Tab::Page(Page::Values);
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.details.is_dirty()
+    }
+
+    /// The emitters to mark in the preview, while the Particles tab is open.
+    pub fn marks(&mut self) -> Vec<EmitterMark> {
+        if self.tab == Tab::Page(Page::Particles) {
+            self.details.marks()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Fill the fields from the model as it is on disk.
     pub fn refresh(&mut self, mdl: &Mdl) {
+        self.details.refresh(mdl);
         self.lod_fields = mdl
             .lods()
             .iter()
@@ -177,8 +215,14 @@ impl ModelEditWindow {
     ) -> EditEvent {
         let mut ev = EditEvent::None;
         let mut open = true;
+        let mut discard = false;
         let title = format!(
-            "Edit model: {}",
+            "{}: {}",
+            if self.details.read_only.is_some() {
+                "Model details"
+            } else {
+                "Edit model"
+            },
             self.file
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -186,38 +230,93 @@ impl ModelEditWindow {
         );
         egui::Window::new(title)
             .open(&mut open)
-            .default_size([560.0, 460.0])
+            .default_size([
+                690.0,
+                (ctx.content_rect().height() * 0.8).clamp(420.0, 820.0),
+            ])
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                let read_only = self.details.read_only.is_some();
+                ui.horizontal_wrapped(|ui| {
                     for (t, name) in [
+                        (Tab::Page(Page::Details), "Details"),
+                        (Tab::Page(Page::Particles), "Particles"),
                         (Tab::Lods, "LODs"),
                         (Tab::Bounds, "Bounding box"),
                         (Tab::Nodes, "Nodes"),
                         (Tab::Materials, "Materials"),
                         (Tab::Group, "Store group"),
+                        (Tab::Page(Page::Values), "All values"),
                     ] {
-                        if ui.selectable_label(self.tab == t, name).clicked() {
+                        if read_only && !matches!(t, Tab::Page(_)) {
+                            continue;
+                        }
+                        // What's typed on Details has to be valid to move on.
+                        if ui.selectable_label(self.tab == t, name).clicked()
+                            && self.tab != t
+                            && self.details.settle()
+                        {
                             self.tab = t;
                             self.message = None;
                         }
                     }
                 });
                 ui.separator();
-                ev = match self.tab {
-                    Tab::Lods => self.lods_tab(ui, mdl, &protected, &backup),
-                    Tab::Bounds => self.bounds_tab(ui, ws, mdl, &protected, &backup),
-                    Tab::Nodes => self.nodes_tab(ui, mdl, &protected, &backup),
-                    Tab::Materials => self.materials_tab(ui, ws, mdl, &protected, &backup),
-                    Tab::Group => self.group_tab(ui, ws, mdl, &protected, &backup),
-                };
+                if let Tab::Page(page) = self.tab {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("page", page as u8))
+                        .auto_shrink([false, false])
+                        .max_height((ui.available_height() - 90.0).max(160.0))
+                        .show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            self.details.show(ui, page);
+                        });
+                    ui.separator();
+                    if self.details.footer(ui) {
+                        if let Some(done) = self.details.save(&backup, &protected) {
+                            crashlog::action(done.message.clone());
+                            ev = EditEvent::Saved(done);
+                        }
+                    }
+                } else if self.details.is_dirty() {
+                    // These tabs write straight to the file, which would leave the
+                    // unsaved changes behind.
+                    ui.label("Details, Particles or All values has changes that aren't saved yet. Save or undo them first.");
+                    if self.details.footer(ui) {
+                        if let Some(done) = self.details.save(&backup, &protected) {
+                            ev = EditEvent::Saved(done);
+                        }
+                    }
+                } else {
+                    ev = match self.tab {
+                        Tab::Page(_) => EditEvent::None,
+                        Tab::Lods => self.lods_tab(ui, mdl, &protected, &backup),
+                        Tab::Bounds => self.bounds_tab(ui, ws, mdl, &protected, &backup),
+                        Tab::Nodes => self.nodes_tab(ui, mdl, &protected, &backup),
+                        Tab::Materials => self.materials_tab(ui, ws, mdl, &protected, &backup),
+                        Tab::Group => self.group_tab(ui, ws, mdl, &protected, &backup),
+                    };
+                }
+                if self.confirm_close && self.details.is_dirty() {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::p().warn, "Close without saving the changes?");
+                        theme::button_group(ui, |ui| {
+                            discard = theme::button(ui, "Discard changes").clicked();
+                            if theme::button(ui, "Keep editing").clicked() {
+                                self.confirm_close = false;
+                            }
+                        });
+                    });
+                }
                 if let Some((ok, m)) = &self.message {
                     ui.add_space(6.0);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
                 }
             });
-        if !open {
+        if !open && self.details.is_dirty() && !matches!(ev, EditEvent::Saved(_)) {
+            self.confirm_close = true;
+        } else if !open || discard {
             return EditEvent::Close;
         }
         ev

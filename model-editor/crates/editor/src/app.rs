@@ -459,7 +459,6 @@ impl App {
                 }
             }
             Cmd::PanWell => self.open_pan_well(),
-            Cmd::Pantograph => self.open_parts(parts_window::Tab::Pantograph),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
                     self.viewport.decal_tool = None;
@@ -1936,7 +1935,7 @@ if theme::button(ui, "Rename…")
                         *open_decals = true;
                     }
                     if theme::button(ui, "Parts…")
-                        .on_hover_text("Take parts off this model, or add parts such as headlights and shoe gear from other models (Ctrl+Shift+P)")
+                        .on_hover_text("Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)")
                         .clicked()
                     {
                         *open_parts = true;
@@ -2584,9 +2583,9 @@ if theme::button(ui, "Rename…")
         // model says that the set is what's on screen.
         let Some(m) = &self.model else {
             self.status = if self.unit.is_some() {
-                "A whole train set is open. Open the vehicle you want from it, then cut a pan well into its roof.".into()
+                "A whole train set is open. Open the vehicle you want from it, then cut a recess into its roof.".into()
             } else {
-                "Open a vehicle model first, then cut a pan well into its roof.".into()
+                "Open a vehicle model first, then cut a recess into its roof.".into()
             };
             return;
         };

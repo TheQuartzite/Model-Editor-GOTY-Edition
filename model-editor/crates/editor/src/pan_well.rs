@@ -1,4 +1,4 @@
-//! The Pan well panel: cut a box-shaped recess into the open vehicle's roof.
+//! The Recess Cutter's panel (for pan wells, mostly): cut a box-shaped recess into the open vehicle's roof.
 //!
 //! The well is placed in the 3D view (click the roof, drag the outline or its
 //! edges) or by number, and the view shows the cut as it will be saved. The work
@@ -289,7 +289,7 @@ impl PanWellWindow {
             Ok(p) => {
                 let lods = p.cut_lods.len();
                 let mut msg = format!(
-                    "Cut a pan well into {} ({lods} LOD{})",
+                    "Cut a recess into {} ({lods} LOD{})",
                     self.file
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -345,7 +345,7 @@ impl PanWellWindow {
             .default_size(370.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| {
-                open = panel_title(ui, ToolIcon::Well, "Cut a pan well");
+                open = panel_title(ui, ToolIcon::Well, "Recess Cutter");
                 clear_of_scroll_bar(ui);
                 let mut cut = false;
                 egui::Panel::bottom("pan-well-foot")
@@ -404,16 +404,16 @@ impl PanWellWindow {
             ui.colored_label(theme::p().err, e);
         }
         ui.checkbox(&mut self.then_panto, "Choose a pantograph for it next")
-            .on_hover_text("Once the well is cut, pick a pantograph from the game's or a mod's vehicles to stand in it");
+            .on_hover_text("Once the recess is cut, pick a pantograph from the game's or a mod's vehicles to stand in it");
         let ready = self.loading.is_none() && self.result.is_ok() && self.survey.is_some();
-        theme::wide_primary(ui, "Cut the well", ready)
+        theme::wide_primary(ui, "Cut the recess", ready)
             .on_hover_text("Save the cut meshes as new files in this mod and point the model at them. The original meshes stay as they are, and Undo is in the status bar.")
             .clicked()
     }
 
     fn place(&mut self, ui: &mut egui::Ui) {
         step(ui, "1  Place it");
-        ui.label(RichText::new("Click the roof to put the well there. Drag the outline to move it, or its square handles to resize it.").color(theme::p().text_dim));
+        ui.label(RichText::new("Click the roof to put the recess there. Drag the outline to move it, or its square handles to resize it.").color(theme::p().text_dim));
         let before = self.well;
         let w = &mut self.well;
         form_row(
@@ -442,7 +442,7 @@ impl PanWellWindow {
         form_row(
             ui,
             "Depth",
-            "From the roof down to the floor of the well",
+            "From the roof down to the floor of the recess",
             |ui| numbers(ui, &mut [("", &mut w.depth, 0.01, 0.02..=3.0, " m")]),
         );
         if *w != before {
@@ -474,7 +474,7 @@ impl PanWellWindow {
                     if ui
                         .checkbox(&mut on, name)
                         .on_hover_text(format!(
-                            "Covers {:.0}% of the outline. Ticked parts are cut; the rest stay whole, such as a pantograph standing in the well.",
+                            "Covers {:.0}% of the outline. Ticked parts are cut; the rest stay whole, such as a pantograph standing in the recess.",
                             c.coverage * 100.0
                         ))
                         .changed()
@@ -511,6 +511,6 @@ impl PanWellWindow {
             self.dirty = true;
         }
         ui.checkbox(&mut self.every_lod, "Cut every LOD")
-            .on_hover_text("Also cut the simpler versions of the model shown from further away, so the well doesn't vanish");
+            .on_hover_text("Also cut the simpler versions of the model shown from further away, so the recess doesn't vanish");
     }
 }

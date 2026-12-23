@@ -652,10 +652,7 @@ impl App {
         let mut check_updates = false;
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
             let sc = c.shortcut_text(b);
-            if ui
-                .add(egui::Button::new(c.label()).shortcut_text(sc))
-                .clicked()
-            {
+            if theme::menu_item(ui, c.label(), &sc).clicked() {
                 *out = Some(c);
                 ui.close();
             }
@@ -670,7 +667,7 @@ impl App {
                         .color(theme::p().text),
                 );
                 ui.add_space(10.0);
-                ui.menu_button("File", |ui| {
+                theme::menu(ui, "File", |ui| {
                     item(ui, Cmd::OpenModel, &mut cmd);
                     item(ui, Cmd::OpenMod, &mut cmd);
                     item(ui, Cmd::FindModel, &mut cmd);
@@ -678,12 +675,12 @@ impl App {
                     ui.separator();
                     item(ui, Cmd::CopyFile, &mut cmd);
                     item(ui, Cmd::RenameFile, &mut cmd);
-                    ui.menu_button("Recent", |ui| {
+                    theme::submenu(ui, "Recent", |ui| {
                         if recent.is_empty() {
-                            ui.weak("nothing yet");
+                            theme::menu_note(ui, "nothing yet");
                         }
                         for r in &recent {
-                            if ui.button(r.display().to_string()).clicked() {
+                            if theme::menu_item(ui, &r.display().to_string(), "").clicked() {
                                 open_recent = Some(r.clone());
                                 ui.close();
                             }
@@ -692,7 +689,7 @@ impl App {
                     ui.separator();
                     item(ui, Cmd::Quit, &mut cmd);
                 });
-                ui.menu_button("Tools", |ui| {
+                theme::menu(ui, "Tools", |ui| {
                     item(ui, Cmd::LiveryWizard, &mut cmd);
                     item(ui, Cmd::ModDetails, &mut cmd);
                     item(ui, Cmd::Dependencies, &mut cmd);
@@ -703,42 +700,43 @@ impl App {
                     ui.separator();
                     item(ui, Cmd::Settings, &mut cmd);
                 });
-                ui.menu_button("View", |ui| {
+                theme::menu(ui, "View", |ui| {
                     item(ui, Cmd::ToggleProblems, &mut cmd);
                     item(ui, Cmd::CommandMenu, &mut cmd);
                 });
-                ui.menu_button("Help", |ui| {
+                theme::menu(ui, "Help", |ui| {
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
                         desktop::MenuEntry::Missing => {
-                            if ui.button("Add to app menu").clicked() {
+                            if theme::menu_item(ui, "Add to app menu", "").clicked() {
                                 menu_action = Some(true);
                                 ui.close();
                             }
                         }
                         desktop::MenuEntry::Ours => {
-                            if ui.button("Remove from app menu").clicked() {
+                            if theme::menu_item(ui, "Remove from app menu", "").clicked() {
                                 menu_action = Some(false);
                                 ui.close();
                             }
                         }
                         desktop::MenuEntry::OtherTool(p) => {
-                            ui.weak("In the app menu").on_hover_text(format!(
+                            theme::menu_note(ui, "In the app menu").on_hover_text(format!(
                                 "Another tool (such as Gear Lever) added it: {}",
                                 p.display()
                             ));
                         }
                     }
-                    if ui.button("Check for updates…").clicked() {
+                    if theme::menu_item(ui, "Check for updates…", "").clicked() {
                         check_updates = true;
                         ui.close();
                     }
-                    ui.label(format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
+                    theme::menu_note(ui, format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
                 // TF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Screenshot")
+                    theme::button_group(ui, |ui| {
+if theme::button(ui, "Screenshot")
                         .on_hover_text("Make the open vehicle's in-game icons: store picture, small icon, list icon and their recolour masks")
                         .clicked()
                     {
@@ -747,6 +745,7 @@ impl App {
                     if theme::button(ui, "Validate").clicked() {
                         cmd = Some(Cmd::Validate);
                     }
+});
                     if theme::primary(ui, "Livery Wizard").clicked() {
                         cmd = Some(Cmd::LiveryWizard);
                     }
@@ -810,7 +809,8 @@ impl App {
                             "⚠ The editor crashed last time. A detailed log was saved:",
                         );
                         ui.monospace(log.display().to_string());
-                        if theme::button(ui, "Open log").clicked() {
+                        theme::button_group(ui, |ui| {
+if theme::button(ui, "Open log").clicked() {
                             platform::open(&log);
                         }
                         if theme::button(ui, "Dismiss").clicked() {
@@ -818,6 +818,7 @@ impl App {
                             self.crash_banner = None;
                             self.save_config();
                         }
+});
                     });
                 }
                 if self.menu_banner {
@@ -845,7 +846,8 @@ impl App {
                             format!("the unfinished livery \"{}\"", d.livery_name)
                         };
                         ui.label(format!("Autosave found {what}."));
-                        if theme::button(ui, "Resume").clicked() {
+                        theme::button_group(ui, |ui| {
+if theme::button(ui, "Resume").clicked() {
                             self.wizard = Some(Wizard::new(d, &self.ws));
                             self.resume_banner = None;
                         }
@@ -853,6 +855,7 @@ impl App {
                             let _ = std::fs::remove_file(config::autosave_path());
                             self.resume_banner = None;
                         }
+});
                     });
                 }
             });
@@ -1168,7 +1171,8 @@ impl App {
         let count = self.mods_rows().len();
         theme::section_label(ui, &format!("Mods ({count})"));
         ui.horizontal(|ui| {
-            if theme::button(ui, "Add mods folder…")
+            theme::button_group(ui, |ui| {
+if theme::button(ui, "Add mods folder…")
                 .on_hover_text("A folder that holds mods, such as your staging area. Every mod inside it is listed here.")
                 .clicked()
             {
@@ -1177,6 +1181,7 @@ impl App {
             if theme::button(ui, "Open mod…").clicked() {
                 *nav = Nav::Cmd(Cmd::OpenMod);
             }
+});
         });
         if count == 0 {
             ui.add_space(4.0);
@@ -1250,18 +1255,23 @@ impl App {
                 let r = theme::list_row(ui, "mods", hash(&m.path), here, &m.name)
                     .on_hover_text(&m.hover);
                 if m.hub {
-                    r.context_menu(|ui| {
-                        if ui
-                            .button("Copy to edit it (staging area or mods folder)…")
-                            .clicked()
+                    theme::context_menu(&r, |ui| {
+                        if theme::menu_item(
+                            ui,
+                            "Copy to edit it (staging area or mods folder)…",
+                            "",
+                        )
+                        .clicked()
                         {
                             *nav = Nav::CopyHubMod(m.path.clone());
                             ui.close();
                         }
                     });
                 } else if m.group != ModGroup::Game {
-                    r.context_menu(|ui| {
-                        if ui.button("Edit name, description and creators…").clicked() {
+                    theme::context_menu(&r, |ui| {
+                        if theme::menu_item(ui, "Edit name, description and creators…", "")
+                            .clicked()
+                        {
                             *nav = Nav::ModDetails(m.path.clone());
                             ui.close();
                         }
@@ -1402,12 +1412,14 @@ impl App {
                     self.models_flat = tree;
                 }
                 if tree && self.model_filter.trim().is_empty() {
-                    if theme::button(ui, "Open all").clicked() {
-                        model_tree::all_paths(&self.model_tree, &mut self.model_tree_open);
-                    }
-                    if theme::button(ui, "Close all").clicked() {
-                        self.model_tree_open.clear();
-                    }
+                    theme::button_group(ui, |ui| {
+                        if theme::button(ui, "Open all").clicked() {
+                            model_tree::all_paths(&self.model_tree, &mut self.model_tree_open);
+                        }
+                        if theme::button(ui, "Close all").clicked() {
+                            self.model_tree_open.clear();
+                        }
+                    });
                 }
             });
         } else {
@@ -1449,22 +1461,21 @@ impl App {
             if r.clicked() {
                 open_model(nav, m);
             }
-            r.context_menu(|ui| {
-                if ui.button("Open").clicked() {
+            theme::context_menu(&r, |ui| {
+                if theme::menu_item(ui, "Open", "").clicked() {
                     open_model(nav, m);
                     ui.close();
                 }
                 if !read_only {
-                    if ui.button("Copy…").clicked() {
+                    if theme::menu_item(ui, "Copy…", "").clicked() {
                         *nav = Nav::FileOp(Op::Copy, m.path.clone());
                         ui.close();
                     }
-                    if ui.button("Rename…").clicked() {
+                    if theme::menu_item(ui, "Rename…", "").clicked() {
                         *nav = Nav::FileOp(Op::Rename, m.path.clone());
                         ui.close();
                     }
-                    if ui
-                        .button("New multiple unit from this car…")
+                    if theme::menu_item(ui, "New multiple unit from this car…", "")
                         .on_hover_text(
                             "Start a .mu.lua beside this model, with it as the front car",
                         )
@@ -1790,7 +1801,8 @@ impl App {
             );
             if editable {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Rename…")
+                    theme::button_group(ui, |ui| {
+if theme::button(ui, "Rename…")
                         .on_hover_text("Rename this model and fix every path to it (F2)")
                         .clicked()
                     {
@@ -1810,6 +1822,7 @@ impl App {
                     {
                         *open_edit = true;
                     }
+});
                 });
             }
         });
@@ -1888,21 +1901,19 @@ impl App {
                     },
                 );
                 if editable {
-                    r.context_menu(|ui| {
+                    theme::context_menu(&r, |ui| {
                         if file.is_none() {
-                            ui.weak("This material isn't a loose file of this mod.");
+                            theme::menu_note(ui, "This material isn't a loose file of this mod.");
                             return;
                         }
-                        if ui
-                            .button("Copy…")
+                        if theme::menu_item(ui, "Copy…", "")
                             .on_hover_text("Copy this material, and use the copy in this model")
                             .clicked()
                         {
                             *pending = file.clone().map(|f| (Op::Copy, f));
                             ui.close();
                         }
-                        if ui
-                            .button("Rename…")
+                        if theme::menu_item(ui, "Rename…", "")
                             .on_hover_text("Rename this material and fix every path to it")
                             .clicked()
                         {
@@ -1991,8 +2002,8 @@ impl App {
                                     sel
                                 };
                             }
-                            r.context_menu(|ui| {
-                                if ui.button("Show only this").clicked() {
+                            theme::context_menu(&r, |ui| {
+                                if theme::menu_item(ui, "Show only this", "").clicked() {
                                     self.viewport.hidden = meshes
                                         .iter()
                                         .map(|m| m.path.clone())
@@ -2000,7 +2011,7 @@ impl App {
                                         .collect();
                                     ui.close();
                                 }
-                                if ui.button("Show all").clicked() {
+                                if theme::menu_item(ui, "Show all", "").clicked() {
                                     self.viewport.hidden.clear();
                                     ui.close();
                                 }
@@ -2774,7 +2785,7 @@ impl App {
                                         "~/mod.io/common/10640/mods"
                                     }),
                             );
-                            if ui.button("Add folder…").clicked() {
+                            if theme::button(ui, "Add folder…").clicked() {
                                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                                     if !form.hub_dirs.is_empty() {
                                         form.hub_dirs.push('\n');

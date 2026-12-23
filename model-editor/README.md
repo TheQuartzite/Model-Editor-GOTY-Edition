@@ -385,8 +385,11 @@ Settings).
 *Settings › Embellishments* has a switch for every animation. Changes show at once
 and are saved as you click; none of them changes what the editor does.
 
-- **Buttons:** a glint when you point at one, an outline when you click, or the
-  earlier slanted stripes in place of both.
+- **Buttons:** small triangles that cross a button when you point at it or click it,
+  or the earlier slanted stripes in its place.
+- **Drop-downs and menus:** they roll down as they open, the highlight travels between
+  rows, and the box of a drop-down rolls to the new choice. A drop-down stays open
+  after a choice: click its box, click elsewhere or press Esc to close it.
 - **Lists and panels:** the highlight moves to the row you pick, the Detail panel's
   lines fade in from the top, a sweep across changed panels (off to begin with),
   the sliding STATUS tag, and a flash on the results when Validate finishes.

@@ -624,17 +624,16 @@ impl Viewport {
             ui.strong("3D preview");
             if let Some(l) = &self.loaded {
                 let mut lod = self.lod;
-                egui::ComboBox::from_id_salt("lod")
-                    .selected_text(if self.view.auto_lod {
-                        format!("LOD {lod} (auto)")
-                    } else {
-                        format!("LOD {lod}")
+                let auto = self.view.auto_lod;
+                let names: Vec<String> = (0..l.lod_count)
+                    .map(|i| match auto && i == lod {
+                        true => format!("LOD {i} (auto)"),
+                        false => format!("LOD {i}"),
                     })
-                    .show_ui(ui, |ui| {
-                        for i in 0..l.lod_count {
-                            ui.selectable_value(&mut lod, i, format!("LOD {i}"));
-                        }
-                    });
+                    .collect();
+                if let Some(i) = theme::dropdown(ui, "lod", 120.0, &names, Some(lod), "") {
+                    lod = i;
+                }
                 if lod != self.lod {
                     // Picking a LOD by hand turns Auto LOD off.
                     if self.view.auto_lod {
@@ -645,21 +644,21 @@ impl Viewport {
                     self.start_load(true);
                 }
             }
-            if ui
-                .button("Frame")
+            theme::button_group(ui, |ui| {
+if theme::button(ui, "Frame")
                 .on_hover_text("Fit the whole model in view (or double-click the view)")
                 .clicked()
             {
                 self.camera = None;
                 self.start_load(false);
             }
-            if ui
-                .button("Reload")
+            if theme::button(ui, "Reload")
                 .on_hover_text("Read every file again. This also happens by itself when a file is saved.")
                 .clicked()
             {
                 self.reload();
             }
+});
             ui.checkbox(&mut self.show_grid, "Grid");
             ui.checkbox(&mut self.flip_v, "Flip textures")
                 .on_hover_text("Turn every texture upside down. Use it if a livery shows up mirrored top to bottom, and tell me so the default can be fixed.");
@@ -1139,7 +1138,7 @@ impl Viewport {
             ui.checkbox(&mut self.view.ambient_occlusion, "AO")
                 .on_hover_text("Ambient occlusion from each material's metal/gloss/AO map");
             ui.checkbox(&mut self.view.shadow, "Shadow");
-            if ui.button("Options…").clicked() {
+            if theme::button(ui, "Options…").clicked() {
                 self.options_open = !self.options_open;
             }
             if self.view != before {
@@ -1182,19 +1181,21 @@ impl Viewport {
         ui.horizontal(|ui| {
             ui.label("Animation");
             let mut pick = self.anim.event.clone();
-            egui::ComboBox::from_id_salt("anim")
-                .selected_text(pick.clone().unwrap_or_else(|| "None (at rest)".into()))
-                .width(200.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut pick, None, "None (at rest)");
-                    for (n, l) in &names {
-                        ui.selectable_value(
-                            &mut pick,
-                            Some(n.clone()),
-                            format!("{n}  ({:.1} s)", l / 1000.0),
-                        );
-                    }
-                });
+            let labels: Vec<String> = std::iter::once("None (at rest)".to_string())
+                .chain(
+                    names
+                        .iter()
+                        .map(|(n, l)| format!("{n}  ({:.1} s)", l / 1000.0)),
+                )
+                .collect();
+            let here = match &pick {
+                None => Some(0),
+                Some(e) => names.iter().position(|(n, _)| n == e).map(|i| i + 1),
+            };
+            let missing = pick.clone().unwrap_or_default();
+            if let Some(i) = theme::dropdown(ui, "anim", 230.0, &labels, here, &missing) {
+                pick = i.checked_sub(1).map(|i| names[i].0.clone());
+            }
             if pick != self.anim.event {
                 crashlog::action(format!("3D preview: animation {pick:?}"));
                 self.anim.event = pick;
@@ -1203,7 +1204,7 @@ impl Viewport {
             }
             ui.add_enabled_ui(self.anim.event.is_some(), |ui| {
                 let label = if self.anim.playing { "Pause" } else { "Play" };
-                if ui.button(label).clicked() {
+                if theme::button(ui, label).clicked() {
                     if !self.anim.playing && self.anim.time >= len {
                         self.anim.time = 0.0;
                     }
@@ -1712,8 +1713,7 @@ impl Viewport {
                     }
                     None => {
                         ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("Make icons"))
+                            if theme::button_ex(ui, "Make icons", theme::Kind::Normal, !busy)
                                 .clicked()
                             {
                                 go = true;

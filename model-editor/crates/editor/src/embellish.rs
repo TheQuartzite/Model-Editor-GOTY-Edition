@@ -38,21 +38,35 @@ impl Embellishments {
         group(ui, "Buttons", &mut |ui| {
             row(
                 ui,
-                &mut m.button_glint,
-                "Glint",
-                "A band of light crosses once when you point at a button.",
-            );
-            row(
-                ui,
-                &mut m.button_click,
-                "Click outline",
-                "The button presses in and a white outline moves outwards.",
+                &mut m.button_sweep,
+                "Triangles",
+                "Small triangles cross a button when you point at it or click it.",
             );
             row(
                 ui,
                 &mut m.button_slant,
                 "Slanted stripes",
-                "The earlier buttons: slanted fill and moving stripes. Replaces the two above.",
+                "The earlier buttons: slanted fill and moving stripes. Replaces the joined buttons.",
+            );
+        });
+        group(ui, "Drop-downs and menus", &mut |ui| {
+            row(
+                ui,
+                &mut m.list_roll,
+                "Roll down",
+                "A list or menu rolls down when it opens. Off: it appears at once.",
+            );
+            row(
+                ui,
+                &mut m.list_lift,
+                "Lift",
+                "The highlight travels between rows. Off: it jumps.",
+            );
+            row(
+                ui,
+                &mut m.list_value,
+                "Rolling choice",
+                "The box rolls past the choices between the old one and the new one.",
             );
         });
         group(ui, "Lists and panels", &mut |ui| {
@@ -115,14 +129,16 @@ impl Embellishments {
             {
                 self.replay = true;
             }
-            if theme::button(ui, "Turn all off").clicked() {
-                self.motion = Motion::NONE;
-                self.wireframe = false;
-            }
-            if theme::button(ui, "Reset to default").clicked() {
-                self.motion = Motion::default();
-                self.wireframe = true;
-            }
+            theme::button_group(ui, |ui| {
+                if theme::button(ui, "Turn all off").clicked() {
+                    self.motion = Motion::NONE;
+                    self.wireframe = false;
+                }
+                if theme::button(ui, "Reset to default").clicked() {
+                    self.motion = Motion::default();
+                    self.wireframe = true;
+                }
+            });
         });
     }
 }

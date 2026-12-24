@@ -167,7 +167,9 @@ pub fn over(ws: &Workspace, at: &Resolved, base: &str) -> Result<Script, String>
          function data()\nreturn {{\n{}}}\nend\n",
         refs.replace("{NAME}", &name)
     );
+    // Git may have given the file Windows line endings where this was built.
     let teal = include_str!("pantograph.script.tl")
+        .replace("\r\n", "\n")
         .replace("--BEFORE--", &before)
         .replace("--REQUIRES--\n", &requires)
         .replace(

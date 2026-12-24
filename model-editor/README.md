@@ -394,6 +394,36 @@ and long lists (mods, models, a model's meshes, the Mod Hub window) only draw th
 rows you can see. `cargo run --release -p tpf3-formats --example bench_load` times
 loading on a made-up heavy model.
 
+## Importing FBX models
+
+**File › Import FBX…** (Ctrl+Shift+F, or `--import-fbx=loco.fbx`) turns an `.fbx` from
+Blender or another 3D program into a new model, or into parts of the open one. The 3D view
+shows the result before anything is written, and Undo in the status bar takes it back.
+
+![The Import FBX panel](docs/screenshots/import-fbx.png)
+
+- **What comes along:** parts and how they are attached, one or two UV maps, normals,
+  materials with their pictures, animations, lights, and the specially named objects of the
+  official editor: `|seat_…`, `|label`, `|bounding_box`, `|extent`, `|collider_list`, and
+  empties with `emitter` in their name.
+- **Names** follow the official editor's rules. The object's name is the part's name,
+  anything after `#` is ignored, and `paint|PHYSICAL_NRML_MAP` gives a material its type.
+  A name with a `/` in it is a path to a mesh or material that is there already.
+- **LODs:** `loco_lod0.fbx`, `loco_lod1.fbx` and so on in one folder are read together.
+  Objects named `body_lod0`, `body_lod1` in a single file work too.
+- **Textures** are found through the file, or beside it by their endings (`_alb`, `_nrm`,
+  `_mga` and the rest). PNG and JPG pictures become `.dds` (normal maps `.tga`); `.dds` and `.tga` are copied as
+  they are. Separate metal and roughness pictures are joined into one.
+- **Direction:** vehicles point along X. If the model is longer sideways, the panel offers
+  a quarter turn. 1 unit in Blender is 1 m.
+- **Animations** are named after the event that plays them. In Blender, put each in an NLA
+  strip of that name.
+- **Importing again** over a model gives it the new shape, and keeps its details and
+  materials. *Overwrite materials that are there already* writes those anew.
+
+Not covered: bones and skinned meshes, shape keys, and draft animals. Models imported this
+way have not been tried in the game yet.
+
 ## Icon Maker (in-game icons)
 
 **Screenshot** (top right, Ctrl+Shift+I, or Tools › Icon Maker) opens a

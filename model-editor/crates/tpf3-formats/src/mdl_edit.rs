@@ -15,7 +15,11 @@ pub fn num(v: f64) -> String {
         format!("{}", v as i64)
     } else {
         let s = format!("{v:.6}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
+        match s.trim_end_matches('0').trim_end_matches('.') {
+            // Too small to show.
+            "-0" => "0".into(),
+            s => s.to_string(),
+        }
     }
 }
 

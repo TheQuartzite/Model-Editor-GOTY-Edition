@@ -23,6 +23,7 @@
 //! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
 //! - [`soundset`]: sound sets (`.snd.lua`), what a vehicle sounds like, edited in place.
 //! - [`audio`]: sound files: reading them, and making them the kind the game plays.
+//! - [`fbx`]: importing `.fbx` models from Blender and other 3D programs.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
 //! - [`lamps`]: headlights and taillights for a part that is being added.
 //! - [`material`]: the material types, changing a material's type, and new materials.
@@ -45,6 +46,7 @@ pub mod audio;
 pub mod decal;
 pub mod deps;
 pub mod export;
+pub mod fbx;
 pub mod fileops;
 pub mod lamps;
 pub mod livery;

@@ -129,6 +129,21 @@ impl Done {
         done
     }
 
+    /// The same for files of any kind: the new ones, and the changed ones as (file,
+    /// before, after).
+    pub(crate) fn of(
+        message: String,
+        created: Vec<(PathBuf, Vec<u8>)>,
+        modified: Vec<(PathBuf, Vec<u8>, Vec<u8>)>,
+    ) -> Self {
+        Done {
+            message,
+            created,
+            removed: Vec::new(),
+            modified,
+        }
+    }
+
     /// Add files of any kind that were newly made along with the ones above.
     pub fn with_created(mut self, files: Vec<(PathBuf, Vec<u8>)>) -> Self {
         self.created.extend(files);

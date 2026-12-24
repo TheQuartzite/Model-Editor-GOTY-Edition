@@ -35,6 +35,7 @@ TPF3's official Model Editor is still needed alongside them.
 | 3D preview | Shows the whole model with its textures, lights, labels and animations, and updates when a texture is saved. |
 | Decals | Puts a picture on the model, cut to the shape of the surface under it. |
 | Add or remove parts | Takes parts off a model, or adds parts and pantographs from other models. |
+| Import FBX | Turns an `.fbx` exported by Blender into a new model, or into parts of the open one: meshes, LODs, materials, textures, animations and lights. |
 | Recess Cutter | Cuts a recess into a roof, for a pantograph to stand in. |
 | Tilt | Makes a train's body lean into curves. |
 | Pantographs | Makes a pantograph rise to the overhead wire and fold away without one. |

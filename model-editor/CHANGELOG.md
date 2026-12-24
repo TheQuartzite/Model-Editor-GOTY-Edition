@@ -7,6 +7,10 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.7.0 (2026-12-25)
+
+- **Changed · Updates · One version number for both apps.** The editor and Malen now have the same version number, and each new version comes out for both.
+
 ## 0.5.47 (2026-12-24)
 
 - **Fixed · 3D preview · Models that never finished loading.** If a game archive had one file that can't be unpacked, the archive was unpacked again for every part of a model borrowed from it.

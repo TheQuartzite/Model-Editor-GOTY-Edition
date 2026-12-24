@@ -353,6 +353,16 @@ drop the pixels their alpha switches off.
   `EMISSIVE` (stays bright at night) are followed; a faint outline shows each
   board's area. Labels are drawn over the picture, so a board facing away is hidden,
   but one behind another part (from an odd angle) can still show through.
+- **Label numbers:** tick **Numbers** in the Labels row to highlight every label and
+  show its number, so you can tell which entry is in the wrong place. The number is
+  the label's place in the `.mdl`'s `labelList.labels`, counted from 1, the same as
+  in Validate's messages and on the All values tab. Entries of type `NONE` count
+  too, though they aren't drawn. Labels behind or inside the body show through it,
+  and ones whose text faces away from you are faint. Point at a number for the
+  label's type and size, or click it to open Edit model at that label's values. In a
+  multiple unit, each car's labels are counted in that car's own model.
+
+  ![Every label highlighted, with its number](docs/screenshots/label-numbers.png)
 - **Base colour:** the preview uses `map_albedo_opacity`, `map_albedo`,
   `map_albedo_gloss`, `map_color_alpha` or `map_color`, or failing those any
   `map_albedo…`/`map_color…` slot. A material without one is listed as a problem

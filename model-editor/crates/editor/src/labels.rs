@@ -316,8 +316,7 @@ mod tests {
             fitting: fitting.into(),
             lines: 1,
             filter: "NONE".into(),
-            filter_expr: None,
-            filter_replace: None,
+            ..Default::default()
         }
     }
 

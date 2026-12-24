@@ -228,8 +228,13 @@ pub struct LightSource {
 }
 
 /// One `labelList` label.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Label {
+    /// Its place in the model's `labelList.labels`, counted from 1. Labels that
+    /// aren't drawn (type `NONE`) count too.
+    pub number: usize,
+    /// In a multiple unit: the car whose model has it ([`ConsistCar::label`]).
+    pub car: Option<String>,
     pub node: Option<usize>,
     /// Lower-left corner; text runs along +X, up is +Y (column-major).
     pub transf: [f32; 16],
@@ -581,11 +586,12 @@ fn read_lights_labels(mdl: &Mdl, nodes: &[SceneNode]) -> (Vec<LightSource>, Vec<
         }
     }
     if let Some(ll) = meta.get_table("labelList") {
-        for l in ll
+        for (i, l) in ll
             .get_table("labels")
             .into_iter()
             .flat_map(|t| t.array())
-            .filter_map(|n| n.as_table())
+            .enumerate()
+            .filter_map(|(i, n)| Some((i, n.as_table()?)))
         {
             let kind = l.get_str("type").unwrap_or("NONE").to_string();
             let size = nums(l.get_table("size")).unwrap_or_default();
@@ -599,6 +605,8 @@ fn read_lights_labels(mdl: &Mdl, nodes: &[SceneNode]) -> (Vec<LightSource>, Vec<
                 _ => 0,
             };
             labels.push(Label {
+                number: i + 1,
+                car: None,
                 node,
                 transf: place(node, l.get_table("transf")),
                 size: [size[0] as f32, size[1] as f32],
@@ -1162,6 +1170,7 @@ fn merge_scenes(
         }
         for l in sc.labels {
             out.labels.push(Label {
+                car: Some(car.label.clone()),
                 node: l.node.map(|n| n + node0),
                 transf: place_m(l.transf),
                 ..l
@@ -1479,11 +1488,11 @@ mod light_label_tests {
                     { mask = 32, invertMask = false, mode = "LIGHT", type = "POINT", radius = 2 },
                 } },
                 labelList = { labels = {
+                    { type = "NONE", size = { 1, 1 } },
                     { childId = "RootNode", type = "LINE_NAME", size = { 0.7, 0.17 },
                       transf = { 0,1,0,0, 0,0,1,0, 1,0,0,0, 4.31,-0.85,2.79,1 },
                       color = { 0, 0, 0, 1 }, renderMode = "EMISSIVE", alignment = "LEFT", fitting = "SCALE",
                       filter = "CUSTOM", params = { expr = "^(\\d+).*", replace = "\\1" } },
-                    { type = "NONE", size = { 1, 1 } },
                 } },
             },
         } end"#;
@@ -1517,6 +1526,7 @@ mod light_label_tests {
         assert!(lights[2].interior_only);
         assert_eq!(labels.len(), 1);
         let l = &labels[0];
+        assert_eq!(l.number, 2, "the NONE one before it counts");
         assert_eq!(l.kind, "LINE_NAME");
         assert!(l.emissive);
         assert_eq!(l.align, -1);

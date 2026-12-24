@@ -464,6 +464,30 @@ TPF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Well
 before 0.5.29 on a roof whose material couldn't be copied show a checker pattern in
 game: open the tool on that model and press **Repair its texture**.
 
+## Tilting trains
+
+**Tools › Tilt** (Ctrl+Shift+K, or `--tilt` on the command line) makes a train's body
+lean into curves. The model has to be in a mod you can edit. Each vehicle of a train
+needs its own tilt.
+
+![Tilt panel](docs/screenshots/tilt.png)
+
+- **Set the lean.** How far it leans at most, and the height of the line it turns about.
+  The angle starts at that of the game's own tilting trains. For another one, a copy of
+  the game's `tilt.ani` with its angle scaled is saved beside the model
+  (`ani/tilt_6.ani`), so that needs the game folder in Settings.
+- **Faster through curves** sets `curveSpeedScale` to 1.25, as two of the game's tilting
+  trains have. The modding docs don't explain that setting.
+- **Tick the parts that lean.** Wheels and bogies always stay level. Pantographs start
+  unticked, so that they stay under the overhead line.
+- **Try it** leans the model in the 3D view before anything is saved.
+- **Remove the tilt** puts the parts back.
+
+In the `.mdl`, the ticked parts go into two new nodes (`tilt_pivot` and `tilt_body`) that
+carry an animation called `tilt`, and the model's script becomes the game's
+`tilting_train.trf`, which plays it by speed and curve. Seats, lights, labels and
+particles that sat on the root node move to `tilt_body`. Not yet tried in the game.
+
 ## Pantographs
 
 **Tools › Add or remove parts › Pantograph** (or `--pantograph`) puts a pantograph
@@ -839,6 +863,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
 | Recess Cutter | Ctrl+Shift+W |
+| Tilt | Ctrl+Shift+K |
 | Sound sets | Ctrl+Shift+S |
 | Validate | F5 |
 | Problems list | Ctrl+J |

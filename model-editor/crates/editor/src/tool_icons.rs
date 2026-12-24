@@ -36,6 +36,7 @@ pub enum ToolIcon {
     Plus,
     Minus,
     Refresh,
+    Speaker,
 }
 
 impl ToolIcon {
@@ -122,6 +123,12 @@ impl ToolIcon {
                 line(&[(15.3, 5.0), (15.3, 11.5)]);
                 dot((7.0, 19.0), 2.6);
                 dot((17.0, 19.0), 2.6);
+            }
+            ToolIcon::Speaker => {
+                solid(&[(2.0, 9.0), (7.0, 9.0), (7.0, 15.0), (2.0, 15.0)]);
+                solid(&[(6.5, 9.0), (13.0, 3.5), (13.0, 20.5), (6.5, 15.0)]);
+                line(&[(16.0, 8.5), (17.6, 12.0), (16.0, 15.5)]);
+                line(&[(19.0, 5.5), (22.0, 12.0), (19.0, 18.5)]);
             }
             ToolIcon::Well => {
                 // The roof from the side, with a recess, and an arrow into it.

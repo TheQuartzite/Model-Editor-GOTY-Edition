@@ -23,6 +23,7 @@ mod model_edit;
 mod model_tree;
 mod pan_well;
 mod parts_window;
+mod sound_sets;
 mod tex_browser;
 mod theme;
 mod tool_icons;

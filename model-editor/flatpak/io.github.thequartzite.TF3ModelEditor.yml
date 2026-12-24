@@ -13,6 +13,8 @@ finish-args:
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
+  # Plays sounds in the Sound sets window.
+  - --socket=pulseaudio
   - --device=dri
   # Mods, the Steam library and your art files all live under home.
   - --filesystem=home

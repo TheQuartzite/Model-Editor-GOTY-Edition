@@ -37,7 +37,7 @@ return {
 	metadata = {
 		description = { name = _("VEHICLE_BUS_NAME"), description = _("VEHICLE_BUS_DESC") },
 		availability = { yearFrom = 1995, yearTo = 0 },
-		soundConfig = { soundSet = { name = "bus_diesel" } },
+		soundConfig = { soundSet = { name = "sound/bus.snd" } },
 	},
 }
 end
@@ -54,6 +54,8 @@ return {
 }
 end
 "#;
+
+const SND: &str = "local u = require \"::/scripts/soundsetutil.lua\"\nfunction data()\nlocal data = u.makeSoundSet()\nreturn data\nend\n";
 
 const MSH: &str = "function data() return { subMeshes = { {}, {} } } end";
 
@@ -87,6 +89,7 @@ fn original_mod(root: &Path) {
         "function data() return { subMeshes = { {} } } end",
     );
     write(root, "content/shared/wheel.msh.blob", "\0");
+    write(root, "content/vehicle/bus/city/sound/bus.snd.lua", SND);
     write(root, "content/vehicle/bus/city/mat/body.mtl", BODY_MTL);
     write(
         root,
@@ -189,7 +192,11 @@ fn repaint_from_another_mod_writes_a_valid_mod() {
     assert_eq!(mdl.name(), Some("City Bus (red)"));
     assert_eq!(mdl.availability(), (Some(2001.0), Some(0.0)));
     assert!(
-        mdl_text.contains("\"bus_diesel\""),
+        mdl_text.contains("\"someone_bus::/vehicle/bus/city/sound/bus.snd\""),
+        "the repaint sounds like the original"
+    );
+    assert!(
+        mdl_text.contains("\"VEHICLE_BUS_DESC\""),
         "non-path strings untouched"
     );
 

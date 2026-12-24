@@ -2,7 +2,7 @@
 //!
 //! The well is placed in the 3D view (click the roof, drag the outline or its
 //! edges) or by number, and the view shows the cut as it will be saved. The work
-//! itself is in [`tf3_formats::panwell`].
+//! itself is in [`tpf3_formats::panwell`].
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -10,12 +10,12 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
-use tf3_formats::fileops::Done;
-use tf3_formats::mdl::Mdl;
-use tf3_formats::panwell::{self, CutModel, Finish, PartKey, Request, Survey, Well};
-use tf3_formats::scene::ModelLocation;
-use tf3_formats::workspace::Workspace;
-use tf3_formats::write::{CommitOptions, WritePlan};
+use tpf3_formats::fileops::Done;
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::panwell::{self, CutModel, Finish, PartKey, Request, Survey, Well};
+use tpf3_formats::scene::ModelLocation;
+use tpf3_formats::workspace::Workspace;
+use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
 use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};

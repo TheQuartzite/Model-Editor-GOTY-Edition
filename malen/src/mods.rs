@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use blueprint as theme;
 use eframe::egui::{self, RichText};
-use tf3_formats::workspace::Workspace;
+use tpf3_formats::workspace::Workspace;
 
 // ------------------------------------------------------------ editor settings
 
@@ -33,13 +33,18 @@ impl EditorConfig {
     pub fn load() -> Self {
         let home = home();
         let mut places = Vec::new();
-        if let Some(c) = platform::config_dir() {
-            places.push(c.join("tf3-model-editor/config.json"));
+        // The old name is there until the editor (0.5.37 or later) has run once.
+        for name in [platform::MODEL_EDITOR, platform::MODEL_EDITOR_OLD] {
+            let file = Path::new(name).join("config.json");
+            if let Some(c) = platform::config_dir() {
+                places.push(c.join(&file));
+            }
+            places.push(home.join(".config").join(&file));
+            places.push(
+                home.join(".var/app/io.github.thequartzite.TF3ModelEditor/config")
+                    .join(&file),
+            );
         }
-        places.push(home.join(".config/tf3-model-editor/config.json"));
-        places.push(home.join(
-            ".var/app/io.github.thequartzite.TF3ModelEditor/config/tf3-model-editor/config.json",
-        ));
         let cfg: EditorConfig = places
             .iter()
             .find_map(|p| std::fs::read_to_string(p).ok())
@@ -50,10 +55,10 @@ impl EditorConfig {
 
     fn fill_gaps(mut self, home: &Path) -> Self {
         if self.game_dir.is_none() {
-            self.game_dir = tf3_formats::modio::detect_game_dir(home);
+            self.game_dir = tpf3_formats::modio::detect_game_dir(home);
         }
         if self.mods_dirs.is_empty() {
-            self.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(home);
+            self.mods_dirs = tpf3_formats::modio::detect_local_mods_dirs(home);
             if let Some(g) = &self.game_dir {
                 let mods = g.join("mods");
                 if mods.is_dir() {
@@ -68,7 +73,7 @@ impl EditorConfig {
             self.staging_dir = Some(self.mods_dirs.remove(i));
         }
         if self.hub_dirs.is_empty() {
-            self.hub_dirs = tf3_formats::modio::detect_dirs(home);
+            self.hub_dirs = tpf3_formats::modio::detect_dirs(home);
         }
         self
     }
@@ -102,7 +107,7 @@ impl EditorConfig {
         {
             return Some(d.clone());
         }
-        tf3_formats::modio::detect_staging_dirs(&home())
+        tpf3_formats::modio::detect_staging_dirs(&home())
             .into_iter()
             .find(ok)
     }
@@ -517,7 +522,7 @@ fn scan_mods(cfg: &EditorConfig) -> Vec<ModRow> {
         .filter_map(|content| content.parent().map(Path::to_path_buf))
         .filter(|p| seen.insert(p.clone()))
         .map(|p| {
-            let name = tf3_formats::modio::display_name(&p);
+            let name = tpf3_formats::modio::display_name(&p);
             let hub = cfg.hub_dirs.iter().any(|d| p.starts_with(d));
             let group = if hub {
                 ModGroup::Hub

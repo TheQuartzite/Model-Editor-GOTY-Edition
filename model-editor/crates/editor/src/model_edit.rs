@@ -1,6 +1,6 @@
 //! The "Edit model" window. Details, Particles and All values are in
 //! [`crate::model_details`]; the rest are the editing tools of the official Model Editor that
-//! a reskinner reaches for, per the TF3 docs (Model editor guide):
+//! a reskinner reaches for, per the TPF3 docs (Model editor guide):
 //!
 //! - **LODs**: `visibleFrom` / `visibleTo` and the texture LOD flag (`textureLodBase`);
 //! - **Bounding box**: the `boundingInfo` fields and Recalculate (meshes of every
@@ -16,14 +16,14 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use tf3_formats::fileops::{self, Op};
-use tf3_formats::mdl::Mdl;
-use tf3_formats::mdl_edit::{self, Trs};
-use tf3_formats::mtl::{Mtl, KNOWN_TYPES};
-use tf3_formats::path::Resolved;
-use tf3_formats::scene;
-use tf3_formats::workspace::Workspace;
-use tf3_formats::write::{CommitOptions, WritePlan};
+use tpf3_formats::fileops::{self, Op};
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::mdl_edit::{self, Trs};
+use tpf3_formats::mtl::{Mtl, KNOWN_TYPES};
+use tpf3_formats::path::Resolved;
+use tpf3_formats::scene;
+use tpf3_formats::workspace::Workspace;
+use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::model_details::{DetailsEditor, Page};
 use crate::theme;
@@ -160,7 +160,7 @@ impl ModelEditWindow {
         let t = nodes
             .get(self.node_index)
             .map(|n| Trs::from_matrix(&n.local))
-            .unwrap_or(Trs::from_matrix(&tf3_formats::mdl::IDENTITY));
+            .unwrap_or(Trs::from_matrix(&tpf3_formats::mdl::IDENTITY));
         let v = [
             t.translate[0],
             t.translate[1],
@@ -438,8 +438,8 @@ impl ModelEditWindow {
                 let load = |written: &str| {
                     let p = scene::find_ref(ws, &file, at.as_ref(), written).ok()?;
                     let src = std::fs::read_to_string(&p).ok()?;
-                    let blob = std::fs::read(tf3_formats::msh::blob_path(&p.to_string_lossy())).ok()?;
-                    tf3_formats::msh::load_geometry(&src, &blob).ok()
+                    let blob = std::fs::read(tpf3_formats::msh::blob_path(&p.to_string_lossy())).ok()?;
+                    tpf3_formats::msh::load_geometry(&src, &blob).ok()
                 };
                 match mdl_edit::compute_bounds(mdl, load, self.include_lights) {
                     Some((lo, hi)) => {
@@ -636,7 +636,7 @@ impl ModelEditWindow {
                 return;
             };
             if let Err(why) = fileops::source_of(ws, &file).map(|_| ()).and_then(|_| {
-                if tf3_formats::write::is_protected(&file, protected) {
+                if tpf3_formats::write::is_protected(&file, protected) {
                     Err("it's in the game folder or the Mod Hub, which the editor never changes".to_string())
                 } else {
                     Ok(())
@@ -669,7 +669,7 @@ impl ModelEditWindow {
                     format!("This type probably doesn't use: {}. They stay in the file but may not show.", dropped.join(", ")),
                 );
             }
-            if tf3_formats::mtl::type_needs_uv1(&self.mat_type) {
+            if tpf3_formats::mtl::type_needs_uv1(&self.mat_type) {
                 ui.weak("_UV1_ types need meshes with a second UV set; Validate checks this.");
             }
             ui.horizontal(|ui| {

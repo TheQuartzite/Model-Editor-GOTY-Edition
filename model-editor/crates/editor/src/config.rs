@@ -1,5 +1,5 @@
-//! Settings, saved to `~/.config/tf3-model-editor/config.json`, and the state
-//! folders (autosave, backups, crash logs) under `~/.local/state/tf3-model-editor/`.
+//! Settings, saved to `~/.config/tpf3-model-editor/config.json`, and the state
+//! folders (autosave, backups, crash logs) under `~/.local/state/tpf3-model-editor/`.
 //! On Windows: `%APPDATA%` and `%LOCALAPPDATA%`.
 
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The TF3 install folder (contains `base/content`).
+    /// The TPF3 install folder (contains `base/content`).
     pub game_dir: Option<PathBuf>,
     /// Folders that hold mods (each a folder with mod.json).
     pub mods_dirs: Vec<PathBuf>,
@@ -55,8 +55,7 @@ fn yes() -> bool {
 }
 
 fn app_dir(base: Option<PathBuf>) -> PathBuf {
-    base.unwrap_or_else(std::env::temp_dir)
-        .join("tf3-model-editor")
+    platform::model_editor_dir(&base.unwrap_or_else(std::env::temp_dir))
 }
 
 pub fn config_path() -> PathBuf {
@@ -96,19 +95,35 @@ impl Config {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        cfg.follow_unpacked_files();
         cfg.fill_gaps();
         cfg
+    }
+
+    /// Recently opened models from the game's archives lie in the editor's cache
+    /// folder, whose name changed after 0.5.36.
+    fn follow_unpacked_files(&mut self) {
+        let Some(cache) = platform::cache_dir() else {
+            return;
+        };
+        let old = cache.join(platform::MODEL_EDITOR_OLD);
+        let new = app_dir(Some(cache));
+        for p in &mut self.recent {
+            if let Ok(rest) = p.strip_prefix(&old) {
+                *p = new.join(rest);
+            }
+        }
     }
 
     /// Look for every folder that isn't set yet.
     fn fill_gaps(&mut self) {
         if self.game_dir.is_none() {
-            self.game_dir = platform::home().and_then(|h| tf3_formats::modio::detect_game_dir(&h));
+            self.game_dir = platform::home().and_then(|h| tpf3_formats::modio::detect_game_dir(&h));
         }
         let home = platform::home();
         if self.mods_dirs.is_empty() {
             if let Some(h) = &home {
-                self.mods_dirs = tf3_formats::modio::detect_local_mods_dirs(h);
+                self.mods_dirs = tpf3_formats::modio::detect_local_mods_dirs(h);
             }
             if let Some(g) = &self.game_dir {
                 let mods = g.join("mods");
@@ -120,7 +135,7 @@ impl Config {
         self.adopt_staging_from_mods_dirs();
         if self.hub_dirs.is_empty() {
             if let Some(h) = &home {
-                self.hub_dirs = tf3_formats::modio::detect_dirs(h);
+                self.hub_dirs = tpf3_formats::modio::detect_dirs(h);
             }
         }
     }
@@ -132,7 +147,7 @@ impl Config {
         if self.staging_dir.is_none() {
             self.staging_dir = platform::home()
                 .into_iter()
-                .flat_map(|h| tf3_formats::modio::own_staging_dirs(&h))
+                .flat_map(|h| tpf3_formats::modio::own_staging_dirs(&h))
                 .find(|d| !self.protected_dirs().iter().any(|p| d.starts_with(p)));
         }
     }
@@ -143,7 +158,7 @@ impl Config {
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(self).expect("config always serializes");
-        tf3_formats::write::write_atomic(path, text.as_bytes())
+        tpf3_formats::write::write_atomic(path, text.as_bytes())
     }
 
     /// Folders nothing may ever be written into: the game install and the Mod Hub.
@@ -165,7 +180,7 @@ impl Config {
         if let Some(d) = named {
             return Some(d.clone());
         }
-        tf3_formats::modio::detect_staging_dirs(&platform::home()?)
+        tpf3_formats::modio::detect_staging_dirs(&platform::home()?)
             .into_iter()
             .find(ok)
     }
@@ -263,10 +278,10 @@ mod staging_tests {
     #[test]
     fn staging_area_is_never_in_the_game() {
         let c = Config {
-            game_dir: Some("/g/TF3".into()),
-            staging_dir: Some("/g/TF3/mods".into()),
+            game_dir: Some("/g/TPF3".into()),
+            staging_dir: Some("/g/TPF3/mods".into()),
             ..Default::default()
         };
-        assert_ne!(c.staging_area(), Some(PathBuf::from("/g/TF3/mods")));
+        assert_ne!(c.staging_area(), Some(PathBuf::from("/g/TPF3/mods")));
     }
 }

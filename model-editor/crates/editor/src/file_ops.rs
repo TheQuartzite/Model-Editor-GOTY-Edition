@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use eframe::egui::{self, RichText};
-use tf3_formats::fileops::{self, Op, Plan, Referrer};
-use tf3_formats::path::Resolved;
-use tf3_formats::workspace::Workspace;
+use tpf3_formats::fileops::{self, Op, Plan, Referrer};
+use tpf3_formats::path::Resolved;
+use tpf3_formats::workspace::Workspace;
 
 use crate::theme;
 

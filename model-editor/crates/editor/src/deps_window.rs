@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, Color32, RichText};
-use tf3_formats::deps::{self, Dependency};
-use tf3_formats::export::{self, Action, ExportPlan, Source};
-use tf3_formats::modio::human_size;
-use tf3_formats::modjson::ModJson;
-use tf3_formats::workspace::Workspace;
+use tpf3_formats::deps::{self, Dependency};
+use tpf3_formats::export::{self, Action, ExportPlan, Source};
+use tpf3_formats::modio::human_size;
+use tpf3_formats::modjson::ModJson;
+use tpf3_formats::workspace::Workspace;
 
 use crate::config::{self, Config};
 use crate::theme;
@@ -386,7 +386,7 @@ impl DepsWindow {
         }
         for (s, on) in &mut self.sources {
             let mut label = s.label();
-            if matches!(s.scope, tf3_formats::path::Scope::Mod(ref id) if cfg.copied_from.get(&self.mod_root).and_then(|o| tf3_formats::workspace::ModFolder::new(o).mod_id()).as_deref() == Some(id.as_str()))
+            if matches!(s.scope, tpf3_formats::path::Scope::Mod(ref id) if cfg.copied_from.get(&self.mod_root).and_then(|o| tpf3_formats::workspace::ModFolder::new(o).mod_id()).as_deref() == Some(id.as_str()))
             {
                 label.push_str(" — the mod this one was copied from");
             }
@@ -399,12 +399,12 @@ impl DepsWindow {
             .clicked()
         {
             if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                match tf3_formats::workspace::ModFolder::new(&p).mod_id() {
+                match tpf3_formats::workspace::ModFolder::new(&p).mod_id() {
                     Some(id) if Some(&id) == ws.current_id.as_ref() => {
                         self.message = Some((false, "That mod has the same mod id as this one, so it can't be a dependency.".into()));
                     }
                     Some(id) => {
-                        let scope = tf3_formats::path::Scope::Mod(id);
+                        let scope = tpf3_formats::path::Scope::Mod(id);
                         self.sources.retain(|(s, _)| s.scope != scope);
                         self.sources.insert(
                             0,
@@ -606,6 +606,6 @@ fn declare(mod_root: &Path, id: &str, name: Option<&str>, cfg: &Config) -> Resul
     let bak = config::backup_dir().join("mod.json.before-dependency");
     let _ = std::fs::create_dir_all(config::backup_dir());
     let _ = std::fs::write(&bak, &text);
-    tf3_formats::write::write_atomic(&path, mj.to_json().as_bytes())
+    tpf3_formats::write::write_atomic(&path, mj.to_json().as_bytes())
         .map_err(|e| format!("couldn't write mod.json: {e}"))
 }

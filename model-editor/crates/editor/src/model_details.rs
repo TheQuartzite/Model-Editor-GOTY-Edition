@@ -8,15 +8,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use eframe::egui::{self, RichText};
-use tf3_formats::fileops::Done;
-use tf3_formats::lua::{Node, Table};
-use tf3_formats::mdl::Mdl;
-use tf3_formats::mdl_details::{self, Details, Field, Kind, Words, AUTO};
-use tf3_formats::mdl_edit::num;
-use tf3_formats::mdl_tree::{self, Leaf, Step};
-use tf3_formats::particles::{self, Amount, Form, Point, Shape};
-use tf3_formats::path::Resolved;
-use tf3_formats::write::{CommitOptions, WritePlan};
+use tpf3_formats::fileops::Done;
+use tpf3_formats::lua::{Node, Table};
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::mdl_details::{self, Details, Field, Kind, Words, AUTO};
+use tpf3_formats::mdl_edit::num;
+use tpf3_formats::mdl_tree::{self, Leaf, Step};
+use tpf3_formats::particles::{self, Amount, Form, Point, Shape};
+use tpf3_formats::path::Resolved;
+use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
 use crate::view::EmitterMark;
@@ -474,7 +474,7 @@ impl DetailsEditor {
                     ui.end_row();
                     ui.label("Keep going off screen").on_hover_text("particleSystem.animateInvisible");
                     let mut on = sys.and_then(|t| t.get("animateInvisible")).is_some_and(|n| {
-                        n.value == tf3_formats::lua::Value::Bool(true)
+                        n.value == tpf3_formats::lua::Value::Bool(true)
                     });
                     if ui
                         .checkbox(&mut on, "")
@@ -499,7 +499,7 @@ impl DetailsEditor {
     // ---- All values ----
 
     fn values_page(&mut self, ui: &mut egui::Ui) {
-        ui.label("Every value in the file, under the names TF3 uses. The other tabs explain the common ones.");
+        ui.label("Every value in the file, under the names TPF3 uses. The other tabs explain the common ones.");
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
@@ -828,7 +828,7 @@ fn emitter_fields(
                             out = Some(mdl_tree::set_at(
                                 src,
                                 &path("child"),
-                                Some(&tf3_formats::lua::quote(&nodes[i])),
+                                Some(&tpf3_formats::lua::quote(&nodes[i])),
                             ));
                         }
                         if at.is_none() && !child.is_empty() {
@@ -885,7 +885,7 @@ fn particle_value(ui: &mut egui::Ui, key: &particles::Key, n: Option<&Node>) -> 
             };
             let t = cell(ui, "text", was, 300.0, hint)?;
             let t = t.trim();
-            Some(Ok((!t.is_empty()).then(|| tf3_formats::lua::quote(t))))
+            Some(Ok((!t.is_empty()).then(|| tpf3_formats::lua::quote(t))))
         }
         Shape::Plain(count) | Shape::Amounts(count) => {
             let can_vary = matches!(key.shape, Shape::Amounts(_));
@@ -1342,7 +1342,7 @@ mod tests {
         assert!(out.contains("_(\"A\")"));
         let strings = d.path().join("m/strings.json");
         assert!(std::fs::read_to_string(&strings).unwrap().contains("Coach"));
-        tf3_formats::fileops::undo(&done, &backups, vec![]).unwrap();
+        tpf3_formats::fileops::undo(&done, &backups, vec![]).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), SRC);
         assert!(std::fs::read_to_string(&strings).unwrap().contains("Bus"));
     }

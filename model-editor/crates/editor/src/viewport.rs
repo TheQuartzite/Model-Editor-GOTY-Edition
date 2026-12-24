@@ -24,11 +24,11 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 
 use crate::theme;
-use tf3_formats::mdl::Mdl;
-use tf3_formats::panwell::{DrawnPart, Well};
-use tf3_formats::scene::{self, ConsistCar, LightKind, LightShape, ModelLocation, Scene};
-use tf3_formats::texture::{Compressed, GpuFormats, Rgba};
-use tf3_formats::workspace::Workspace;
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::panwell::{DrawnPart, Well};
+use tpf3_formats::scene::{self, ConsistCar, LightKind, LightShape, ModelLocation, Scene};
+use tpf3_formats::texture::{Compressed, GpuFormats, Rgba};
+use tpf3_formats::workspace::Workspace;
 
 use crate::decals::{self, DecalTool};
 use crate::icons::{self, Family, IconKind};
@@ -1210,7 +1210,7 @@ if theme::button(ui, "Frame")
                     for m in &sc.materials {
                         let Some(p) = &m.cblend else { continue };
                         if seen.insert(p.clone()) {
-                            match tf3_formats::texture::load(p) {
+                            match tpf3_formats::texture::load(p) {
                                 Ok((img, _)) => textures.push((p.clone(), img)),
                                 Err(e) => crashlog::action(format!(
                                     "3D preview: cblend map of {}: {e}",
@@ -1935,7 +1935,7 @@ if theme::button(ui, "Frame")
                 if !seen.insert(p.clone()) {
                     continue;
                 }
-                match tf3_formats::texture::load(p) {
+                match tpf3_formats::texture::load(p) {
                     Ok((img, _)) => textures.push((p.clone(), img)),
                     Err(e) => self
                         .icons
@@ -2489,7 +2489,7 @@ void main() {
         return;
     }
     if (u_mode == 1 && u_lit > 0.5) rgb = vec3(0.72);
-    // Colour blend, dirt and rust (R, G, B of map_cblend_dirt_rust; TF2 layout).
+    // Colour blend, dirt and rust (R, G, B of map_cblend_dirt_rust; TPF2 layout).
     if (u_has_cbl > 0.5 && u_mode == 0) {
         vec3 m = texture(u_cbl, v_uv).rgb;
         rgb = mix(rgb, rgb * u_cb_color * 1.6, m.r * u_wear.x);
@@ -3755,10 +3755,10 @@ fn prepare(sc: &Scene) -> Vec<Prepared> {
         .collect()
 }
 
-/// Which compressed formats this GPU takes directly. `TF3ME_DECODE_TEXTURES=1`
+/// Which compressed formats this GPU takes directly. `TPF3ME_DECODE_TEXTURES=1`
 /// turns it off, to compare with the decoded look.
 fn gpu_formats(gl: &glow::Context) -> GpuFormats {
-    if std::env::var_os("TF3ME_DECODE_TEXTURES").is_some_and(|v| v != "0") {
+    if std::env::var_os("TPF3ME_DECODE_TEXTURES").is_some_and(|v| v != "0") {
         return GpuFormats::default();
     }
     let ext = gl.supported_extensions();
@@ -3773,7 +3773,7 @@ fn gpu_formats(gl: &glow::Context) -> GpuFormats {
 
 /// Hand a block-compressed texture and its stored mip levels to the GPU.
 unsafe fn upload_compressed(gl: &glow::Context, c: &Compressed) -> Result<glow::Texture, String> {
-    use tf3_formats::texture::BcFormat;
+    use tpf3_formats::texture::BcFormat;
     // Plain (not sRGB) formats, like the decoded path's RGBA8.
     let format = match c.format {
         BcFormat::Bc1 => 0x83F1, // COMPRESSED_RGBA_S3TC_DXT1_EXT

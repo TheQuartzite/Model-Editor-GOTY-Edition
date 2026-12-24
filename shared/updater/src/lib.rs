@@ -92,7 +92,7 @@ pub struct Updater {
 
 impl Updater {
     /// `tag_prefix` is e.g. `"model-editor-v"`, `file_prefix` the AppImage
-    /// name before the version (`"TF3-Model-Editor-"`), and `current` the
+    /// name before the version (`"TPF3-Model-Editor-"`), and `current` the
     /// running version, normally `env!("CARGO_PKG_VERSION")`.
     pub fn new(tag_prefix: &'static str, file_prefix: &'static str, current: &'static str) -> Self {
         Self {
@@ -292,7 +292,7 @@ fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_global(Some(timeout))
-        .user_agent(concat!("tf3-tools-updater/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("tpf3-tools-updater/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -541,7 +541,7 @@ mod tests {
     fn live_check() {
         println!(
             "{:?}",
-            check("model-editor-v", "TF3-Model-Editor-", "0.0.1")
+            check("model-editor-v", "TPF3-Model-Editor-", "0.0.1")
         );
     }
 
@@ -565,13 +565,14 @@ mod tests {
 
     #[test]
     fn picks_newest_for_this_app_only() {
-        let ours = file_name("TF3-Model-Editor-", "0.3.10");
+        let ours = file_name("TPF3-Model-Editor-", "0.3.10");
         let r = [
             rel("malen-v9.0.0", &[&file_name("Malen.org-", "9.0.0")]),
             rel("model-editor-v0.3.10", &[&format!("{ours}.zsync"), &ours]),
             rel("model-editor-v0.3.9", &[]),
         ];
-        let State::Available(got) = pick(&r, "model-editor-v", "TF3-Model-Editor-", "0.3.4") else {
+        let State::Available(got) = pick(&r, "model-editor-v", "TPF3-Model-Editor-", "0.3.4")
+        else {
             panic!()
         };
         assert_eq!(got.version, "0.3.10");

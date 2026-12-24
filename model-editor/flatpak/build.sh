@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and install the TF3 model editor as a user Flatpak.
+# Build and install the TPF3 model editor as a user Flatpak.
 # Needs flatpak-builder (on Bazzite: `flatpak install flathub org.flatpak.Builder`
 # then use `flatpak run org.flatpak.Builder` in place of `flatpak-builder`).
 set -eu

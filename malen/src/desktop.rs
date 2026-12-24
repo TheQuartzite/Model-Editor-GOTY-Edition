@@ -1,5 +1,5 @@
 //! Malen's icon and app menu entry, through the shared `desktop-entry` crate
-//! (the TF3 Model Editor uses the same one).
+//! (the TPF3 Model Editor uses the same one).
 
 pub use desktop_entry::MenuEntry;
 

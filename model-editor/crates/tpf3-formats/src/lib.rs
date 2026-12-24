@@ -1,0 +1,60 @@
+//! Reading, editing and checking Transport Fever 3 mod files.
+//!
+//! - [`lua`]: reads the Lua data files (`.mdl`, `.mtl`, `.msh`) without running them,
+//!   and edits them in place so formatting and comments survive.
+//! - [`mdl`], [`mtl`], [`msh`]: what's inside models, materials and meshes.
+//! - [`path`]: TPF3's path forms (`tex/a.dds`, `/x`, `::/x`, `mod_id::/x`) and how to
+//!   rewrite them when a file is copied into another mod (the heart of a repaint).
+//! - [`modjson`]: `mod.json` and `_metadata/modinfo.json`.
+//! - [`modio`]: mods installed from the in-game Mod Hub (mod.io), and copying them
+//!   into your own mods folder to edit.
+//! - [`workspace`]: finding files in this mod, the base game and other mods.
+//! - [`anim`]: node animations and `.ani` files, sampled for the preview.
+//! - [`archive`]: files packed in the `.zip` archives the game ships `content/` in.
+//! - [`deps`]: the mods a mod needs, found on this machine (and what they need).
+//! - [`export`]: a clean copy of a mod without the files it borrowed from them.
+//! - [`mu`]: multiple units (`.mu.lua`), fixed train sets sold as one vehicle.
+//! - [`mdl_details`]: a model's name, years, price, power, capacity and so on, edited in place.
+//! - [`mdl_tree`]: any value in a model, set, added or removed by its place in the file.
+//! - [`particles`]: a model's particle emitters (`metadata.particleSystem`).
+//! - [`moddetails`]: a mod's name, description and creators, edited in place.
+//! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
+//! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
+//! - [`panto`]: finding pantographs in other models, and the settings that raise them.
+//! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
+//! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
+//! - [`validate`]: checks a whole mod and lists every problem at once.
+//! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
+//! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
+//! - [`livery`]: the Livery Wizard engine that plans every file of a repaint.
+
+pub mod anim;
+pub mod archive;
+pub mod decal;
+pub mod deps;
+pub mod export;
+pub mod fileops;
+pub mod livery;
+pub mod lua;
+pub mod mdl;
+pub mod mdl_details;
+pub mod mdl_edit;
+pub mod mdl_tree;
+pub mod moddetails;
+pub mod model_checks;
+pub mod modio;
+pub mod modjson;
+pub mod msh;
+pub mod mtl;
+pub mod mu;
+pub mod names;
+pub mod panto;
+pub mod panwell;
+pub mod particles;
+pub mod parts;
+pub mod path;
+pub mod scene;
+pub mod texture;
+pub mod validate;
+pub mod workspace;
+pub mod write;

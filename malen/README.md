@@ -75,7 +75,7 @@ read only: Save asks where to put a copy, starting in your staging area.
 ## Wrapped view (0.3.0)
 
 Click **Wrapped View** in the toolbar (or View > Wrapped View, Ctrl+Shift+W)
-to see the open texture on its TF3 model, beside the canvas, updated live as
+to see the open texture on its TPF3 model, beside the canvas, updated live as
 you paint.
 
 - Malen finds the model itself: it looks through the texture's mod for the
@@ -101,7 +101,7 @@ you paint.
 
 ## Testing DDS in game
 
-Nobody has documented which DDS types TF3 accepts, so the plan is to test:
+Nobody has documented which DDS types TPF3 accepts, so the plan is to test:
 save the same texture once as **BC1**, **BC3**, **BC7** and **uncompressed**
 (Save As, then pick the compression), and check which load and look right in
 game. Try BC3 with the old-style header first; that is what older engines

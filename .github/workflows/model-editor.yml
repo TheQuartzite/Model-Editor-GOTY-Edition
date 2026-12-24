@@ -30,6 +30,7 @@ jobs:
       - run: cargo test --manifest-path ../shared/platform/Cargo.toml
       - run: cargo test --manifest-path ../shared/crashlog/Cargo.toml
       - run: cargo test --manifest-path ../shared/bug-report/Cargo.toml
+      - run: cargo test --manifest-path ../shared/changelog/Cargo.toml
 
   windows:
     runs-on: windows-latest
@@ -47,3 +48,4 @@ jobs:
       - run: cargo test --manifest-path ../shared/platform/Cargo.toml
       - run: cargo test --manifest-path ../shared/crashlog/Cargo.toml
       - run: cargo test --manifest-path ../shared/bug-report/Cargo.toml
+      - run: cargo test --manifest-path ../shared/changelog/Cargo.toml

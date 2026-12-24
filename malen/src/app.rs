@@ -21,6 +21,7 @@ use crate::paint::{self, Ink};
 use crate::selection::Mask;
 use crate::settings::{Settings, Tool};
 use crate::welcome::{self, FirstStart};
+use changelog::ui::Place;
 use blueprint::tour::{self, Tour};
 
 pub struct MalenApp {
@@ -58,6 +59,9 @@ pub struct MalenApp {
     /// Shift is held (constrains shapes).
     pub shift: bool,
     pub updates: updater::ui::Updates,
+    /// What changed in each version, and which tools are marked as new.
+    pub log: changelog::Log,
+    pub changes: changelog::ui::ChangesWindow,
     /// The Mods list: switch between mods and their textures.
     pub mods: crate::mods::ModsPanel,
     /// The first-start animation and pages, while they show.
@@ -69,6 +73,43 @@ pub struct MalenApp {
     bug_report: Option<(BugReport, bool)>,
 }
 
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+
+/// Where the Changes by Tool window says a tool is, and whether it can open it.
+fn place_of(tool: &str) -> Place {
+    let (at, opens) = match tool {
+        // Its window is the one that is open.
+        CHANGES => ("Help › Changes by Tool", false),
+        MODS => ("The Mods button in the toolbar", true),
+        WRAPPED => ("The Wrapped View button in the toolbar", true),
+        REPORT => ("Help › Report a Bug", true),
+        UPDATES => ("Help › Check for Updates", true),
+        FIRST_START => ("Help › Tour of the Window", true),
+        "Colors" => ("The panel on the right", false),
+        "Copy and paste" => ("The Edit menu", false),
+        "Window" => ("All of the window", false),
+        "Windows" => ("The Releases page on GitHub", false),
+        _ if tool_named(tool).is_some() => ("The tools on the left", true),
+        _ => ("", false),
+    };
+    Place {
+        at: at.into(),
+        opens,
+    }
+}
+
+fn tool_named(name: &str) -> Option<Tool> {
+    Tool::ALL.into_iter().find(|t| t.name() == name)
+}
+
+// Names in the changelog that aren't a tool of the tool column.
+pub const CHANGES: &str = "Changes by tool";
+pub const MODS: &str = "Mods list";
+pub const WRAPPED: &str = "Wrapped View";
+pub const REPORT: &str = "Report a bug";
+pub const UPDATES: &str = "Updates";
+pub const FIRST_START: &str = "First start";
+
 impl MalenApp {
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         theme::apply(&cc.egui_ctx);
@@ -76,7 +117,15 @@ impl MalenApp {
             .storage
             .and_then(|s| eframe::get_value(s, "settings"))
             .unwrap_or_default();
+        let log = changelog::Log::new(
+            CHANGELOG,
+            env!("CARGO_PKG_VERSION"),
+            "malen",
+            !settings.welcomed,
+        );
         let mut app = MalenApp {
+            log,
+            changes: Default::default(),
             docs: Vec::new(),
             current: 0,
             settings,
@@ -1275,6 +1324,40 @@ impl MalenApp {
         }
     }
 
+    fn changes_window(&mut self, ctx: &egui::Context) {
+        let show = self
+            .changes
+            .show(ctx, "Changes by Tool", &mut self.log, place_of);
+        match show.as_deref() {
+            None => {}
+            Some(MODS) => self.settings.mods_open = true,
+            Some(WRAPPED) if !self.wrap.open => self.toggle_wrap(),
+            Some(REPORT) => self.open_bug_report(false),
+            Some(UPDATES) => self.updates.check_now(ctx),
+            Some(FIRST_START) => self.show_tour(),
+            Some(name) => {
+                if let Some(t) = tool_named(name) {
+                    self.settings.tool = t;
+                }
+            }
+        }
+    }
+
+    /// Takes the New mark off what is in use, whichever way it was opened.
+    fn note_used(&mut self) {
+        self.log.used(self.settings.tool.name());
+        let open = [
+            (self.settings.mods_open, MODS),
+            (self.wrap.open, WRAPPED),
+            (self.changes.open, CHANGES),
+            (self.tour.is_some(), FIRST_START),
+            (self.bug_report.as_ref().is_some_and(|(_, open)| *open), REPORT),
+        ];
+        for (_, name) in open.iter().filter(|(open, _)| *open) {
+            self.log.used(name);
+        }
+    }
+
     fn crash_seen(&mut self, log: PathBuf) {
         self.settings.last_seen_crash = Some(log);
         self.crash_banner = None;
@@ -1384,6 +1467,8 @@ impl eframe::App for MalenApp {
         tour::mark(&ctx, "canvas", r.response.rect);
 
         self.bug_report_window(&ctx);
+        self.changes_window(&ctx);
+        self.note_used();
         self.show_dialog(&ctx);
         // A question about closing comes before the tour.
         if self.dialog.is_none()
@@ -1462,5 +1547,22 @@ fn size_step(s: f32) -> f32 {
         5.0
     } else {
         10.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new version needs its notes in CHANGELOG.md: they go into the app, the
+    /// update bar and the release's page.
+    #[test]
+    fn the_changelog_is_in_order() {
+        let faults = changelog::faults(CHANGELOG, env!("CARGO_PKG_VERSION"));
+        assert!(faults.is_empty(), "CHANGELOG.md: {faults:#?}");
+        for c in changelog::parse(CHANGELOG).iter().flat_map(|v| &v.changes) {
+            let named = !place_of(&c.tool).at.is_empty();
+            assert!(named, "place_of doesn't say where {} is", c.tool);
+        }
     }
 }

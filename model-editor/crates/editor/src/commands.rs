@@ -34,6 +34,7 @@ pub enum Cmd {
     Settings,
     OpenCrashLogs,
     ReportBug,
+    Changes,
     Welcome,
     Tour,
     Quit,
@@ -66,6 +67,7 @@ impl Cmd {
         Cmd::Settings,
         Cmd::OpenCrashLogs,
         Cmd::ReportBug,
+        Cmd::Changes,
         Cmd::Welcome,
         Cmd::Tour,
         Cmd::Quit,
@@ -99,6 +101,7 @@ impl Cmd {
             Cmd::Settings => "settings",
             Cmd::OpenCrashLogs => "open_crash_logs",
             Cmd::ReportBug => "report_bug",
+            Cmd::Changes => "changes",
             Cmd::Welcome => "welcome",
             Cmd::Tour => "tour",
             Cmd::Quit => "quit",
@@ -132,6 +135,7 @@ impl Cmd {
             Cmd::Settings => "Settings…",
             Cmd::OpenCrashLogs => "Crash logs",
             Cmd::ReportBug => "Report a bug…",
+            Cmd::Changes => "Changes by tool…",
             Cmd::Welcome => "First-start setup…",
             Cmd::Tour => "Tour of the window",
             Cmd::Quit => "Quit",
@@ -162,6 +166,7 @@ impl Cmd {
             Cmd::ToggleProblems => "show hide problems",
             Cmd::OpenCrashLogs => "open crash logs folder",
             Cmd::ReportBug => "issue ticket idea feedback github",
+            Cmd::Changes => "changelog what's new history versions",
             _ => "",
         }
     }
@@ -212,6 +217,7 @@ impl Cmd {
             Cmd::ReportBug => {
                 "Write a bug report or an idea, and post it on the editor's GitHub page."
             }
+            Cmd::Changes => "See what changed in each tool, version by version.",
             Cmd::Welcome => "Go through the questions of the first start again.",
             Cmd::Tour => "Point out each part of the window in turn.",
             Cmd::Quit => "Close the editor.",
@@ -246,6 +252,7 @@ impl Cmd {
             Cmd::ToggleProblems => ToolIcon::Warning,
             Cmd::OpenCrashLogs => ToolIcon::Fault,
             Cmd::ReportBug => ToolIcon::Bug,
+            Cmd::Changes => ToolIcon::Timeline,
             Cmd::Welcome => ToolIcon::Flag,
             Cmd::Tour => ToolIcon::Compass,
             Cmd::Quit => ToolIcon::Door,
@@ -257,6 +264,41 @@ impl Cmd {
         &[Cmd::OpenModel, Cmd::OpenMod, Cmd::FindModel, Cmd::ModHub],
         &[Cmd::CopyFile, Cmd::RenameFile],
     ];
+
+    /// The Help menu's commands, before what belongs to the desktop.
+    pub const HELP: &'static [Cmd] = &[
+        Cmd::Changes,
+        Cmd::Tour,
+        Cmd::Welcome,
+        Cmd::ReportBug,
+        Cmd::OpenCrashLogs,
+    ];
+
+    /// The name CHANGELOG.md lists it under.
+    pub fn tool(self) -> &'static str {
+        match self {
+            Cmd::CopyFile | Cmd::RenameFile => "Copy and rename",
+            Cmd::FindModel => "Models list",
+            Cmd::ModHub => "Mod Hub",
+            Cmd::Welcome | Cmd::Tour => "First start",
+            _ => self.label().trim_end_matches('…'),
+        }
+    }
+
+    /// Where it is in the menu bar, such as "Tools › Decals".
+    pub fn place(self) -> String {
+        let within = |menu: &[&[Cmd]]| menu.iter().any(|g| g.contains(&self));
+        let menu = if within(Self::FILE) {
+            "File"
+        } else if within(Self::TOOLS) {
+            "Tools"
+        } else if Self::HELP.contains(&self) {
+            "Help"
+        } else {
+            "View"
+        };
+        format!("{menu} › {}", self.label().trim_end_matches('…'))
+    }
 
     /// The Tools menu: painting, changing the model, finishing the mod, and the
     /// editor itself.
@@ -307,6 +349,7 @@ impl Cmd {
             Cmd::Settings => "Ctrl+Comma",
             Cmd::OpenCrashLogs => "",
             Cmd::ReportBug => "",
+            Cmd::Changes => "",
             Cmd::Welcome => "",
             Cmd::Tour => "",
             Cmd::Quit => "Ctrl+Q",

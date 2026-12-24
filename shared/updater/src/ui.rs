@@ -1,5 +1,6 @@
 //! The egui side: a slim banner while an update is found, downloading or
-//! ready, and a small Updates window opened from the Help menu.
+//! ready, with what the update changes, and a small Updates window opened from the
+//! Help menu.
 
 use std::path::PathBuf;
 
@@ -18,6 +19,11 @@ pub struct Updates {
     /// The launch check is quiet: its failures only show in the window.
     quiet: bool,
     restart_when_installed: bool,
+    /// What the found version changes, and its page. Kept while it is downloaded.
+    notes: Vec<changelog::Version>,
+    page: Option<String>,
+    /// The notes are rolled down from the banner.
+    notes_open: bool,
 }
 
 impl Updates {
@@ -43,6 +49,9 @@ impl Updates {
             banner_hidden: false,
             quiet: true,
             restart_when_installed: false,
+            notes: Vec::new(),
+            page: None,
+            notes_open: false,
         };
         if std::env::var_os("TPF3_NO_UPDATE_CHECK").is_none() {
             let ctx = ctx.clone();
@@ -95,6 +104,10 @@ impl Updates {
     /// hides the banner, or updates wait until it has gone.
     pub fn poll(&mut self, ctx: &egui::Context) {
         if self.updater.poll() {
+            if let State::Available(r) = &self.updater.state {
+                self.notes = r.notes.clone();
+                self.page = Some(r.page.clone());
+            }
             match self.updater.state.clone() {
                 State::Available(r)
                     if self.auto && r.asset.is_some() && running_app().is_some() =>
@@ -149,9 +162,7 @@ impl Updates {
                         } else if blueprint::plain_button(ui, "Download page").clicked() {
                             open_in_browser(&r.page);
                         }
-                        if blueprint::plain_button(ui, "What's new").clicked() {
-                            open_in_browser(&r.page);
-                        }
+                        self.whats_new(ui);
                         if blueprint::small_button(ui, "Hide").clicked() {
                             self.banner_hidden = true;
                         }
@@ -167,6 +178,7 @@ impl Updates {
                                 .desired_width(160.0)
                                 .show_percentage(),
                         );
+                        self.whats_new(ui);
                     }
                     State::Installed { version } => {
                         if relaunch_requested() {
@@ -181,6 +193,7 @@ impl Updates {
                             if blueprint::plain_button(ui, "Restart now").clicked() {
                                 self.restart(ctx);
                             }
+                            self.whats_new(ui);
                             if blueprint::small_button(ui, "Later")
                                 .on_hover_text("The new version starts next time you open the app")
                                 .clicked()
@@ -200,7 +213,54 @@ impl Updates {
                     }
                     _ => {}
                 });
+                self.roll_down(ui);
             });
+    }
+
+    /// The button that rolls the notes down, or opens the release's page if it has
+    /// none.
+    fn whats_new(&mut self, ui: &mut egui::Ui) {
+        if self.notes.is_empty() {
+            if let Some(page) = &self.page {
+                if blueprint::plain_button(ui, "What's new").clicked() {
+                    open_in_browser(page);
+                }
+            }
+            return;
+        }
+        let text = if self.notes_open {
+            "Hide what's new"
+        } else {
+            "What's new"
+        };
+        if blueprint::plain_button(ui, text)
+            .on_hover_text("What changed in each version after yours")
+            .clicked()
+        {
+            self.notes_open ^= true;
+        }
+    }
+
+    fn roll_down(&mut self, ui: &mut egui::Ui) {
+        let shown = self.notes_open && !self.notes.is_empty();
+        let rolls = blueprint::motion(ui.ctx()).is_some_and(|m| m.list_roll);
+        let time = if rolls { 0.2 } else { 0.0 };
+        let id = egui::Id::unique("update-notes");
+        let t = ui.ctx().animate_bool_with_time(id, shown, time);
+        if t == 0.0 {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        // Leaves the app itself in view.
+        let most = (ui.ctx().content_rect().height() * 0.5).min(340.0) * blueprint::ease_out(t);
+        egui::ScrollArea::vertical()
+            .id_salt("update-notes")
+            .max_height(most)
+            // The bar is only as high as it was in the last frame; grow it.
+            .min_scrolled_height(most)
+            .auto_shrink([false, true])
+            .show(ui, |ui| changelog::ui::notes(ui, &self.notes));
     }
 
     fn window(&mut self, ctx: &egui::Context) {
@@ -252,9 +312,7 @@ impl Updates {
                             } else if blueprint::plain_button(ui, "Download page").clicked() {
                                 open_in_browser(&r.page);
                             }
-                            if blueprint::plain_button(ui, "What's new").clicked() {
-                                open_in_browser(&r.page);
-                            }
+                            self.whats_new_from_window(ui);
                         });
                     }
                     State::Downloading {
@@ -271,9 +329,12 @@ impl Updates {
                     }
                     State::Installed { version } => {
                         ui.label(format!("{version} is installed. Restart to use it."));
-                        if blueprint::plain_button(ui, "Restart now").clicked() {
-                            self.restart(ctx);
-                        }
+                        ui.horizontal(|ui| {
+                            if blueprint::plain_button(ui, "Restart now").clicked() {
+                                self.restart(ctx);
+                            }
+                            self.whats_new_from_window(ui);
+                        });
                     }
                     State::Failed(why) => {
                         ui.label(format!("Couldn't update: {why}."));
@@ -308,7 +369,17 @@ impl Updates {
                     self.updater.check(move || ctx.request_repaint());
                 }
             });
-        self.window_open = open;
+        // What's new in the window closes it, for the notes in the bar.
+        self.window_open &= open;
+    }
+
+    fn whats_new_from_window(&mut self, ui: &mut egui::Ui) {
+        self.notes_open = false;
+        self.whats_new(ui);
+        if self.notes_open {
+            self.window_open = false;
+            self.banner_hidden = false;
+        }
     }
 }
 

@@ -129,6 +129,22 @@ A detailed log (with a full backtrace) is written to
 (or `~/.local/state/malen/` when run outside the Flatpak). Help > About shows
 the exact folder. The next start offers to report it.
 
+## What changed
+
+Help → Changes by Tool lists the changes made to each tool, by version, and searches them.
+Pick a tool to see only its changes; **Show it** picks or opens the tool.
+
+A tool that is new or has changed since the version you had carries a mark until you use
+it; point at it to see what changed. **Clear the marks** in the window takes them
+all off. Fixes don't mark a tool, and nothing is marked after a first install. The marks are
+kept in `~/.config/model-editor-goty/malen.changes.json`.
+
+When an update is out, **What's new** in the update bar rolls down the notes of every
+version between yours and the new one, before you install it.
+
+All of this comes from [CHANGELOG.md](CHANGELOG.md), which also fills in the release's page
+on GitHub. A new version needs its notes at the top of that file; a test fails without them.
+
 ## Reporting a bug
 
 Help > Report a Bug fills in an issue on this project's GitHub page, for you to look

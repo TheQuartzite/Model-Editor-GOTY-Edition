@@ -740,6 +740,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "changelog"
+version = "0.1.0"
+dependencies = [
+ "blueprint",
+ "egui",
+ "platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2297,12 +2308,13 @@ dependencies = [
 
 [[package]]
 name = "malen"
-version = "0.6.9"
+version = "0.6.10"
 dependencies = [
  "arboard",
  "blueprint",
  "bug-report",
  "bytemuck",
+ "changelog",
  "crashlog",
  "desktop-entry",
  "eframe",
@@ -4360,7 +4372,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tpf3-formats"
-version = "0.5.42"
+version = "0.5.43"
 dependencies = [
  "bcdec_rs",
  "image",
@@ -4494,6 +4506,7 @@ name = "updater"
 version = "0.1.0"
 dependencies = [
  "blueprint",
+ "changelog",
  "egui",
  "platform",
  "rustls",

@@ -5,7 +5,8 @@
 #   release yet is built and released on this repo's Releases page, tagged
 #   `model-editor-vX.Y.Z` or `malen-vX.Y.Z`, with its AppImage, .zsync
 #   file and .exe. The apps update themselves from there, and so does Gear Lever.
-#   So: bump the version in a PR, merge it, and the release follows.
+#   So: bump the version in a PR, add its notes to the app's CHANGELOG.md, merge it,
+#   and the release follows, with those notes on its page.
 # - On a pull request that touches packaging, the updater or an app's version,
 #   or run by hand from the Actions
 #   tab, both apps are only built; download them from the run's "Artifacts".
@@ -28,6 +29,7 @@ on:
       - "shared/updater/**"
       - "packaging/appimage/**"
       - "packaging/windows/**"
+      - "packaging/release-notes.sh"
       - ".github/workflows/appimage.yml"
   workflow_dispatch:
 
@@ -142,6 +144,20 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.apps) }}
     steps:
+      - uses: actions/checkout@v4
+      # The apps read what an update changes from the release's page, so it lists
+      # every version since the last release.
+      - name: Collect the notes from CHANGELOG.md
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ matrix.app }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > tags
+          packaging/release-notes.sh "$APP" "$VERSION" < tags > notes
+          cat notes
+          { echo "text<<END_OF_NOTES"; cat notes; echo "END_OF_NOTES"; } >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.app }}-appimage
@@ -172,6 +188,10 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: ${{ matrix.app == 'malen' && 'Malen.org' || 'TPF3 Model Editor' }} ${{ matrix.version }}
           body: |
+            ${{ steps.notes.outputs.text }}
+
+            ## Download
+
             **Linux:** download the AppImage below and make it executable.
             **Windows:** download the .exe and run it; there's nothing to install. The first time, Windows may say it "protected your PC", because the file isn't signed: choose *More info*, then *Run anyway*.
 

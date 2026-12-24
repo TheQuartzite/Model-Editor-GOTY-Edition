@@ -40,6 +40,7 @@ pub enum ToolIcon {
     Refresh,
     Speaker,
     Swap,
+    Timeline,
 }
 
 impl ToolIcon {
@@ -66,6 +67,13 @@ impl ToolIcon {
             painter.circle_filled(at(c), r * k, ink);
         };
         match self {
+            ToolIcon::Timeline => {
+                line(&[(5.0, 2.0), (5.0, 22.0)]);
+                for y in [5.0, 12.0, 19.0] {
+                    dot((5.0, y), 2.6);
+                    line(&[(10.5, y), (22.0, y)]);
+                }
+            }
             ToolIcon::Roller => {
                 solid(&[(2.0, 3.0), (18.0, 3.0), (18.0, 9.0), (2.0, 9.0)]);
                 line(&[
@@ -346,6 +354,7 @@ pub fn menu_entry(icon: ToolIcon, name: &str, shortcut: &str, about: &str) -> th
         name: name.into(),
         shortcut: shortcut.into(),
         about: about.into(),
+        news: None,
     }
 }
 

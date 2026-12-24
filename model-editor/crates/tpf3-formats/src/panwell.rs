@@ -1197,7 +1197,7 @@ fn triangulate(p: &[[f64; 3]], normal: [f64; 3]) -> Option<Vec<[usize; 3]>> {
         let long = dist2(p[a], p[b])
             .max(dist2(p[b], p[c]))
             .max(dist2(p[c], p[a]));
-        (area > 1e-13 && area > long * 1e-9).then(|| long / area)
+        (area > 1e-13 && area > long * 1e-9).then_some(long / area)
     };
     if n == 3 {
         return Some(thin(0, 1, 2).map(|_| [0, 1, 2]).into_iter().collect());

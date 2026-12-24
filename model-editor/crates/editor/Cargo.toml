@@ -10,7 +10,7 @@ name = "tpf3-model-editor"
 path = "src/main.rs"
 
 [dependencies]
-tpf3-formats = { path = "../tpf3-formats" }
+tpf3-formats = { path = "../tpf3-formats", features = ["port"] }
 bug-report = { path = "../../../shared/bug-report" }
 changelog = { path = "../../../shared/changelog", features = ["ui"] }
 crashlog = { path = "../../../shared/crashlog" }

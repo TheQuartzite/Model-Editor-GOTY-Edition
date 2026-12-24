@@ -23,6 +23,8 @@
 //! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
 //! - [`soundset`]: sound sets (`.snd.lua`), what a vehicle sounds like, edited in place.
 //! - [`audio`]: sound files: reading them, and making them the kind the game plays.
+//! - [`port`]: turning the trains of TPF1 and TPF2 mods into a TPF3 mod
+//!   (needs the feature `port`).
 //! - [`fbx`]: importing `.fbx` models from Blender and other 3D programs.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
 //! - [`lamps`]: headlights and taillights for a part that is being added.
@@ -69,6 +71,8 @@ pub mod panwell;
 pub mod particles;
 pub mod parts;
 pub mod path;
+#[cfg(feature = "port")]
+pub mod port;
 pub mod rise;
 pub mod scene;
 pub mod soundset;

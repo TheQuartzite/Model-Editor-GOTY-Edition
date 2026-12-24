@@ -265,6 +265,8 @@ if theme::button_ex(ui, "‹ Up", theme::Kind::Normal, up.is_some())
                 egui::ScrollArea::vertical()
                     .id_salt("tex-browser-list")
                     .max_height(list_h)
+                    // Inside a panel that scrolls, egui would squeeze it to two rows.
+                    .min_scrolled_height(list_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if self.listing.is_some() {

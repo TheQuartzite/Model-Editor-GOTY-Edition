@@ -24,6 +24,7 @@ mod model_details;
 mod model_edit;
 mod model_tree;
 mod pan_well;
+mod pantographs;
 mod parts_window;
 mod sound_sets;
 mod staging_window;

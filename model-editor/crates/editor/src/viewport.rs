@@ -1190,6 +1190,8 @@ if theme::button(ui, "Frame")
                 if let Some(pos) = response.interact_pointer_pos() {
                     let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
                     self.picked = self.pick(&view_proj, rect, pos, cam.eye(), add);
+                    // The panel that asked is drawn before this, so it sees it next time.
+                    ctx.request_repaint();
                 }
             }
             let lines = self

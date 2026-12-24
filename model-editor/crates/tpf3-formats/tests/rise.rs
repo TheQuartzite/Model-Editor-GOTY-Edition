@@ -748,7 +748,7 @@ fn all_kinds_of_pantographs_are_understood() {
                         for y in [-0.3, 0.3] {
                             let mut one = empty(1);
                             beam(&mut one, 0, e, t, 0.05, 0.05);
-                            for v in one.attrs[0].data.chunks_exact_mut(3) {
+                            for v in one.attrs[0].data.as_chunks_mut::<3>().0 {
                                 v[1] += y;
                             }
                             append(&mut m, &one);

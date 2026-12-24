@@ -15,6 +15,7 @@ mod document;
 mod history;
 mod icons;
 mod io;
+mod lift;
 mod mods;
 mod paint;
 mod panels;

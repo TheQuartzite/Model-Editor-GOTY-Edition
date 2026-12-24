@@ -140,13 +140,30 @@ impl ShapeBox {
         self.unrot((p.0 - self.c.0, p.1 - self.c.1))
     }
 
+    /// The corner at the top left before turning, also when mirrored.
+    pub fn top_left(&self) -> (f32, f32) {
+        (-1f32.copysign(self.hw), -1f32.copysign(self.hh))
+    }
+
+    /// `w` by `h` pixels, with the top left corner where it was.
+    pub fn resized(&self, w: f32, h: f32) -> ShapeBox {
+        let mut new = *self;
+        new.hw = (w / 2.0).copysign(self.hw);
+        new.hh = (h / 2.0).copysign(self.hh);
+        let u = self.top_left();
+        let (a, b) = (self.at(u), new.at(u));
+        new.c = (self.c.0 + a.0 - b.0, self.c.1 + a.1 - b.1);
+        new
+    }
+
     pub fn is_tiny(&self) -> bool {
         self.hw.abs() < 0.5 && self.hh.abs() < 0.5
     }
 
     /// Move handle `h` (each axis -1, 0 or 1) to `p`, keeping the opposite
-    /// side where it is. `square` keeps width and height equal.
-    pub fn drag_handle(&self, h: (i8, i8), p: (f32, f32), square: bool) -> ShapeBox {
+    /// side where it is. At a corner, `keep` holds the height at that many
+    /// times the width (1 is square).
+    pub fn drag_handle(&self, h: (i8, i8), p: (f32, f32), keep: Option<f32>) -> ShapeBox {
         let l = self.local(p);
         // `fixed` is where the opposite side sits, in the box's frame.
         let mut new = *self;
@@ -164,10 +181,10 @@ impl ShapeBox {
             nhh = (l.1 - fixed) * s / 2.0;
             mid.1 = (l.1 + fixed) / 2.0;
         }
-        if square && h.0 != 0 && h.1 != 0 {
-            let m = nhw.abs().max(nhh.abs());
+        if let Some(k) = keep.filter(|_| h.0 != 0 && h.1 != 0) {
+            let m = nhw.abs().max(nhh.abs() / k);
             nhw = m.copysign(nhw);
-            nhh = m.copysign(nhh);
+            nhh = (m * k).copysign(nhh);
             // Re-centre from the fixed corner.
             let fx = -(h.0 as f32) * self.hw;
             let fy = -(h.1 as f32) * self.hh;
@@ -783,14 +800,16 @@ mod tests {
     #[test]
     fn handles_resize_from_the_opposite_side() {
         let b = ShapeBox::from_corners((0.0, 0.0), (10.0, 10.0));
-        let r = b.drag_handle((1, 1), (20.0, 30.0), false);
+        let r = b.drag_handle((1, 1), (20.0, 30.0), None);
         assert_eq!(r.at((-1.0, -1.0)), (0.0, 0.0));
         assert_eq!(r.at((1.0, 1.0)), (20.0, 30.0));
-        let r = b.drag_handle((0, -1), (99.0, -6.0), false);
+        let r = b.drag_handle((0, -1), (99.0, -6.0), None);
         assert_eq!(r.at((-1.0, -1.0)), (0.0, -6.0));
         assert_eq!(r.at((1.0, 1.0)), (10.0, 10.0));
-        let r = b.drag_handle((1, 1), (20.0, 12.0), true);
+        let r = b.drag_handle((1, 1), (20.0, 12.0), Some(1.0));
         assert_eq!(r.at((1.0, 1.0)), (20.0, 20.0));
+        let r = b.drag_handle((1, 1), (20.0, 2.0), Some(0.5));
+        assert_eq!(r.at((1.0, 1.0)), (20.0, 10.0));
     }
 
     #[test]
@@ -798,7 +817,7 @@ mod tests {
         let mut b = ShapeBox::from_corners((0.0, 0.0), (10.0, 6.0));
         b.angle = 0.7;
         let anchor = b.at((-1.0, -1.0));
-        let r = b.drag_handle((1, 1), (14.0, 12.0), false);
+        let r = b.drag_handle((1, 1), (14.0, 12.0), None);
         let a2 = r.at((-1.0, -1.0));
         assert!((anchor.0 - a2.0).abs() < 1e-3 && (anchor.1 - a2.1).abs() < 1e-3);
         let c = r.at((1.0, 1.0));

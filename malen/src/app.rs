@@ -46,6 +46,8 @@ pub struct MalenApp {
     pub wrap_full: bool,
     /// A shape drawn with the Shapes tool, still movable until placed.
     pub shape: Option<crate::shapes::PendingShape>,
+    /// Pixels being moved, resized or turned.
+    pub lift_edit: Option<crate::lift::LiftEdit>,
     /// Text being typed with the Text tool, still movable until finished.
     pub text: Option<crate::text_tool::PendingText>,
     /// The canvas's id, for giving it the keyboard while you type on it.
@@ -81,6 +83,7 @@ impl MalenApp {
             dialog: None,
             drag: None,
             shape: None,
+            lift_edit: None,
             text: None,
             canvas_id: None,
             font_filter: String::new(),
@@ -218,6 +221,7 @@ impl MalenApp {
     pub fn place_pending(&mut self) {
         self.commit_shape();
         self.commit_text();
+        self.finish_lift();
     }
 
     /// Run an edit on the current document and record it in history.
@@ -488,6 +492,10 @@ impl MalenApp {
     }
 
     pub fn undo(&mut self) {
+        if self.lift_edit.is_some() {
+            self.cancel_lift();
+            return;
+        }
         if self.shape.is_some() {
             // Undo first takes back the shape you haven't placed yet.
             self.cancel_shape();
@@ -510,6 +518,7 @@ impl MalenApp {
             return;
         }
         self.cancel_shape();
+        self.cancel_lift();
         self.drag = None;
         if let Some(d) = self.doc_mut() {
             d.redo();
@@ -557,24 +566,15 @@ impl MalenApp {
             .as_ref()
             .and_then(|m| m.bounds())
             .map_or((0, 0), |b| (b.0, b.1));
-        self.edit("Paste", |st| {
-            let mut img = RgbaImage::new(w, h);
-            image::imageops::replace(&mut img, &*clip, px as i64, py as i64);
-            let at = st.active + 1;
-            st.layers.insert(at, Layer::new("Pasted", img));
-            st.active = at;
-            st.selection = Some(Arc::new(Mask::rect(
-                w,
-                h,
-                px as i64,
-                py as i64,
-                (px + clip.width()) as i64,
-                (py + clip.height()) as i64,
-            )));
-        });
+        self.edit("Paste", |st| st.paste_layer(clip.clone(), (px, py)));
         self.settings.tool = Tool::MoveSelected;
         if clip.width() > w || clip.height() > h {
-            self.notify("The pasted image is larger than this one, so its edges were cut off. Paste Into New Image keeps all of it.");
+            // Show all of it, so its handles can be reached.
+            if let Some(d) = self.doc_mut() {
+                d.view.fit_size = Some((w.max(px + clip.width()), h.max(py + clip.height())));
+                d.view.needs_fit = 3;
+            }
+            self.notify("The pasted image is larger than this one. Drag a corner to shrink it.");
         }
     }
 
@@ -1096,6 +1096,7 @@ impl MalenApp {
             }
         }
         if k(Modifiers::NONE, Key::Escape) {
+            self.cancel_lift();
             if let Some(d) = self.drag.take() {
                 let _ = d;
                 if let Some(doc) = self.doc_mut() {

@@ -1,8 +1,10 @@
 //! Check a whole mod and report every problem at once, each with a file and line.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -89,6 +91,29 @@ struct Ctx<'a> {
     undeclared: BTreeMap<String, BTreeSet<String>>,
     /// Why some references couldn't be checked → how many.
     unchecked: BTreeMap<String, usize>,
+    /// What was looked up already: the models of a mod mostly name the same files.
+    seen: RefCell<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    places: HashMap<Resolved, Location>,
+    /// Material file → its type.
+    material_types: HashMap<PathBuf, Option<String>>,
+    /// Mesh file → the vertex data it has.
+    mesh_attrs: HashMap<PathBuf, Option<Vec<String>>>,
+}
+
+/// `map[key]`, worked out by `make` the first time it's asked for.
+fn once<K: std::hash::Hash + Eq + Clone, V: Clone>(
+    map: &mut HashMap<K, V>,
+    key: &K,
+    make: impl FnOnce() -> V,
+) -> V {
+    match map.get(key) {
+        Some(v) => v.clone(),
+        None => map.entry(key.clone()).or_insert_with(make).clone(),
+    }
 }
 
 /// Validate the mod in `ws.current`.
@@ -100,6 +125,7 @@ pub fn validate(ws: &Workspace) -> Report {
         referenced: BTreeSet::new(),
         undeclared: BTreeMap::new(),
         unchecked: BTreeMap::new(),
+        seen: Default::default(),
     };
     cx.check_mod_json();
     cx.check_mod_info();
@@ -346,6 +372,11 @@ impl Ctx<'_> {
         );
     }
 
+    /// [`Workspace::locate`], asked once per file.
+    fn locate(&self, r: &Resolved) -> Location {
+        once(&mut self.seen.borrow_mut().places, r, || self.ws.locate(r))
+    }
+
     /// Check one reference written in `from`. Returns where it points, if it was found.
     fn check_ref(
         &mut self,
@@ -382,7 +413,7 @@ impl Ctx<'_> {
         if self.ws.is_current(&resolved.scope) {
             self.referenced.insert(resolved.content_path.clone());
         }
-        match self.ws.locate(&resolved) {
+        match self.locate(&resolved) {
             Location::Found(p) => Some((resolved, p)),
             Location::Missing(p) => {
                 // A missing .dds with a .tga beside it (or the other way round).
@@ -660,7 +691,7 @@ impl Ctx<'_> {
     fn find_quietly(&self, from: &str, written: &str) -> Option<std::path::PathBuf> {
         let parsed = ResPath::parse(written).ok()?;
         let resolved = parsed.resolve(from, &Scope::Current);
-        match self.ws.locate(&resolved) {
+        match self.locate(&resolved) {
             Location::Found(p) => Some(p),
             _ => self
                 .ws
@@ -674,8 +705,10 @@ impl Ctx<'_> {
 
     fn material_type_of(&self, from: &str, written: &str) -> Option<String> {
         let p = self.find_quietly(from, written)?;
-        let mtl = Mtl::parse(fs::read_to_string(p).ok()?).ok()?;
-        mtl.material_type().map(str::to_string)
+        once(&mut self.seen.borrow_mut().material_types, &p, || {
+            let mtl = Mtl::parse(fs::read_to_string(&p).ok()?).ok()?;
+            mtl.material_type().map(str::to_string)
+        })
     }
 
     /// Material types that need vertex data the mesh lacks (`uv1`, joint
@@ -687,10 +720,10 @@ impl Ctx<'_> {
             let Some(path) = self.find_quietly(rel, &m.path) else {
                 continue;
             };
-            let Some(attrs) = fs::read_to_string(&path)
-                .ok()
-                .and_then(|s| msh::vertex_attrs(&s))
-            else {
+            let attrs = once(&mut self.seen.borrow_mut().mesh_attrs, &path, || {
+                msh::vertex_attrs(&fs::read_to_string(&path).ok()?)
+            });
+            let Some(attrs) = attrs else {
                 continue;
             };
             let has = |a: &str| attrs.iter().any(|x| x == a);

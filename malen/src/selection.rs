@@ -207,19 +207,16 @@ impl Mask {
     /// Shift by a whole-pixel offset; pixels moved off the canvas are lost.
     pub fn offset(&self, dx: i64, dy: i64) -> Mask {
         let mut m = Mask::new(self.w, self.h);
-        for y in 0..self.h as i64 {
-            let ny = y + dy;
-            if ny < 0 || ny >= self.h as i64 {
-                continue;
-            }
-            for x in 0..self.w as i64 {
-                let nx = x + dx;
-                if nx < 0 || nx >= self.w as i64 {
-                    continue;
-                }
-                m.data[(ny as u32 * self.w + nx as u32) as usize] =
-                    self.data[(y as u32 * self.w + x as u32) as usize];
-            }
+        let (w, h) = (self.w as i64, self.h as i64);
+        // The columns that stay on the canvas.
+        let (x0, x1) = ((-dx).clamp(0, w), (w - dx).clamp(0, w));
+        if x0 >= x1 {
+            return m;
+        }
+        for y in (-dy).clamp(0, h)..(h - dy).clamp(0, h) {
+            let from = (y * w + x0) as usize..(y * w + x1) as usize;
+            let to = ((y + dy) * w + x0 + dx) as usize;
+            m.data[to..to + from.len()].copy_from_slice(&self.data[from]);
         }
         m
     }
@@ -228,13 +225,18 @@ impl Mask {
     /// unselected pixels, merged into runs. Threshold is 50%.
     pub fn outline(&self) -> Vec<[(f32, f32); 2]> {
         let (w, h) = (self.w as usize, self.h as usize);
-        let ins: Vec<bool> = self.data.iter().map(|&v| v >= 128).collect();
-        let at = |x: usize, y: usize| ins[y * w + x];
+        // Nothing to find outside the box around the selection.
+        let Some((bx0, by0, bx1, by1)) = self.bounds() else {
+            return Vec::new();
+        };
+        let (bx0, by0) = (bx0 as usize, by0 as usize);
+        let (bx1, by1) = (bx1 as usize, by1 as usize);
+        let at = |x: usize, y: usize| self.data[y * w + x] >= 128;
         let mut segs = Vec::new();
         // Horizontal edges: between row y-1 and row y.
-        for y in 0..=h {
+        for y in by0..=by1 {
             let mut run: Option<usize> = None;
-            for x in 0..=w {
+            for x in bx0..=bx1 {
                 let edge = x < w && {
                     let above = y > 0 && at(x, y - 1);
                     let below = y < h && at(x, y);
@@ -253,8 +255,8 @@ impl Mask {
         // Vertical edges: between column x-1 and column x. Track open runs per
         // column while walking rows, which keeps memory access row-ordered.
         let mut open: Vec<Option<usize>> = vec![None; w + 1];
-        for y in 0..=h {
-            for x in 0..=w {
+        for y in by0..=by1 {
+            for x in bx0..=bx1 {
                 let edge = y < h && {
                     let left = x > 0 && at(x - 1, y);
                     let right = x < w && at(x, y);
@@ -337,6 +339,20 @@ mod tests {
         let m = Mask::rect(10, 10, 2, 3, 5, 7);
         assert_eq!(m.bounds(), Some((2, 3, 5, 7)));
         assert_eq!(m.outline().len(), 4);
+    }
+
+    #[test]
+    fn moved_selections_lose_what_leaves_the_canvas() {
+        let m = Mask::rect(10, 8, 2, 3, 5, 7);
+        assert_eq!(m.offset(1, -2), Mask::rect(10, 8, 3, 1, 6, 5));
+        assert_eq!(m.offset(-3, 2), Mask::rect(10, 8, 0, 5, 2, 8));
+        assert_eq!(m.offset(7, 0), Mask::rect(10, 8, 9, 3, 10, 7));
+        for far in [(20, 0), (-20, 0), (0, 20), (0, -20)] {
+            assert!(m.offset(far.0, far.1).is_empty());
+        }
+        // Up against every edge of the canvas.
+        assert_eq!(Mask::full(10, 8).outline().len(), 4);
+        assert!(Mask::new(10, 8).outline().is_empty());
     }
 
     #[test]

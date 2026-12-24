@@ -16,6 +16,7 @@ pub enum Cmd {
     CopyFile,
     RenameFile,
     ImportFbx,
+    PortMod,
     ModHub,
     StagingAreas,
     LiveryWizard,
@@ -53,6 +54,7 @@ impl Cmd {
         Cmd::CopyFile,
         Cmd::RenameFile,
         Cmd::ImportFbx,
+        Cmd::PortMod,
         Cmd::ModHub,
         Cmd::StagingAreas,
         Cmd::LiveryWizard,
@@ -91,6 +93,7 @@ impl Cmd {
             Cmd::CopyFile => "copy_file",
             Cmd::RenameFile => "rename_file",
             Cmd::ImportFbx => "import_fbx",
+            Cmd::PortMod => "port_mod",
             Cmd::ModHub => "mod_hub",
             Cmd::StagingAreas => "staging_areas",
             Cmd::LiveryWizard => "livery_wizard",
@@ -129,6 +132,7 @@ impl Cmd {
             Cmd::CopyFile => "Copy file…",
             Cmd::RenameFile => "Rename file…",
             Cmd::ImportFbx => "Import FBX…",
+            Cmd::PortMod => "Port a mod…",
             Cmd::ModHub => "Mod Hub mods…",
             Cmd::StagingAreas => "Staging areas…",
             Cmd::LiveryWizard => "Livery Wizard…",
@@ -183,6 +187,7 @@ impl Cmd {
             Cmd::CopyFile => "duplicate model selected material",
             Cmd::RenameFile => "model selected material",
             Cmd::ImportFbx => "blender 3d model mesh new vehicle convert msh",
+            Cmd::PortMod => "convert import tpf1 tpf2 transport fever 2 old train zip",
             Cmd::ModHub => "mod.io",
             Cmd::StagingAreas => "sync update copy mods to the game",
             Cmd::ToggleProblems => "show hide problems",
@@ -217,6 +222,7 @@ impl Cmd {
             Cmd::ImportFbx => {
                 "Turn an .fbx from Blender into a new model, or parts of the open one."
             }
+            Cmd::PortMod => "Turn the trains of a TPF1 or TPF2 mod into a new TPF3 mod.",
             Cmd::ModHub => "List the mods installed from mod.io, to open or copy.",
             Cmd::StagingAreas => {
                 "Compare your staging area with the game's, and update either one."
@@ -283,6 +289,7 @@ impl Cmd {
             Cmd::CopyFile => ToolIcon::Copies,
             Cmd::RenameFile => ToolIcon::TextBox,
             Cmd::ImportFbx => ToolIcon::Import,
+            Cmd::PortMod => ToolIcon::Crate,
             Cmd::ModHub => ToolIcon::Download,
             Cmd::StagingAreas => ToolIcon::Swap,
             Cmd::ToggleProblems => ToolIcon::Warning,
@@ -298,7 +305,7 @@ impl Cmd {
     /// The File menu, group by group. Recent files go after the second.
     pub const FILE: &'static [&'static [Cmd]] = &[
         &[Cmd::OpenModel, Cmd::OpenMod, Cmd::FindModel, Cmd::ModHub],
-        &[Cmd::ImportFbx, Cmd::CopyFile, Cmd::RenameFile],
+        &[Cmd::PortMod, Cmd::ImportFbx, Cmd::CopyFile, Cmd::RenameFile],
     ];
 
     /// The Help menu's commands, before what belongs to the desktop.
@@ -370,6 +377,7 @@ impl Cmd {
             Cmd::CopyFile => "Ctrl+D",
             Cmd::RenameFile => "F2",
             Cmd::ImportFbx => "Ctrl+Shift+F",
+            Cmd::PortMod => "Ctrl+Shift+Y",
             Cmd::ModHub => "Ctrl+Shift+M",
             Cmd::StagingAreas => "Ctrl+Shift+G",
             Cmd::LiveryWizard => "Ctrl+L",

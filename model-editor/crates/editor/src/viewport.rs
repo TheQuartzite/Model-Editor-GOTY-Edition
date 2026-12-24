@@ -600,6 +600,24 @@ impl Viewport {
         self.intro_pending = false;
     }
 
+    /// Turn the camera to something `size` metres across: straight from the side, or
+    /// a little from the front and above.
+    pub fn look_at(&mut self, target: [f64; 3], size: f64, from_side: bool) {
+        let (yaw, pitch) = if from_side {
+            (std::f32::consts::FRAC_PI_2, 0.03)
+        } else {
+            (1.1, 0.25)
+        };
+        self.camera = Some(Camera {
+            target: target.map(|v| v as f32),
+            yaw,
+            pitch,
+            distance: (size as f32 * 1.5).max(1.0),
+        });
+        self.intro = None;
+        self.intro_pending = false;
+    }
+
     /// Turn the camera to the front of the vehicle, a little to one side.
     pub fn look_at_front(&mut self) {
         let Some(l) = &self.loaded else { return };

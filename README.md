@@ -40,6 +40,7 @@ TPF3's official Model Editor is still needed alongside them.
 | Multiple units | Shows a fixed train set as a whole, and changes its cars and their order. |
 | Icon Maker | Renders the vehicle's in-game icons from the 3D preview. |
 | Validate | Lists missing files, wrong paths and broken rules of the official modding docs. |
+| Staging areas | Compares the staging area you work in with the one the game reads, and copies the newer files either way. |
 | Dependencies and Export | Finds the mods a mod needs, and writes a copy without the files it shares with them. |
 
 | | |

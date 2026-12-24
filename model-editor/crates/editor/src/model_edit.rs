@@ -111,6 +111,13 @@ impl ModelEditWindow {
         self.tab = Tab::Page(Page::Values);
     }
 
+    /// Show the values of one `labelList` label, counted from 1.
+    pub fn open_label(&mut self, number: usize) {
+        self.open_values();
+        self.details
+            .find_values(format!("labelList.labels[{number}]"));
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.details.is_dirty()
     }

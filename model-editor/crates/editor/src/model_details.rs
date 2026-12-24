@@ -94,6 +94,11 @@ impl DetailsEditor {
         }
     }
 
+    /// Search the All values tab for `text`.
+    pub fn find_values(&mut self, text: String) {
+        self.filter = text;
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.draft.file.src != self.base || self.details.is_changed()
     }

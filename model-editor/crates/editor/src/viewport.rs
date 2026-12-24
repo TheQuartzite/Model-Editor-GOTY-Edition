@@ -183,6 +183,8 @@ pub struct Viewport {
     pub decal_tool: Option<DecalTool>,
     /// Why icons can't be saved beside this model (game or Mod Hub files), if so.
     pub icons_read_only: Option<String>,
+    /// The number of the label that was just clicked, for the app to open.
+    pub clicked_label: Option<usize>,
     /// The Pan well window's outline, while that window is open.
     pub well: Option<WellOutline>,
     /// What the mouse did to it, for the window to act on.
@@ -277,6 +279,9 @@ const INTRO_SOLID: f64 = 0.85;
 const ICON_EXPOSURE: f32 = 1.35;
 /// Most lights the shader takes at once.
 const MAX_LAMPS: usize = 16;
+
+/// What the Numbers checkbox does, in the Labels row and in Options.
+pub const NUMBERS_HINT: &str = "Highlight every label and show its number: its place in the .mdl's labelList, counted from 1 as Validate and the All values tab do (so ones of type NONE count, though they aren't drawn). Faint ones face away from you. Click a number to see that label's values.";
 
 fn ease(t: f64) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -423,6 +428,7 @@ impl Viewport {
             sun_drag: false,
             hidden: Default::default(),
             labels_drawn: None,
+            clicked_label: None,
             icons: IconsUi {
                 open: false,
                 want: [true; 5],
@@ -1082,7 +1088,8 @@ if theme::button(ui, "Frame")
                     cam.target[k] += (-d.x * right[k] + d.y * up[k]) * s;
                 }
             }
-            if response.hovered() {
+            // Also with the pointer on a label's number.
+            if response.contains_pointer() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll != 0.0 {
                     cam.distance = (cam.distance * (-scroll * 0.002).exp()).clamp(0.05, 5000.0);
@@ -1374,6 +1381,36 @@ if theme::button(ui, "Frame")
                     }
                 }
             }
+            if let Some(sc) = self
+                .anim_scene
+                .as_ref()
+                .filter(|sc| self.view.label_numbers && intro_done && !sc.labels.is_empty())
+            {
+                let pose: Vec<[f32; 16]> = sc
+                    .labels
+                    .iter()
+                    .map(|l| match (node_pose.as_deref(), l.node) {
+                        (Some(np), Some(n)) => np[n],
+                        _ => IDENTITY_F32,
+                    })
+                    .collect();
+                // Tools that work on the model keep the mouse to themselves.
+                let clickable = self.well.is_none() && !self.picking && self.decal_tool.is_none();
+                let hit = crate::label_marks::show(
+                    ui,
+                    rect,
+                    &sc.labels,
+                    &pose,
+                    &view_proj,
+                    cam.eye(),
+                    clickable,
+                );
+                // A multiple unit has no model of its own to show values of.
+                self.clicked_label = hit
+                    .map(|i| &sc.labels[i])
+                    .filter(|l| l.car.is_none())
+                    .map(|l| l.number);
+            }
             self.draw_well(ui, rect, &view_proj);
             if self.sun_drag || (ctrl && response.hovered()) {
                 self.draw_sun(ui, rect, &view_proj, cam);
@@ -1627,6 +1664,10 @@ if theme::button(ui, "Frame")
             changed |= ui
                 .checkbox(&mut self.view.label_outlines, "Outlines")
                 .on_hover_text("A marker at each label's lower-left corner and a rectangle round the space it has")
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.view.label_numbers, "Numbers")
+                .on_hover_text(NUMBERS_HINT)
                 .changed();
             ui.add_enabled_ui(self.view.labels, |ui| {
                 for (kind, name, text) in self.view.label_texts.fields() {

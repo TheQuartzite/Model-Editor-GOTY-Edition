@@ -1,0 +1,23 @@
+# Sounds of TPF2 that TPF3 ships too, by their `vehicle/<group>/shared/sound/<folder>`.
+# `chuff_1..3` stands for chuff_1, chuff_2 and chuff_3. The names were listed by the
+# TpF2-TpF3-Vehicle-Converter (github.com/kozutti, MIT).
+train/clack/modern: part_1..10
+train/clack/old: part_1..10
+train/train: brakes wheels_ringing1..2
+train/train_diesel: _brakes _wheels_ringing brakes horn_13_freight horn_23_Diesel horn_23_Diesel_old horn_24_Diesel idle_drive wheels_ringing
+train/train_diesel_electric: train_diesel_electric_drive train_diesel_electric_idle train_diesel_electric_motor
+train/train_diesel_hydraulic: train_diesel_hydraulic_accelerate train_diesel_hydraulic_drive train_diesel_hydraulic_idle
+train/train_diesel_old: train_diesel_old_accelerate train_diesel_old_drive train_diesel_old_idle
+train/train_electric_medium: train_electric_medium_accelerate train_electric_medium_drive train_electric_medium_power train_electric_medium_shift
+train/train_electric_modern: _brakes _wheels_ringing drive horn_1..12 horn_14..16 horn_21_intercity125 train_electric_modern_accelerate train_electric_modern_drive train_electric_modern_idle
+train/train_electric_old: _brakes _wheels_ringing drive train_electric_old_accelerate train_electric_old_drive train_electric_old_power train_electric_old_shift whistle whistle2
+train/train_steam_modern: _brakes _wheels_ringing steam_new_chuff_1..10 steam_new_fast steam_new_horn steam_new_idle
+train/train_steam_old: _brakes _wheels_ringing chuff_1..10 fast horn idle steam_horn_1..24
+tram/carriage: coach_horn_01 coach_horn_02 coach_horn_03 drive
+tram/tram_modern: bell drive idle
+tram/tram_old: bell bell2..3 drive
+tram/tram_steam: chuffs
+waggon/waggon_freight_modern: _train-wheels-ringing-curve _waggon_freight_modern _waggon_freight_modern_doorclose _waggon_freight_modern_dooropen drive train-wheels-ringing-curve waggon_freight_modern waggon_freight_modern_doorclose waggon_freight_modern_dooropen
+waggon/waggon_freight_old: _train-wheels-ringing-curve _waggon_freight_old_doorclose _waggon_freight_old_dooropen drive waggon_freight_old_doorclose waggon_freight_old_dooropen
+waggon/waggon_modern: _waggon_modern _waggon_modern_closedoor _waggon_modern_opendoor _wheels_ringing waggon_modern waggon_modern_closedoor waggon_modern_opendoor
+waggon/waggon_old: _waggon_old _waggon_old_closedoor _waggon_old_opendoor _wheels_ringing waggon_old waggon_old_closedoor waggon_old_opendoor

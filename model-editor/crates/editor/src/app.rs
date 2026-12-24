@@ -31,6 +31,7 @@ use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::pantographs::{PantoEvent, PantographWindow};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
+use crate::port_window::{PortEvent, PortWindow};
 use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
 use crate::staging_window::{StagingEvent, StagingWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
@@ -116,6 +117,8 @@ pub struct App {
     tilt: Option<TiltWindow>,
     /// The Import FBX panel.
     fbx: Option<FbxWindow>,
+    /// The Port a mod window.
+    port: Option<PortWindow>,
     pantographs: Option<PantographWindow>,
     materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
@@ -297,6 +300,7 @@ impl App {
             pan_well: None,
             tilt: None,
             fbx: None,
+            port: None,
             pantographs: None,
             materials: None,
             parts: None,
@@ -382,6 +386,10 @@ impl App {
                 // `--import-fbx=loco.fbx` starts with that file.
                 let f = arg.split_once('=').map(|(_, f)| PathBuf::from(f));
                 app.open_fbx(&cc.egui_ctx, f.as_deref());
+            } else if arg == "--port" || arg.starts_with("--port=") {
+                // `--port=old_mod.zip` starts with that mod.
+                let f = arg.split_once('=').map(|(_, f)| PathBuf::from(f));
+                app.open_port(&cc.egui_ctx, f.as_deref());
             } else if arg == "--pantographs" {
                 app.run(Cmd::Pantographs, &cc.egui_ctx);
             } else if arg == "--materials" {
@@ -599,6 +607,7 @@ impl App {
             Cmd::PanWell => self.open_pan_well(),
             Cmd::Tilt => self.open_tilt(),
             Cmd::ImportFbx => self.open_fbx(ctx, None),
+            Cmd::PortMod => self.open_port(ctx, None),
             Cmd::Pantographs => self.open_pantographs(Vec::new()),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
@@ -824,6 +833,7 @@ impl App {
             && self.sound_sets.is_none()
             && self.asset_menus.is_none()
             && self.staging.is_none()
+            && self.port.is_none()
             && !self.changes.open
             && !self.bug_report.as_ref().is_some_and(|(_, open)| *open)
             && !self.settings_open
@@ -2954,6 +2964,7 @@ if theme::button(ui, "Rename…")
             (self.pan_well.is_some(), Cmd::PanWell),
             (self.tilt.is_some(), Cmd::Tilt),
             (self.fbx.is_some(), Cmd::ImportFbx),
+            (self.port.is_some(), Cmd::PortMod),
             (self.pantographs.is_some(), Cmd::Pantographs),
             (self.viewport.decal_tool.is_some(), Cmd::Decals),
             (self.model_edit.is_some(), Cmd::ModelDetails),
@@ -3032,6 +3043,46 @@ if theme::button(ui, "Rename…")
             }
         }
         self.staging = Some((w, seen));
+    }
+
+    /// Open the Port a mod window, on `from` if there is one.
+    fn open_port(&mut self, ctx: &egui::Context, from: Option<&Path>) {
+        let w = self.port.get_or_insert_with(PortWindow::default);
+        if let Some(f) = from {
+            w.read(ctx, f);
+        }
+    }
+
+    fn port_window(&mut self, ctx: &egui::Context) {
+        let Some(mut w) = self.port.take() else {
+            return;
+        };
+        let unsaved = self.unsaved();
+        // Opening another model would lose the changes to this one.
+        let open = |app: &mut App, file: &Path| match &unsaved {
+            Some((_, what)) => {
+                app.status = format!("{what} has unsaved changes, so it stays open.");
+                false
+            }
+            None => {
+                app.open_path(file);
+                true
+            }
+        };
+        match w.show(ctx, &self.cfg) {
+            PortEvent::None => {}
+            PortEvent::Close => return,
+            PortEvent::Ported(first) => {
+                open(self, &first);
+            }
+            PortEvent::Fix(first, tool) => {
+                let there = self.mod_root.as_ref().is_some_and(|r| first.starts_with(r));
+                if (there && self.model.is_some()) || open(self, &first) {
+                    self.run(tool, ctx);
+                }
+            }
+        }
+        self.port = Some(w);
     }
 
     fn open_asset_menus(&mut self) {
@@ -4313,6 +4364,7 @@ impl eframe::App for App {
         self.sound_sets_window(&ctx);
         self.asset_menus_window(&ctx);
         self.staging_window(&ctx);
+        self.port_window(&ctx);
         self.bug_report_window(&ctx);
         self.changes_window(&ctx);
         self.note_used();

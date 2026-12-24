@@ -432,7 +432,7 @@ pub fn find_loosely(content_root: &Path, content_path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::io::Write;
 

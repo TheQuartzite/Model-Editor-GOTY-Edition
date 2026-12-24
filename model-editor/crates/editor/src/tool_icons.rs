@@ -13,6 +13,7 @@ pub enum ToolIcon {
     Puzzle,
     Vehicle,
     Well,
+    Tilt,
     Pantograph,
     Camera,
     Page,
@@ -41,6 +42,7 @@ pub enum ToolIcon {
     Speaker,
     Swap,
     Timeline,
+    Shelf,
 }
 
 impl ToolIcon {
@@ -72,6 +74,22 @@ impl ToolIcon {
                 for y in [5.0, 12.0, 19.0] {
                     dot((5.0, y), 2.6);
                     line(&[(10.5, y), (22.0, y)]);
+                }
+            }
+            ToolIcon::Shelf => {
+                // A menu with a tab on top and things in it.
+                outline(&[
+                    (2.0, 9.0),
+                    (4.0, 9.0),
+                    (4.0, 3.5),
+                    (11.0, 3.5),
+                    (11.0, 9.0),
+                    (22.0, 9.0),
+                    (22.0, 20.5),
+                    (2.0, 20.5),
+                ]);
+                for x in [7.0, 12.0, 17.0] {
+                    dot((x, 14.8), 1.9);
                 }
             }
             ToolIcon::Roller => {
@@ -140,6 +158,12 @@ impl ToolIcon {
                 solid(&[(6.5, 9.0), (13.0, 3.5), (13.0, 20.5), (6.5, 15.0)]);
                 line(&[(16.0, 8.5), (17.6, 12.0), (16.0, 15.5)]);
                 line(&[(19.0, 5.5), (22.0, 12.0), (19.0, 18.5)]);
+            }
+            ToolIcon::Tilt => {
+                // A coach end-on, leaning over level rails.
+                outline(&[(8.5, 2.0), (20.0, 4.5), (17.0, 18.0), (5.5, 15.5)]);
+                line(&[(9.4, 6.6), (17.0, 8.3)]);
+                line(&[(3.0, 21.5), (21.0, 21.5)]);
             }
             ToolIcon::Well => {
                 // The roof from the side, with a recess, and an arrow into it.

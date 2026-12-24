@@ -25,13 +25,16 @@ use tpf3_formats::parts::{
     Target,
 };
 use tpf3_formats::path::{Resolved, Scope};
+use tpf3_formats::rise::{self, Wire};
 use tpf3_formats::workspace::{Location, ModFolder, Workspace};
 
 use crate::model_tree;
+use crate::pantographs::wire_extra;
 use crate::theme;
 use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
 use crate::viewport::{Extra, Pick, Viewport};
 
+mod lamps;
 mod pantograph;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,6 +121,10 @@ pub struct PartsWindow {
     up: Option<Vec<usize>>,
     /// Take those rather than all of it.
     stay_up: bool,
+    /// Open the Pantographs panel on it once it's added.
+    fit_next: bool,
+    /// Height of the game's overhead wire.
+    wire: Wire,
     /// Where the next pantograph stands, and the part to attach it to: the middle
     /// of a well's floor, or where the last one was put.
     stand: Option<([f64; 3], String)>,
@@ -137,6 +144,8 @@ pub struct PartsWindow {
     faces_side: bool,
     bring_lights: bool,
     lods: Vec<bool>,
+    /// The headlights and taillights to go with it.
+    lamps: lamps::Setup,
     /// What was last added, so the same thing isn't added twice by accident.
     added: Option<String>,
     /// The model text before the last change, to notice when it's undone.
@@ -144,7 +153,7 @@ pub struct PartsWindow {
 }
 
 impl PartsWindow {
-    pub fn new(file: &Path, at: Resolved, tab: Tab) -> Self {
+    pub fn new(ws: &Workspace, file: &Path, at: Resolved, tab: Tab) -> Self {
         PartsWindow {
             file: file.to_path_buf(),
             at,
@@ -172,6 +181,8 @@ impl PartsWindow {
             which: 0,
             up: None,
             stay_up: true,
+            fit_next: true,
+            wire: rise::wire(ws),
             stand: None,
             source: None,
             source_nodes: BTreeSet::new(),
@@ -188,6 +199,7 @@ impl PartsWindow {
             faces_side: false,
             bring_lights: true,
             lods: Vec::new(),
+            lamps: lamps::Setup::default(),
             added: None,
             before: None,
         }
@@ -284,6 +296,9 @@ impl PartsWindow {
                     change = self.added_parts(ws, mdl);
                 }
             });
+        if self.tab == Tab::Add && self.lamps.window(&ctx) {
+            self.dirty = true;
+        }
 
         if std::mem::take(&mut self.dirty) {
             let extras = match self.tab {
@@ -333,7 +348,7 @@ impl PartsWindow {
     }
 
     /// The bottom of the panel: what was just done, and the button that adds.
-    fn foot(&self, ui: &mut egui::Ui, ws: &Workspace) -> Foot {
+    fn foot(&mut self, ui: &mut egui::Ui, ws: &Workspace) -> Foot {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         if let Some((ok, m)) = &self.message {
             ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
@@ -372,6 +387,10 @@ impl PartsWindow {
                     .small()
                     .color(theme::p().warn),
             );
+        }
+        if panto {
+            ui.checkbox(&mut self.fit_next, "Fit it to the wire next")
+                .on_hover_text("Once it's added, opens the Pantographs tool, which sets it to the height of the overhead wire and makes it rise and lower");
         }
         let label = match (panto, self.spots().len()) {
             (true, 1) => "Add the pantograph".to_string(),
@@ -736,6 +755,7 @@ impl PartsWindow {
         self.geometry = PartGeometry::default();
         self.placed = false;
         self.models_open = false;
+        self.lamps = lamps::Setup::default();
         self.message = None;
         self.notes.clear();
         self.dirty = true;
@@ -750,9 +770,20 @@ impl PartsWindow {
                 self.use_source(Source { file, at, mdl });
                 if self.tab == Tab::Pantograph {
                     self.find_pantographs(ws);
+                } else if let Some(only) = self.only_part() {
+                    self.source_nodes.insert(only);
+                    self.reload_geometry(ws);
                 }
             }
             Err(e) => self.message = Some((false, format!("Can't read that model: {e}"))),
+        }
+    }
+
+    /// The part of the chosen model, if it's a model of just one.
+    fn only_part(&self) -> Option<usize> {
+        match &self.source.as_ref()?.mdl.placed_nodes(0)[..] {
+            [one] => Some(one.node),
+            _ => None,
         }
     }
 
@@ -769,6 +800,7 @@ impl PartsWindow {
             self.pos = self.geometry.center().map(round);
         }
         self.dirty = true;
+        self.look_for_lamps(ws);
     }
 
     fn placement(&self) -> [f64; 16] {
@@ -817,6 +849,7 @@ impl PartsWindow {
                 self.places(),
                 &self.parent,
                 &self.lods,
+                self.lamps.key(),
             )
         )
     }
@@ -828,6 +861,11 @@ impl PartsWindow {
     }
 
     fn ghost(&self) -> Vec<Extra> {
+        let lamps = self.lamps.ghost(&self.places());
+        let wire = (self.tab == Tab::Pantograph && !self.source_nodes.is_empty()).then(|| {
+            let x = self.pos[0];
+            wire_extra(self.wire, x - 6.0, x + 6.0)
+        });
         self.places()
             .into_iter()
             .map(|(_, _, m)| Extra {
@@ -840,6 +878,8 @@ impl PartsWindow {
                 color: theme::p().accent,
                 alpha: 0.9,
             })
+            .chain(lamps)
+            .chain(wire)
             .collect()
     }
 
@@ -1028,6 +1068,7 @@ impl PartsWindow {
         if self.source.is_some() {
             self.parts_ui(ui, ws);
             if !self.source_nodes.is_empty() {
+                self.lamps_ui(ui, ws);
                 self.place_ui(ui, mdl);
             }
         }
@@ -1087,7 +1128,7 @@ impl PartsWindow {
     }
 
     fn place_ui(&mut self, ui: &mut egui::Ui, mdl: &Mdl) {
-        step(ui, "3  Place them");
+        step(ui, "4  Place them");
         wrapped(
             ui,
             "Click the spot on the model in the 3D view, or type the position. The blue shape shows where it goes.",
@@ -1272,7 +1313,11 @@ impl PartsWindow {
             copies: self.copies(mdl),
             lights: self.bring_lights,
         };
-        Some(parts::add_parts(ws, &self.at, mdl, &spec))
+        let change = parts::add_parts(ws, &self.at, mdl, &spec);
+        if self.tab != Tab::Add {
+            return Some(change);
+        }
+        Some(change.and_then(|c| self.lamps.add(&self.file, &spec.copies, c)))
     }
 }
 

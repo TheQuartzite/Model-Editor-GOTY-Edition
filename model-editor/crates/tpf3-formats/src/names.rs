@@ -11,6 +11,13 @@ pub fn is_valid_mod_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// A name that can stand in a script as it is.
+pub fn is_lua_name(s: &str) -> bool {
+    !s.starts_with(|c: char| c.is_ascii_digit())
+        && !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Problems with a file or folder path below `content/`, in plain words.
 /// File and folder names should be lowercase `a-z`, `0-9`, `_`, `-` (plus `.` before
 /// the extension, and the `@2x` of double-size icons), with no spaces, and the whole path under 100 characters.

@@ -14,6 +14,7 @@ use tpf3_formats::path::{ResPath, Resolved, Scope};
 use tpf3_formats::validate::{validate, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
+use crate::asset_menus::{self, AssetMenusWindow, MenuEvent};
 use crate::commands::Cmd;
 use crate::config::{self, Config};
 use crate::decals::{DecalEvent, DecalTool};
@@ -27,11 +28,13 @@ use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
+use crate::pantographs::{PantoEvent, PantographWindow};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
 use crate::staging_window::{StagingEvent, StagingWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
+use crate::tilt_window::{TiltEvent, TiltWindow};
 use crate::tool_icons::{menu_entry, ToolIcon};
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
@@ -109,6 +112,8 @@ pub struct App {
     model_edit: Option<ModelEditWindow>,
     /// The Pan well panel (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
+    tilt: Option<TiltWindow>,
+    pantographs: Option<PantographWindow>,
     materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
@@ -118,6 +123,7 @@ pub struct App {
     mod_details: Option<ModDetailsWindow>,
     /// The Sound sets window, and the [`App::ws_gen`] it last looked at.
     sound_sets: Option<(SoundSetsWindow, u64)>,
+    asset_menus: Option<(AssetMenusWindow, u64)>,
     /// The Staging areas window, and the [`App::ws_gen`] it last looked at.
     staging: Option<(StagingWindow, u64)>,
     /// The last copy or rename, for Undo.
@@ -188,12 +194,19 @@ const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 // Tools in the changelog that aren't a command of their own.
 const LABELS: &str = "Labels";
-const PANTOGRAPHS: &str = "Pantographs";
 const UPDATES: &str = "Updates";
 
 /// The command that opens a tool of the changelog.
 fn command_for(tool: &str) -> Option<Cmd> {
     Cmd::ALL.iter().copied().find(|c| c.tool() == tool)
+}
+
+/// The names of a model's parts, as its first LOD has them.
+fn node_names(mdl: &Mdl) -> Vec<String> {
+    mdl.nodes(0)
+        .iter()
+        .map(|n| tpf3_formats::parts::leaf(&n.node_path).to_string())
+        .collect()
 }
 
 /// Where the Changes by tool window says a tool is.
@@ -204,7 +217,6 @@ fn place_of(tool: &str) -> Place {
         // Both need a file picked first.
         "Copy and rename" => ("File › Copy file, Rename file".into(), false),
         "First start" => (Cmd::Tour.place(), true),
-        PANTOGRAPHS => ("Tools › Add or remove parts".into(), true),
         UPDATES => ("Help › Check for updates".into(), true),
         LABELS => ("The Labels row above the 3D preview".into(), false),
         "3D preview" => ("The middle of the window".into(), false),
@@ -275,11 +287,14 @@ impl App {
             file_op: None,
             model_edit: None,
             pan_well: None,
+            tilt: None,
+            pantographs: None,
             materials: None,
             parts: None,
             parts_loads: 0,
             mod_details: None,
             sound_sets: None,
+            asset_menus: None,
             staging: None,
             last_file_op: None,
             report: None,
@@ -352,6 +367,10 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--tilt" {
+                app.open_tilt();
+            } else if arg == "--pantographs" {
+                app.run(Cmd::Pantographs, &cc.egui_ctx);
             } else if arg == "--materials" {
                 app.open_materials(None);
             } else if arg == "--parts" {
@@ -377,6 +396,8 @@ impl App {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--sound-sets" {
                 app.open_sound_sets(None);
+            } else if arg == "--asset-menus" {
+                app.open_asset_menus();
             } else if arg == "--report-bug" {
                 app.open_bug_report(false);
             } else if arg == "--changes" {
@@ -538,6 +559,7 @@ impl App {
             }
             Cmd::ModelDetails => self.open_model_edit(),
             Cmd::SoundSets => self.open_sound_sets(None),
+            Cmd::AssetMenus => self.open_asset_menus(),
             Cmd::ModDetails => match self.mod_root.clone() {
                 Some(r) => self.open_mod_details(&r),
                 None => self.status = "Open a mod first to edit its name and description.".into(),
@@ -555,6 +577,8 @@ impl App {
             }
             Cmd::Materials => self.open_materials(None),
             Cmd::PanWell => self.open_pan_well(),
+            Cmd::Tilt => self.open_tilt(),
+            Cmd::Pantographs => self.open_pantographs(Vec::new()),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
                     self.viewport.decal_tool = None;
@@ -777,6 +801,7 @@ impl App {
             && self.file_op.is_none()
             && self.mod_details.is_none()
             && self.sound_sets.is_none()
+            && self.asset_menus.is_none()
             && self.staging.is_none()
             && !self.changes.open
             && !self.bug_report.as_ref().is_some_and(|(_, open)| *open)
@@ -2392,7 +2417,11 @@ if theme::button(ui, "Rename…")
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         // The Parts, Pan well and Materials panels take its place.
-        let taken = self.parts.is_some() || self.pan_well.is_some() || self.materials.is_some();
+        let taken = self.parts.is_some()
+            || self.pan_well.is_some()
+            || self.pantographs.is_some()
+            || self.materials.is_some()
+            || self.tilt.is_some();
         if self.selection == Selection::None || self.model.is_none() || taken {
             return;
         }
@@ -2584,6 +2613,8 @@ if theme::button(ui, "Rename…")
         self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
         self.close_parts();
         self.close_pan_well();
+        self.close_tilt();
+        self.close_pantographs();
         self.materials = None;
         self.decals_gen = self.ws_gen;
     }
@@ -2765,7 +2796,7 @@ if theme::button(ui, "Rename…")
     /// Why sound sets can't be saved in the open mod, if they can't.
     fn mod_locked(&self) -> Option<String> {
         match &self.mod_root {
-            None => Some("Open a mod first; sound sets are saved in it.".into()),
+            None => Some("Open one of your mods first; this is saved in it.".into()),
             Some(r)
                 if self.is_hub_mod(r)
                     || tpf3_formats::write::is_protected(r, &self.cfg.protected_dirs()) =>
@@ -2877,7 +2908,6 @@ if theme::button(ui, "Rename…")
             .show(ctx, "Changes by tool", &mut self.log, place_of);
         match show.as_deref() {
             None => {}
-            Some(PANTOGRAPHS) => self.open_parts(parts_window::Tab::Pantograph),
             Some(UPDATES) => self.updates.check_now(ctx),
             Some(tool) => {
                 if let Some(c) = command_for(tool) {
@@ -2893,9 +2923,12 @@ if theme::button(ui, "Rename…")
         let open = [
             (self.staging.is_some(), Cmd::StagingAreas),
             (self.sound_sets.is_some(), Cmd::SoundSets),
+            (self.asset_menus.is_some(), Cmd::AssetMenus),
             (self.materials.is_some(), Cmd::Materials),
             (parts, Cmd::Parts),
             (self.pan_well.is_some(), Cmd::PanWell),
+            (self.tilt.is_some(), Cmd::Tilt),
+            (self.pantographs.is_some(), Cmd::Pantographs),
             (self.viewport.decal_tool.is_some(), Cmd::Decals),
             (self.model_edit.is_some(), Cmd::ModelDetails),
             (self.mod_details.is_some(), Cmd::ModDetails),
@@ -2925,6 +2958,8 @@ if theme::button(ui, "Rename…")
             "The Materials panel"
         } else if self.mod_details.as_ref().is_some_and(|w| w.is_dirty()) {
             "The Mod details window"
+        } else if self.asset_menus.as_ref().is_some_and(|(w, _)| w.is_dirty()) {
+            "The Asset menus window"
         } else if self.unit.as_ref().is_some_and(|u| u.is_dirty()) {
             "The open multiple unit"
         } else {
@@ -2971,6 +3006,65 @@ if theme::button(ui, "Rename…")
             }
         }
         self.staging = Some((w, seen));
+    }
+
+    fn open_asset_menus(&mut self) {
+        if self.asset_menus.is_none() {
+            let w = AssetMenusWindow::new(self.ws.clone(), self.mod_locked());
+            self.asset_menus = Some((w, self.ws_gen));
+        }
+    }
+
+    fn asset_menus_window(&mut self, ctx: &egui::Context) {
+        let Some((mut w, seen)) = self.asset_menus.take() else {
+            return;
+        };
+        if seen != self.ws_gen {
+            w.refresh(self.ws.clone(), self.mod_locked());
+        }
+        let file = self.model.as_ref().map(|m| m.file.clone());
+        let around = asset_menus::Around {
+            model: self
+                .model
+                .as_ref()
+                .and_then(|m| m.at.clone())
+                .map(|mut at| {
+                    // The open mod may also be known by its own id.
+                    if self.ws.is_current(&at.scope) {
+                        at.scope = Scope::Current;
+                    }
+                    at
+                }),
+            busy: file
+                .clone()
+                .filter(|_| self.model_edit.as_ref().is_some_and(|w| w.is_dirty())),
+        };
+        match w.show(ctx, &around) {
+            MenuEvent::None => {}
+            MenuEvent::Close => return,
+            MenuEvent::Write(x) => {
+                crashlog::action(format!("{}: {} files", x.message, x.files.len()));
+                let model = x.files.iter().any(|(p, _)| Some(p) == file.as_ref());
+                match fileops::write_files(
+                    x.message,
+                    x.files,
+                    &config::backup_dir(),
+                    self.cfg.protected_dirs(),
+                ) {
+                    Ok(done) => {
+                        self.status = done.message.clone();
+                        self.last_file_op = Some(done);
+                        if model {
+                            self.after_file_change(None);
+                        }
+                        self.validate();
+                        w.written(self.ws.clone(), self.mod_locked(), x.show);
+                    }
+                    Err(e) => w.fail(format!("Couldn't save: {e}")),
+                }
+            }
+        }
+        self.asset_menus = Some((w, self.ws_gen));
     }
 
     fn sound_sets_window(&mut self, ctx: &egui::Context) {
@@ -3032,7 +3126,9 @@ if theme::button(ui, "Rename…")
         crashlog::action(format!("pan well window: {}", m.file.display()));
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
         // They all take the same place, and most the same clicks.
+        self.close_tilt();
         self.close_parts();
+        self.close_pantographs();
         self.materials = None;
         self.viewport.decal_tool = None;
     }
@@ -3083,6 +3179,147 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    fn open_tilt(&mut self) {
+        // As for the Recess Cutter, a train set opened earlier stays in memory.
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then make it tilt."
+                    .into()
+            } else {
+                "Open a train first, then make it tilt.".into()
+            };
+            return;
+        };
+        let Ok(mdl) = &m.mdl else {
+            self.status = "This model can't be read, so it can't be made to tilt.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then make the copy tilt.".into();
+            return;
+        }
+        crashlog::action(format!("tilt panel: {}", m.file.display()));
+        self.tilt = Some(TiltWindow::new(&self.ws, m.file.clone(), mdl));
+        self.close_parts();
+        self.close_pan_well();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+    }
+
+    fn close_tilt(&mut self) {
+        self.tilt = None;
+        self.viewport.lean = None;
+    }
+
+    fn tilt_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.tilt.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_tilt();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            TiltEvent::None => {}
+            TiltEvent::Close => self.close_tilt(),
+            TiltEvent::Saved(done) => {
+                crashlog::action(format!("tilt: {}", done.message));
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                self.validate();
+                // Its node numbers are out of date.
+                self.model_edit = None;
+            }
+        }
+    }
+
+    /// Open the Pantographs panel, on the one made of the parts named `choose` if any.
+    fn open_pantographs(&mut self, choose: Vec<String>) {
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle with the pantograph from it first."
+                    .into()
+            } else {
+                "Open a vehicle model first.".into()
+            };
+            return;
+        };
+        let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) else {
+            self.status = "This model can't be read, so its pantograph can't be changed.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then change the copy.".into();
+            return;
+        }
+        crashlog::action(format!("pantographs window: {}", m.file.display()));
+        let w = PantographWindow::new(&self.ws, m.file.clone(), at.clone(), mdl, choose);
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        self.pantographs = Some(w);
+    }
+
+    fn close_pantographs(&mut self) {
+        if self.pantographs.take().is_some() {
+            self.viewport.set_well_preview(None);
+            self.viewport.set_extras(&[]);
+            self.viewport.picking = false;
+            self.viewport.picked = None;
+        }
+    }
+
+    fn pantograph_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.pantographs.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_pantographs();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            PantoEvent::None => {}
+            PantoEvent::Close => self.close_pantographs(),
+            PantoEvent::Add => self.open_parts(parts_window::Tab::Pantograph),
+            PantoEvent::Written(done) => {
+                self.viewport.set_well_preview(None);
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                self.model_edit = None;
+                self.validate();
+            }
+        }
+    }
+
     fn open_parts(&mut self, tab: parts_window::Tab) {
         let Some(m) = &self.model else {
             self.status = "Open a model first to change its parts.".into();
@@ -3094,10 +3331,12 @@ if theme::button(ui, "Rename…")
         }
         if let (Ok(_), Some(at)) = (&m.mdl, &m.at) {
             crashlog::action(format!("parts window: {}", m.file.display()));
-            self.parts = Some(PartsWindow::new(&m.file, at.clone(), tab));
+            self.parts = Some(PartsWindow::new(&self.ws, &m.file, at.clone(), tab));
             // Both take the same place and the same clicks.
             self.viewport.decal_tool = None;
             self.close_pan_well();
+            self.close_tilt();
+            self.close_pantographs();
             self.materials = None;
         }
     }
@@ -3142,11 +3381,19 @@ if theme::button(ui, "Rename…")
             PartsEvent::Close => self.close_parts(),
             PartsEvent::Written(done) => {
                 crashlog::action(format!("parts: {}", done.message));
+                let fit = w.fits_next();
+                let before = node_names(mdl);
                 self.status = done.message.clone();
                 self.last_file_op = Some(done);
                 self.after_file_change(None);
                 // Its node numbers are out of date.
                 self.model_edit = None;
+                if fit {
+                    let now = self.model.as_ref().and_then(|m| m.mdl.as_ref().ok());
+                    let mut new = now.map(node_names).unwrap_or_default();
+                    new.retain(|n| !before.contains(n));
+                    self.open_pantographs(new);
+                }
             }
         }
     }
@@ -3190,6 +3437,8 @@ if theme::button(ui, "Rename…")
         self.viewport.decal_tool = None;
         self.close_parts();
         self.close_pan_well();
+        self.close_tilt();
+        self.close_pantographs();
     }
 
     /// Read the Materials panel's material again after Undo changed the files, so that
@@ -3923,6 +4172,8 @@ impl eframe::App for App {
             self.decals_panel(ui);
         } else {
             self.pan_well_panel(ui);
+            self.tilt_panel(ui);
+            self.pantograph_panel(ui);
             self.parts_panel(ui);
             self.materials_panel(ui);
             self.details_panel(ui);
@@ -3944,6 +4195,7 @@ impl eframe::App for App {
             .unwrap_or_default();
         self.mod_details_window(&ctx);
         self.sound_sets_window(&ctx);
+        self.asset_menus_window(&ctx);
         self.staging_window(&ctx);
         self.bug_report_window(&ctx);
         self.changes_window(&ctx);

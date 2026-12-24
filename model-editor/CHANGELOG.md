@@ -7,6 +7,17 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.5.44 (2026-12-24)
+
+- **New · Asset menus · Put vehicles and other models in the asset menus.** Make and change the entries of tabs such as Landscaping › Vehicles, with a button for each livery.
+- **New · Asset menus · Variants with other lights.** Lights… adds a copy of a vehicle with only its tail lights lit, or its head and bodyside indicator lights (BIL).
+- **New · Asset menus · Tabs and filters of your own.** New tab… makes a tab or a filter for the asset menus. Not yet tried in the game.
+- **New · Tilt · Make a train lean into curves.** Tools › Tilt puts the parts you tick on a leaning node, played by the game's tilting script. Set the angle and height, and try it in the 3D view.
+- **New · Pantographs · Pantographs that rise and lower.** Makes a stiff pantograph rise to the overhead wire and fold where there is none, or sets it to the wire's height for good.
+- **New · Add or remove parts · Headlights and taillights.** The Add parts tab shows a light cluster head on and finds its lenses. Drag headlights, marker lights and taillights into place, and they go onto the model with it.
+- **Changed · Add or remove parts · Overhead wire in the Pantograph tab.** Shows the game's wire at its height above the rails, then opens Pantographs on the one you added, to fit it.
+- **Fixed · Add or remove parts · Lights copied to the other end.** A headlight copied with Other end too was lit at the tail of the train. It now lights up when that end leads, and a taillight when that end is last.
+
 ## 0.5.43 (2026-12-24)
 
 - **New · Changes by tool · A list of every change.** Help › Changes by tool lists the changes made to each tool, by version. The box at the top searches them.

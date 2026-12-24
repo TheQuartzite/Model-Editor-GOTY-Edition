@@ -202,6 +202,8 @@ pub struct Viewport {
     pub emitters: Vec<view::EmitterMark>,
     /// What is new about the Labels row, while it is marked, and whether the row
     /// has been used since.
+    /// Shown instead of a playing animation.
+    pub lean: Option<LeanPreview>,
     pub labels_news: Option<theme::News>,
     pub labels_used: bool,
 }
@@ -231,6 +233,14 @@ pub struct WellPreview {
     /// The well itself with its colour and metal/gloss/AO textures, when it has
     /// a material of its own.
     pub own: Option<(DrawnPart, Rgba, Rgba)>,
+}
+
+/// Parts of the loaded model leaning over, for the Tilt panel.
+pub struct LeanPreview {
+    /// Per node of the shown LOD: whether it leans.
+    pub nodes: Vec<bool>,
+    /// Where it moves them from rest.
+    pub matrix: [f32; 16],
 }
 
 /// Which part of the outline is being dragged.
@@ -453,6 +463,7 @@ impl Viewport {
             picked: None,
             loads: 0,
             emitters: Vec::new(),
+            lean: None,
             labels_news: None,
             labels_used: false,
         }
@@ -584,6 +595,20 @@ impl Viewport {
             yaw: 0.6,
             pitch: 0.75,
             distance: (size as f32 * 2.8).max(1.0),
+        });
+        self.intro = None;
+        self.intro_pending = false;
+    }
+
+    /// Turn the camera to the front of the vehicle, a little to one side.
+    pub fn look_at_front(&mut self) {
+        let Some(l) = &self.loaded else { return };
+        let [length, width, height] = l.size;
+        self.camera = Some(Camera {
+            target: [length * 0.35, 0.0, height * 0.45],
+            yaw: 0.22,
+            pitch: 0.12,
+            distance: width.max(height) * 2.1,
         });
         self.intro = None;
         self.intro_pending = false;
@@ -1190,6 +1215,8 @@ if theme::button(ui, "Frame")
                 if let Some(pos) = response.interact_pointer_pos() {
                     let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
                     self.picked = self.pick(&view_proj, rect, pos, cam.eye(), add);
+                    // The panel that asked is drawn before this, so it sees it next time.
+                    ctx.request_repaint();
                 }
             }
             let lines = self
@@ -1738,6 +1765,11 @@ if theme::button(ui, "Frame")
     /// Per node: where the playing animation has moved it from rest.
     fn current_node_pose(&self) -> Option<Vec<[f32; 16]>> {
         let sc = self.anim_scene.as_ref()?;
+        if let Some(l) = &self.lean {
+            let on = |i| l.nodes.get(i).copied().unwrap_or(false);
+            let of = |i| if on(i) { l.matrix } else { IDENTITY_F32 };
+            return Some((0..sc.nodes.len()).map(of).collect());
+        }
         let e = self.anim.event.as_ref()?;
         sc.node_pose(e, self.anim.time)
     }

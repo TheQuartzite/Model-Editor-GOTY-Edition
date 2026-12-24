@@ -46,6 +46,8 @@ pub struct Change {
     pub what: String,
     /// Things worth knowing about it.
     pub notes: Vec<String>,
+    /// For added parts: the name the first of them was given, for each copy.
+    pub tops: Vec<String>,
 }
 
 impl Change {
@@ -94,7 +96,7 @@ fn plural(n: usize, one: &str) -> String {
 }
 
 /// A node name without its LOD number: `lamp_lod1` and `lamp_lod_0` are `lamp`.
-fn without_lod(name: &str) -> String {
+pub(crate) fn without_lod(name: &str) -> String {
     let l = name.to_ascii_lowercase();
     if let Some(i) = l.rfind("lod") {
         let rest = l[i + 3..].trim_start_matches(['_', '-']);
@@ -289,7 +291,7 @@ pub fn remove_parts(mdl: &Mdl, targets: &[Target], opts: RemoveOptions) -> Resul
 }
 
 /// Apply the edits and make sure the result can still be read.
-fn checked(e: Edits, src: &str) -> Result<String, String> {
+pub(crate) fn checked(e: Edits, src: &str) -> Result<String, String> {
     let text = e.apply(src).map_err(|e| e.to_string())?;
     Mdl::parse(text.clone()).map_err(|e| {
         format!("the edit would have broken the model file, so nothing was changed ({e})")
@@ -599,11 +601,14 @@ pub fn apply(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
 }
 
-/// Swap the words that mean the other end or side in an event name:
-/// `front_forward_parts_on` at the other end is `back_backward_parts_on`.
+/// Swap the words that mean the other end or side in an event name. In
+/// `front_forward_parts_on`, `front` is the leading end of the train whichever way it
+/// runs, so a headlight at the other end is `front_backward_parts_on`. Only an event
+/// without a direction, such as a door's, means an end of the vehicle by `front`.
 fn swap_event(event: &str, ends: bool, sides: bool) -> String {
+    let by_direction = event.split('_').any(|w| w == "forward" || w == "backward");
     let pairs: &[(&str, &str, bool)] = &[
-        ("front", "back", ends),
+        ("front", "back", ends && !by_direction),
         ("forward", "backward", ends),
         ("previous", "next", ends),
         ("left", "right", sides),
@@ -662,7 +667,7 @@ pub fn counterpart(
         .map(|(_, n)| leaf(&n.node_path).to_string())
 }
 
-fn mat_lua(m: &[f64; 16]) -> String {
+pub(crate) fn mat_lua(m: &[f64; 16]) -> String {
     let v: Vec<String> = m.iter().map(|x| num(*x)).collect();
     format!("{{ {} }}", v.join(", "))
 }
@@ -726,7 +731,7 @@ impl Repath<'_> {
 }
 
 /// The text of `n` with `e` (edits inside it) applied.
-fn edited(src: &str, n: Span, e: &Edits) -> Result<String, String> {
+pub(crate) fn edited(src: &str, n: Span, e: &Edits) -> Result<String, String> {
     let out = e.apply(src).map_err(|e| e.to_string())?;
     Ok(out[n.start..out.len() - (src.len() - n.end)].to_string())
 }
@@ -789,6 +794,7 @@ pub fn add_parts(
     let mut new: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
     let mut lights: Vec<String> = Vec::new();
     let mut added = BTreeSet::new();
+    let mut tops = Vec::new();
 
     for copy in &spec.copies {
         for &pick in &picks {
@@ -850,7 +856,11 @@ pub fn add_parts(
                     .or_default()
                     .push(text.replace(TRANSF_MARK, &mat_lua(&local)));
             }
-            added.extend(names.get(&node_name(&infos0[pick])).cloned());
+            let top = names.get(&node_name(&infos0[pick])).cloned();
+            if pick == picks[0] {
+                tops.push(top.clone().unwrap_or_default());
+            }
+            added.extend(top);
             if spec.lights {
                 lights.extend(light_texts(from, &names, &mut re)?);
             }
@@ -860,58 +870,9 @@ pub fn add_parts(
     // Put them in.
     let src = &mdl.file.src;
     let mut e = Edits::new();
-    for ((lod, parent), texts) in new {
-        let node = lod_node_tables(mdl, lod)[parent];
-        match node.as_table().and_then(|t| t.get("children")) {
-            Some(c) if c.as_table().is_some() => {
-                for t in &texts {
-                    insert_entry(&mut e, src, c, t);
-                }
-            }
-            Some(_) => return Err("the node to attach to lists its children in a script, which the editor can't change".into()),
-            None => insert_entry(
-                &mut e,
-                src,
-                node,
-                &format!("children = {{ {} }}", texts.join(", ")),
-            ),
-        }
-    }
+    insert_children(&mut e, mdl, new)?;
     let n_lights = lights.len();
-    if n_lights > 0 {
-        let root = &mdl.file.root;
-        let list = lights.join(", ");
-        let meta = mdl.table().get("metadata");
-        let block = meta
-            .and_then(|m| m.as_table())
-            .and_then(|m| m.get("lightSourceList"));
-        let old = block
-            .and_then(|b| b.as_table())
-            .and_then(|b| b.get("lights"));
-        if let Some(l) = old.filter(|l| l.as_table().is_some()) {
-            for t in &lights {
-                insert_entry(&mut e, src, l, t);
-            }
-        } else if let Some(b) = block.filter(|b| b.as_table().is_some()) {
-            set_field(&mut e, src, b, "lights", &format!("{{ {list} }}"));
-        } else if let Some(m) = meta.filter(|m| m.as_table().is_some()) {
-            set_field(
-                &mut e,
-                src,
-                m,
-                "lightSourceList",
-                &format!("{{ lights = {{ {list} }} }}"),
-            );
-        } else {
-            set_field(
-                &mut e,
-                src,
-                root,
-                "metadata",
-                &format!("{{ lightSourceList = {{ lights = {{ {list} }} }} }}"),
-            );
-        }
-    }
+    insert_lights(&mut e, mdl, &lights);
     let mut text = checked(e, src)?;
 
     // Keep the bounding box around everything, lights too, or they pop in at the
@@ -1004,7 +965,75 @@ pub fn add_parts(
             format!("Added {} parts", added.len())
         },
         notes: notes.into_iter().collect(),
+        tops,
     })
+}
+
+/// Put nodes (their text) into the model: by LOD and the index of their parent.
+pub(crate) fn insert_children(
+    e: &mut Edits,
+    mdl: &Mdl,
+    new: BTreeMap<(usize, usize), Vec<String>>,
+) -> Result<(), String> {
+    let src = &mdl.file.src;
+    for ((lod, parent), texts) in new {
+        let node = lod_node_tables(mdl, lod)[parent];
+        match node.as_table().and_then(|t| t.get("children")) {
+            Some(c) if c.as_table().is_some() => {
+                for t in &texts {
+                    insert_entry(e, src, c, t);
+                }
+            }
+            Some(_) => return Err("the node to attach to lists its children in a script, which the editor can't change".into()),
+            None => insert_entry(
+                e,
+                src,
+                node,
+                &format!("children = {{ {} }}", texts.join(", ")),
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Put light sources (their text) into the model's `lightSourceList`.
+pub(crate) fn insert_lights(e: &mut Edits, mdl: &Mdl, lights: &[String]) {
+    if lights.is_empty() {
+        return;
+    }
+    let src = &mdl.file.src;
+    let root = &mdl.file.root;
+    let list = lights.join(", ");
+    let meta = mdl.table().get("metadata");
+    let block = meta
+        .and_then(|m| m.as_table())
+        .and_then(|m| m.get("lightSourceList"));
+    let old = block
+        .and_then(|b| b.as_table())
+        .and_then(|b| b.get("lights"));
+    if let Some(l) = old.filter(|l| l.as_table().is_some()) {
+        for t in lights {
+            insert_entry(e, src, l, t);
+        }
+    } else if let Some(b) = block.filter(|b| b.as_table().is_some()) {
+        set_field(e, src, b, "lights", &format!("{{ {list} }}"));
+    } else if let Some(m) = meta.filter(|m| m.as_table().is_some()) {
+        set_field(
+            e,
+            src,
+            m,
+            "lightSourceList",
+            &format!("{{ lights = {{ {list} }} }}"),
+        );
+    } else {
+        set_field(
+            e,
+            src,
+            root,
+            "metadata",
+            &format!("{{ lightSourceList = {{ lights = {{ {list} }} }} }}"),
+        );
+    }
 }
 
 /// Stands in for the top node's `transf` until its parent is known.
@@ -1172,7 +1201,7 @@ fn light_texts(
 }
 
 /// `mod.json` with the mods in `ids` added, if any are missing from it.
-fn dependencies(
+pub(crate) fn dependencies(
     ws: &Workspace,
     ids: &BTreeSet<String>,
     notes: &mut BTreeSet<String>,

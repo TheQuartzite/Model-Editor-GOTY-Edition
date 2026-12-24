@@ -4,7 +4,7 @@ use blueprint as theme;
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, vec2};
 
 use crate::adjust::{Adjustment, CHANNEL_NAMES, ChannelOp};
-use crate::app::MalenApp;
+use crate::app::{CHANGES, FIRST_START, MODS, MalenApp, REPORT, UPDATES, WRAPPED};
 use crate::desktop::MenuEntry;
 use crate::dialogs::Dialog;
 use crate::doc::ChannelView;
@@ -17,6 +17,41 @@ use crate::canvas::Drag;
 use crate::lift::{self, Sampling};
 use crate::shapes::{ShapeBox, ShapeKind, ShapeStyle};
 use crate::text::{self, Align, MAX_SIZE, MIN_SIZE};
+
+/// Where a control carries the mark of something new.
+fn corner(r: egui::Rect) -> egui::Pos2 {
+    r.right_top() + vec2(-3.0, 5.0)
+}
+
+/// Gives a control its tooltip, `tip`. When its tool is new or has changed, the
+/// control is marked, and the tooltip says how as well.
+fn marked(
+    log: &changelog::Log,
+    ui: &egui::Ui,
+    r: egui::Response,
+    tool: &str,
+    tip: &str,
+) -> egui::Response {
+    let Some(news) = changelog::ui::news(log, tool) else {
+        return if tip.is_empty() {
+            r
+        } else {
+            r.on_hover_text(tip)
+        };
+    };
+    theme::news_mark(ui.painter(), corner(r.rect));
+    let mut tooltip = egui::Tooltip::for_enabled(&r);
+    if tip.is_empty() {
+        // A menu item: beside it, clear of the items below.
+        tooltip.popup = tooltip.popup.align(egui::RectAlign::RIGHT_START).gap(12.0);
+    }
+    tooltip.show(|ui| {
+        ui.set_max_width(320.0);
+        ui.label(if tip.is_empty() { tool } else { tip });
+        theme::news_note(ui, &news);
+    });
+    r
+}
 
 impl MalenApp {
     pub fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -271,11 +306,17 @@ impl MalenApp {
                 ui.label(RichText::new("Blur, sharpen, noise and more\narrive in phase 2.").weak());
             });
 
-            ui.menu_button("Help", |ui| {
+            let help = ui.menu_button("Help", |ui| {
                 if ui.button("Keyboard Shortcuts").clicked() {
                     self.dialog = Some(Dialog::Shortcuts);
                 }
-                if ui.button("Tour of the Window").clicked() {
+                let r = ui.button("Changes by Tool…");
+                if marked(&self.log, ui, r, CHANGES, "").clicked() {
+                    self.changes.open = true;
+                    ui.close();
+                }
+                let r = ui.button("Tour of the Window");
+                if marked(&self.log, ui, r, FIRST_START, "").clicked() {
                     self.show_tour();
                     ui.close();
                 }
@@ -283,7 +324,8 @@ impl MalenApp {
                     self.show_welcome();
                     ui.close();
                 }
-                if ui.button("Report a Bug…").clicked() {
+                let r = ui.button("Report a Bug…");
+                if marked(&self.log, ui, r, REPORT, "").clicked() {
                     self.open_bug_report(false);
                     ui.close();
                 }
@@ -306,7 +348,9 @@ impl MalenApp {
                         ));
                     }
                 }
-                if ui.button("Check for Updates…").clicked() {
+                let r = ui.button("Check for Updates…");
+                if marked(&self.log, ui, r, UPDATES, "").clicked() {
+                    self.log.used(UPDATES);
                     self.updates.check_now(ui.ctx());
                     ui.close();
                 }
@@ -321,6 +365,12 @@ impl MalenApp {
                     });
                 }
             });
+            if [CHANGES, FIRST_START, REPORT, UPDATES]
+                .iter()
+                .any(|t| self.log.news(t).is_some())
+            {
+                theme::news_mark(ui.painter(), corner(help.response.rect));
+            }
             let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
             let menus = egui::Rect::from_min_max(menus, end).expand(4.0);
             blueprint::tour::mark(ui.ctx(), "menus", menus);
@@ -444,14 +494,9 @@ impl MalenApp {
             } else {
                 theme::Kind::Normal
             };
-            if ui
-                .scope(|ui| theme::button_ex(ui, "Mods", kind, true))
-                .inner
-                .on_hover_text(
-                    "Switch between mods and their textures without a file browser (Ctrl+Shift+M)",
-                )
-                .clicked()
-            {
+            let r = ui.scope(|ui| theme::button_ex(ui, "Mods", kind, true)).inner;
+            let tip = "Switch between mods and their textures without a file browser (Ctrl+Shift+M)";
+            if marked(&self.log, ui, r, MODS, tip).clicked() {
                 self.settings.mods_open ^= true;
             }
             let kind = if self.wrap.open {
@@ -461,10 +506,8 @@ impl MalenApp {
             };
             let r = ui.scope(|ui| theme::button_ex(ui, "Wrapped View", kind, true));
             blueprint::tour::mark(ui.ctx(), "wrapped", r.inner.rect);
-            if r.inner
-                .on_hover_text("See the image on its model, live as you paint (Ctrl+Shift+W)")
-                .clicked()
-            {
+            let tip = "See the image on its model, live as you paint (Ctrl+Shift+W)";
+            if marked(&self.log, ui, r.inner, WRAPPED, tip).clicked() {
                 self.toggle_wrap();
             }
         });
@@ -715,7 +758,8 @@ impl MalenApp {
                         c.text_dim.lerp_to_gamma(c.text, hover)
                     };
                     icons::tool_icon(ui.painter(), rect.shrink(4.0), tool, fg);
-                    let resp = resp.on_hover_text(format!("{} ({})", tool.name(), tool.key()));
+                    let tip = format!("{} ({})", tool.name(), tool.key());
+                    let resp = marked(&self.log, ui, resp, tool.name(), &tip);
                     if resp.clicked() {
                         self.settings.tool = tool;
                     }

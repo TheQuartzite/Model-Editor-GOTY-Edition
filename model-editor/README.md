@@ -852,6 +852,28 @@ the usual Steam locations, including Flatpak Steam.
 If the editor crashed last time, a banner shows the crash log's path with an
 **Open log** button and **Report it…**, which puts the log in a bug report.
 
+## What changed
+
+Help → Changes by tool (`--changes`) lists the changes made to each tool, by version, and searches them.
+Pick a tool to see only its changes; **Show it** opens the tool.
+
+A tool that is new or has changed since the version you had carries a mark until you use
+it, and its card in the menu says what changed. **Clear the marks** in the window takes them
+all off. Fixes don't mark a tool, and nothing is marked after a first install. The marks are
+kept in `~/.config/model-editor-goty/model-editor.changes.json`.
+
+When an update is out, **What's new** in the update bar rolls down the notes of every
+version between yours and the new one, before you install it.
+
+![The Changes by tool window](docs/screenshots/changes-by-tool.png)
+
+![The notes of an update, rolled down from the update bar](docs/screenshots/update-notes.png)
+
+All of this comes from [CHANGELOG.md](CHANGELOG.md). **A new version needs its notes at the
+top of that file**; a test fails without them. When the release is published, its page on
+GitHub is filled in from the same file (`packaging/release-notes.sh`), and that page is
+where older copies of the app read what is new.
+
 ## Reporting a bug
 
 Help → Report a bug (`tpf3-model-editor --report-bug` opens it directly) writes a bug

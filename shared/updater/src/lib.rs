@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use changelog::number as parse;
 use sha2::{Digest, Sha256};
 
 /// The repo whose Releases page holds both apps' downloads. Keep in step with
@@ -47,6 +48,9 @@ pub struct Release {
     pub page: String,
     /// The AppImage (or Windows .exe), when the release has one.
     pub asset: Option<Asset>,
+    /// What changed in every version after the running one, newest first. Empty
+    /// when no release page says.
+    pub notes: Vec<changelog::Version>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +268,9 @@ pub fn relaunch_if_requested() {
 struct GhRelease {
     tag_name: String,
     html_url: String,
+    /// The page's text, which holds the notes. GitHub sends null for none.
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -367,6 +374,7 @@ fn pick(releases: &[GhRelease], prefix: &str, file_prefix: &str, current: &str) 
                 version: version.to_string(),
                 page: rel.html_url.clone(),
                 asset,
+                notes: notes(releases, prefix, current, &latest),
             })
         }
         _ => State::UpToDate {
@@ -375,10 +383,21 @@ fn pick(releases: &[GhRelease], prefix: &str, file_prefix: &str, current: &str) 
     }
 }
 
-/// "0.3.4" -> [0, 3, 4]. Anything after a '-' or '+' is ignored.
-fn parse(v: &str) -> Option<Vec<u64>> {
-    let core = v.split(['-', '+']).next()?;
-    core.split('.').map(|p| p.parse().ok()).collect()
+/// What this app's release pages say changed after `current`, up to `latest`. A
+/// page also has the notes of versions that got no release of their own.
+fn notes(
+    releases: &[GhRelease],
+    prefix: &str,
+    current: &str,
+    latest: &[u64],
+) -> Vec<changelog::Version> {
+    let pages = releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease && r.tag_name.starts_with(prefix))
+        .filter_map(|r| r.body.as_deref())
+        .flat_map(changelog::parse)
+        .filter(|v| parse(&v.number).is_some_and(|n| n.as_slice() <= latest));
+    changelog::since(pages, current)
 }
 
 fn download_and_replace(
@@ -549,6 +568,7 @@ mod tests {
         GhRelease {
             tag_name: tag.into(),
             html_url: format!("https://example.invalid/{tag}"),
+            body: None,
             draft: false,
             prerelease: false,
             assets: files
@@ -603,6 +623,27 @@ mod tests {
             pick(&r, "malen-v", "Malen.org-", "0.1.0"),
             State::Available(Release { version, asset: None, .. }) if version == "0.1.1"
         ));
+    }
+
+    #[test]
+    fn gathers_the_notes_of_every_version_skipped() {
+        let note = |v: &str| format!("## {v} (2026-12-24)\n\n- **New · A · B.** In {v}.\n\n");
+        let page = |tag: &str, versions: &[&str]| GhRelease {
+            body: Some(versions.iter().map(|v| note(v)).collect::<String>() + "Built from abc."),
+            ..rel(tag, &[])
+        };
+        let r = [
+            page("malen-v9.0.0", &["9.0.0"]),
+            page("model-editor-v0.5.41", &["0.5.41", "0.5.40"]),
+            page("model-editor-v0.5.44", &["0.5.44", "0.5.42"]),
+            rel("model-editor-v0.5.43", &[]),
+        ];
+        let State::Available(got) = pick(&r, "model-editor-v", "X-", "0.5.40") else {
+            panic!("no update found");
+        };
+        let versions: Vec<_> = got.notes.iter().map(|v| v.number.as_str()).collect();
+        assert_eq!(versions, ["0.5.44", "0.5.42", "0.5.41"]);
+        assert_eq!(got.notes[0].changes[0].text, "In 0.5.44.");
     }
 
     #[test]

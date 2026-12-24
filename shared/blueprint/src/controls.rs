@@ -10,7 +10,9 @@ use egui::{
     UiBuilder, Vec2, WidgetInfo, WidgetText,
 };
 
-use crate::{button, button_ex, ease_out, motion, motion::LIT, p, semibold, Kind, Motion};
+use crate::{
+    button, button_ex, ease_out, motion, motion::LIT, p, parallelogram, semibold, Kind, Motion,
+};
 
 const STRIP: Color32 = Color32::from_rgb(0x19, 0x2B, 0x47);
 const DIVIDER: Color32 = Color32::from_rgb(0x35, 0x50, 0x6F);
@@ -447,6 +449,8 @@ const EDGE: f32 = 6.0;
 const LIST_WIDTH: f32 = 206.0;
 const CARD_WIDTH: f32 = 254.0;
 const CARD_HEIGHT: f32 = 206.0;
+/// Its least height while a command in the menu is marked as new.
+const NEWS_HEIGHT: f32 = 344.0;
 /// How long a list takes to roll down, in seconds.
 const ROLL: f32 = 0.2;
 /// How hard the lift is pulled to its floor, per second.
@@ -650,6 +654,65 @@ pub struct Entry {
     pub shortcut: String,
     /// What it does, in a sentence.
     pub about: String,
+    /// Set while the command is marked as new.
+    pub news: Option<News>,
+}
+
+/// What is new about a tool.
+#[derive(Clone, Debug, PartialEq)]
+pub struct News {
+    /// Such as "Added in 0.5.40".
+    pub when: String,
+    pub text: String,
+}
+
+const NEW: &str = "New";
+
+fn tag_text(painter: &egui::Painter, text: &str) -> Arc<Galley> {
+    let font = egui::FontId::monospace(10.5);
+    painter.layout_no_wrap(text.to_owned(), font, p().on_accent)
+}
+
+/// The room a tag has beside its text, and its height.
+const TAG: Vec2 = vec2(16.0, 16.0);
+
+/// Draws a slanted tag; `left` is the middle of its left side.
+fn paint_tag(painter: &egui::Painter, left: egui::Pos2, text: Arc<Galley>, col: Color32) {
+    let size = text.size();
+    let top = left.y - TAG.y / 2.0;
+    parallelogram(painter, left.x, top, size.x + TAG.x - 4.0, TAG.y, 4.0, col);
+    let at = pos2(left.x + TAG.x / 2.0, left.y - size.y / 2.0);
+    painter.galley(at, text, p().on_accent);
+}
+
+/// A slanted tag that doesn't move, unlike [`crate::tag`].
+pub fn still_tag(ui: &mut Ui, text: &str, col: Color32) -> Response {
+    let text = tag_text(ui.painter(), text);
+    let size = vec2(text.size().x + TAG.x, TAG.y);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    paint_tag(ui.painter(), rect.left_center(), text, col);
+    resp
+}
+
+/// The New tag, beside a control that is marked.
+pub fn new_tag(ui: &mut Ui) -> Response {
+    still_tag(ui, NEW, p().accent)
+}
+
+/// The small mark of something new where the New tag has no room.
+pub fn news_mark(painter: &egui::Painter, centre: egui::Pos2) {
+    let at = centre - vec2(4.5, 4.0);
+    parallelogram(painter, at.x, at.y, 7.0, 8.0, 2.0, p().accent);
+}
+
+/// What is new about a tool, for its tooltip.
+pub fn news_note(ui: &mut Ui, news: &News) {
+    ui.separator();
+    ui.horizontal(|ui| {
+        new_tag(ui);
+        ui.label(RichText::new(&news.when).family(semibold()).color(p().text));
+    });
+    ui.label(&news.text);
 }
 
 #[derive(Clone, Copy, Default)]
@@ -717,6 +780,9 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
         return resp;
     }
     let c = p();
+    if look.entry.is_some_and(|e| e.news.is_some()) {
+        mark_menu(ui.ctx());
+    }
     let draw = |painter: &egui::Painter, name_col: Color32, keys_col: Color32| {
         let y = |g: &Galley| rect.center().y - g.size().y / 2.0;
         if let Some(e) = look.entry {
@@ -746,6 +812,15 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
                 Stroke::NONE,
             ));
         }
+        if look.entry.is_some_and(|e| e.news.is_some()) {
+            let tag = tag_text(painter, NEW);
+            let left = rect.right() - 8.0 - tag.size().x - TAG.x;
+            if x + name.size().x + 6.0 < left {
+                paint_tag(painter, pos2(left, rect.center().y), tag, c.accent);
+            } else {
+                news_mark(painter, pos2(rect.right() - 12.0, rect.center().y));
+            }
+        }
     };
     let name_col = if look.home { c.accent } else { c.text_dim };
     draw(ui.painter(), name_col, c.muted);
@@ -759,6 +834,16 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
         }
     }
     resp
+}
+
+/// Set while an [`explained_menu`] with a marked command is laid out, so that its
+/// panel leaves room for what is new.
+fn menu_marked() -> Id {
+    Id::unique("blueprint-menu-marked")
+}
+
+fn mark_menu(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(menu_marked(), true));
 }
 
 /// A command in a menu, with its shortcut on the right.
@@ -796,9 +881,10 @@ pub fn menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
 }
 
 /// A menu that opens from the menu bar, with a panel beside its list that says
-/// what the command pointed at does. Fill it with [`menu_entry`].
-pub fn explained_menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
-    MenuButton::new(text).config(blind_config()).ui(ui, |ui| {
+/// what the command pointed at does. Fill it with [`menu_entry`]. `marked` puts
+/// the mark of something new on its name.
+pub fn explained_menu(ui: &mut Ui, text: &str, marked: bool, content: impl FnOnce(&mut Ui)) {
+    let (resp, _) = MenuButton::new(text).config(blind_config()).ui(ui, |ui| {
         let ctx = ui.ctx().clone();
         let id = ui.scope_id().with("card");
         let pass = ctx.cumulative_pass_nr();
@@ -815,7 +901,11 @@ pub fn explained_menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
                     ui.min_rect()
                 })
                 .inner;
-            let height = (list.bottom() + EDGE - top.y).max(CARD_HEIGHT);
+            let news = ctx
+                .data_mut(|d| d.remove_temp::<bool>(menu_marked()))
+                .is_some();
+            let least = if news { NEWS_HEIGHT } else { CARD_HEIGHT };
+            let height = (list.bottom() + EDGE - top.y).max(least);
             let panel = Rect::from_min_size(top + vec2(LIST_WIDTH, 0.0), vec2(CARD_WIDTH, height));
             ui.allocate_rect(panel, Sense::hover());
             if let Some(mut card) = ctx.data(|d| d.get_temp::<Card>(id)) {
@@ -825,6 +915,9 @@ pub fn explained_menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
             }
         });
     });
+    if marked {
+        news_mark(ui.painter(), resp.rect.right_top() + vec2(-1.0, 6.0));
+    }
 }
 
 fn paint_card(ui: &Ui, rect: Rect, e: &Entry) {
@@ -848,6 +941,25 @@ fn paint_card(ui: &Ui, rect: Rect, e: &Entry) {
         let high = g.size().y;
         painter.galley(pos2(inner.left(), y), g, colour);
         y += high + 6.0;
+    }
+    if let Some(n) = &e.news {
+        y += 8.0;
+        painter.hline(inner.x_range(), y, Stroke::new(1.0, DIVIDER));
+        y += 22.0;
+        let tag = tag_text(painter, NEW);
+        let after = inner.left() + tag.size().x + TAG.x + 8.0;
+        paint_tag(painter, pos2(inner.left(), y), tag, c.accent);
+        let font = egui::FontId::new(body.size, semibold());
+        painter.text(
+            pos2(after, y),
+            egui::Align2::LEFT_CENTER,
+            &n.when,
+            font,
+            c.text,
+        );
+        y += 14.0;
+        let g = painter.layout(n.text.clone(), body.clone(), c.text_dim, inner.width());
+        painter.galley(pos2(inner.left(), y), g, c.text_dim);
     }
     painter.text(
         inner.left_bottom(),

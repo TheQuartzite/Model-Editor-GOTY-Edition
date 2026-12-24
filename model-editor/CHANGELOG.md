@@ -1,0 +1,213 @@
+# What changed in the TPF3 model editor
+
+The app shows these notes in Help › Changes by tool, beside the tools, and before an update.
+Each release's page on GitHub is filled in from here too.
+
+A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed. The tool is
+the name the app lists it under. Say precisely what the change does, in at most 170
+characters. The version at the top must be the app's own: a test checks it.
+
+## 0.5.43 (2026-12-24)
+
+- **New · Changes by tool · A list of every change.** Help › Changes by tool lists the changes made to each tool, by version. The box at the top searches them.
+- **New · Menus · Marks on new tools.** A tool that is new or has changed since your last version carries a mark until you use it. Point at it in a menu to see what changed.
+- **Changed · Updates · Notes before you update.** What's new in the update bar lists what changed in every version between yours and the new one.
+
+## 0.5.42 (2026-12-24)
+
+- **New · Labels · Label numbers in the 3D preview.** Numbers in the Labels row outlines every label and shows its place in the list. Clicking a number opens that label's values.
+
+## 0.5.41 (2026-12-24)
+
+- **New · Report a bug · Report a bug window.** Fills in an issue on the editor's GitHub page with system details and the newest crash log. You see all of it first, and post it yourself.
+- **Fixed · Copy and paste · Copy and paste with other programs.** Text copied in the editor can be pasted in other programs, and the other way round. It only worked inside the editor.
+
+## 0.5.40 (2026-12-24)
+
+- **New · Staging areas · Compare both staging areas.** Lists the mods in your staging area and the game's, shows which copy is newer, and copies files either way. Files it replaces are backed up.
+
+## 0.5.39 (2026-12-24)
+
+- **New · Materials · Materials panel.** Change a material's type, textures and settings, or make a new material and put it on the parts you tick.
+
+## 0.5.38 (2026-12-24)
+
+- **New · Sound sets · Sound sets window.** Edit, copy or make the sound sets that vehicles use.
+
+## 0.5.37 (2026-12-24)
+
+- **Changed · Updates · TPF3 in every name.** The editor is now called TPF3 Model Editor. Its settings and backups folders are renamed the first time it starts.
+
+## 0.5.36 (2026-12-23)
+
+- **Changed · Livery Wizard · Points to the Icon Maker.** The wizard now says to make the vehicle's icons with the Icon Maker.
+
+## 0.5.35 (2026-12-23)
+
+- **Changed · Menus · Icons, groups and short names.** Every tool has an icon and a shorter name, and the Tools menu is grouped by what the tools are for.
+- **New · Menus · A panel that explains each command.** Pointing at a command in a menu shows what it does and its shortcut.
+
+## 0.5.33 (2026-12-23)
+
+- **Fixed · Pantographs · Pantographs that swap by direction.** Some vehicles swap a raised and a lowered pantograph by direction. Show it: Always up takes only the raised one.
+
+## 0.5.29 (2026-12-23)
+
+- **Fixed · Recess Cutter · Checker pattern in the game.** New recesses use a colour texture the game shows. Repair its texture mends the ones already cut.
+
+## 0.5.27 (2026-12-23)
+
+- **New · Model details · Edit every value of a model.** Edit a model's name, years, price, power, capacity, particles and every other value in its .mdl file.
+
+## 0.5.26 (2026-12-23)
+
+- **New · Pantographs · Add a pantograph from another vehicle.** The Pantograph tab lists the vehicles that have one. Click one to see it on your roof, then set its place and height.
+
+## 0.5.24 (2026-12-23)
+
+- **Fixed · Validate · Game textures reported as missing.** The game's own textures are no longer errors. What can't be checked gives one note with the reason.
+
+## 0.5.22 (2026-12-23)
+
+- **New · Add or remove parts · Parts panel.** Click parts in the 3D view to take them off, or add headlights, shoe gear and other parts from any other model.
+
+## 0.5.20 (2026-12-23)
+
+- **New · Decals · Put an image on the model.** Place an image on the bodyside, scale and turn it, and save it as a mesh of its own that follows the surface.
+
+## 0.5.17 (2026-12-23)
+
+- **New · First start · Setup and tour.** The first start looks for your folders or lets you choose them. The Help menu has the setup and a tour of the window.
+
+## 0.5.16 (2026-12-23)
+
+- **Changed · Buttons and lists · New animations.** Related buttons join into one strip and lists roll down. Each animation has a switch in Settings › Embellishments.
+- **New · 3D preview · Name plate.** Shows the open model's file name, its mesh and material counts, and the last Validate result.
+
+## 0.5.13 (2026-12-23)
+
+- **New · Recess Cutter · Cut a recess into a roof.** Place a box-shaped recess on the roof in the 3D view. The walls and floor get a texture of their own or the roof's.
+
+## 0.5.10 (2026-12-22)
+
+- **New · Windows · Windows version.** The editor is also a single .exe for Windows, which updates itself.
+
+## 0.5.9 (2026-12-22)
+
+- **Changed · Icon Maker · Icons like the official editor's.** Icons show the same side as the official editor's, on a strip of track, and are lit more brightly.
+
+## 0.5.8 (2026-12-22)
+
+- **New · Mod details · Edit a mod's name and description.** Edits the mod's name, description and creators. Only the fields you change are written, with a backup.
+- **Fixed · Menus · Ctrl+Shift shortcuts.** A shortcut with Ctrl+Shift no longer runs the command that has the same key with Ctrl alone.
+
+## 0.5.7 (2026-12-22)
+
+- **Changed · Copy and rename · Use a file that already exists.** If the new name is taken, Use existing points the same paths at that file and overwrites nothing.
+
+## 0.5.6 (2026-12-17)
+
+- **Changed · Validate · Checks from the official TPF3 docs.** Adds checks for bogies, seats, cargo, slots, labels, lights, animations and mod.json.
+- **New · Model details · Edit model window.** Edit LOD distances, the bounding box, where nodes stand, material order and Vehicle Store groups.
+- **Changed · 3D preview · More markers and overlays.** Shows axles, wheels, bogies, cargo bays and slots, a figure for scale, dirt and rust, and the time of day.
+
+## 0.5.5 (2026-12-17)
+
+- **New · Icon Maker · Make icons from the 3D preview.** Makes the store picture, the small icon and the list icon of the open vehicle, in the game's sizes.
+
+## 0.5.4 (2026-12-17)
+
+- **New · Multiple units · View and edit multiple units.** Open a .mu.lua to see the whole train. Turn, move, add and remove its cars, and edit its store fields.
+
+## 0.5.2 (2026-12-17)
+
+- **New · Copy and rename · Copy or rename models and materials.** Copies or renames a file and corrects every path to it in the mod. You see the changes first, and can undo them.
+
+## 0.5.1 (2026-12-17)
+
+- **Changed · Mods list · Grouped by where mods are.** Mods are listed under Staging area, Mods folders, Mod Hub, and Game & DLC. The staging area has its own setting.
+
+## 0.5.0 (2026-12-16)
+
+- **New · Updates · The editor updates itself.** Looks for a new version at the start, downloads it and offers to restart. Help › Check for updates turns this off.
+
+## 0.4.9 (2026-12-15)
+
+- **New · Texture browser · Swap a material's textures.** Clicking a texture opens a file browser in the folder it is in. The file you pick is written into the material.
+
+## 0.4.8 (2026-12-15)
+
+- **Changed · Livery Wizard · Saves into the staging area.** The wizard suggests the staging area instead of the game's own folder, where writing is refused.
+
+## 0.4.7 (2026-12-15)
+
+- **Changed · Models list · Folders and a better filter.** Models are listed in a tree of folders. The filter finds words in any order, and Ctrl+F jumps to it.
+
+## 0.4.6 (2026-12-15)
+
+- **Fixed · 3D preview · Stripes in the ground shadow.** The shadow on the ground is now even.
+
+## 0.4.5 (2026-12-15)
+
+- **Changed · Labels · Labels drawn on the model.** Labels are drawn on their own rectangle on the model, with the game's rules for size, alignment and fitting.
+
+## 0.4.4 (2026-12-15)
+
+- **Fixed · 3D preview · Textures of converted TPF2 mods.** Materials converted from TPF2 show their textures instead of grey.
+
+## 0.4.3 (2026-12-15)
+
+- **Changed · 3D preview · Models open faster.** Textures load side by side and stay compressed, and Validate runs in the background.
+
+## 0.4.2 (2026-12-14)
+
+- **Changed · Mods list · Mods listed by name.** Mods show their name instead of the folder's. A mod from the Mod Hub has Copy to edit, which copies it to your staging area.
+
+## 0.4.1 (2026-12-14)
+
+- **New · Labels · Labels in the 3D preview.** Shows a model's labels, with sample text you can edit.
+- **New · 3D preview · Sun and light projection.** Ctrl and drag moves the sun. A vehicle's lights shine on the model and the ground.
+
+## 0.4.0 (2026-12-14)
+
+- **New · App menu · Icon and app menu entry.** The editor has its own icon and can add itself to the desktop's app menu.
+
+## 0.3.9 (2026-12-14)
+
+- **New · Dependencies · Find the mods a mod needs.** Lists the other mods that a mod needs, where each one is, and which are missing.
+- **New · Export mod · Export without other mods' files.** Saves a copy of the mod that leaves out files it shares with the mods it depends on.
+
+## 0.3.8 (2026-12-14)
+
+- **Changed · Mods list · Go from mods to models.** The left panel goes from your mods to a mod's models to the open model, with a back button.
+
+## 0.3.6 (2026-12-14)
+
+- **Changed · Buttons and lists · New look.** Dark blue colours, new fonts and animated buttons.
+
+## 0.3.5 (2026-12-14)
+
+- **New · 3D preview · View modes.** Adds wireframe, normals, metal, gloss and other views, and overlays for nodes, boxes, seats and lights.
+
+## 0.3.3 (2026-12-14)
+
+- **New · 3D preview · Lights.** Lights glow in their own colour, each kind has a switch, and Night darkens the rest.
+
+## 0.3.2 (2026-12-14)
+
+- **New · Mod Hub · Open mods from the Mod Hub.** Lists the mods you subscribed to on mod.io. Open or repaint one, or copy it into your own folder.
+
+## 0.3.1 (2026-12-14)
+
+- **New · 3D preview · Play animations.** Pick one of the model's animations to play, pause or step through.
+- **Fixed · 3D preview · See-through bodies.** Bodies with their windows in the same texture now look solid.
+
+## 0.3.0 (2026-12-14)
+
+- **New · 3D preview · 3D preview.** Shows the open model put together with its textures, and updates when a file is saved.
+- **Changed · 3D preview · Reads the game's packed files.** Vehicles in the game's .zip archives and DLC can be opened too.
+
+## 0.2.0 (2026-11-26)
+
+- **New · Livery Wizard · Livery Wizard.** Repaints a vehicle step by step as a new mod, and shows every file before it writes them.
+- **New · Validate · Check a mod.** Lists every problem found in a mod's files in one go.

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use bug_report::{BugReport, ReportEvent};
+use changelog::ui::{ChangesWindow, Place};
 use eframe::egui::{self, Color32, RichText};
 use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
@@ -175,9 +176,52 @@ pub struct App {
     last_autosave_check: f64,
     viewport: Viewport,
     updates: updater::ui::Updates,
+    /// What changed in each version, and which tools are marked as new.
+    log: changelog::Log,
+    changes: ChangesWindow,
     /// The first-start animation and set-up, while they show.
     first_start: Option<FirstStart>,
     tour: Option<Tour>,
+}
+
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+
+// Tools in the changelog that aren't a command of their own.
+const LABELS: &str = "Labels";
+const PANTOGRAPHS: &str = "Pantographs";
+const UPDATES: &str = "Updates";
+
+/// The command that opens a tool of the changelog.
+fn command_for(tool: &str) -> Option<Cmd> {
+    Cmd::ALL.iter().copied().find(|c| c.tool() == tool)
+}
+
+/// Where the Changes by tool window says a tool is.
+fn place_of(tool: &str) -> Place {
+    let (at, opens) = match tool {
+        // Its window is the one that is open.
+        "Changes by tool" => (Cmd::Changes.place(), false),
+        // Both need a file picked first.
+        "Copy and rename" => ("File › Copy file, Rename file".into(), false),
+        "First start" => (Cmd::Tour.place(), true),
+        PANTOGRAPHS => ("Tools › Add or remove parts".into(), true),
+        UPDATES => ("Help › Check for updates".into(), true),
+        LABELS => ("The Labels row above the 3D preview".into(), false),
+        "3D preview" => ("The middle of the window".into(), false),
+        "Texture browser" => ("Click a texture of a material".into(), false),
+        "Multiple units" => ("Open a .mu.lua file".into(), false),
+        "Mods list" => ("The left panel".into(), false),
+        "Menus" => ("The top of the window".into(), false),
+        "Buttons and lists" => ("Settings › Embellishments".into(), false),
+        "App menu" => ("The Help menu, in the AppImage".into(), false),
+        "Copy and paste" => ("Every text box".into(), false),
+        "Windows" => ("The Releases page on GitHub".into(), false),
+        _ => match command_for(tool) {
+            Some(c) => (c.place(), true),
+            None => Default::default(),
+        },
+    };
+    Place { at, opens }
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -211,6 +255,12 @@ impl App {
         let ws = Self::workspace_for(&cfg, None);
         let menu_entry = desktop::status();
         let menu_banner = menu_entry == desktop::MenuEntry::Missing && !cfg.app_menu_declined;
+        let log = changelog::Log::new(
+            CHANGELOG,
+            env!("CARGO_PKG_VERSION"),
+            "model-editor",
+            !cfg.welcomed,
+        );
         let mut app = App {
             cfg,
             ws,
@@ -273,6 +323,8 @@ impl App {
                 "TPF3-Model-Editor-",
                 env!("CARGO_PKG_VERSION"),
             ),
+            log,
+            changes: ChangesWindow::default(),
             first_start: None,
             tour: None,
         };
@@ -327,6 +379,8 @@ impl App {
                 app.open_sound_sets(None);
             } else if arg == "--report-bug" {
                 app.open_bug_report(false);
+            } else if arg == "--changes" {
+                app.changes.open = true;
             } else if arg == "--staging" {
                 app.open_staging(None);
             } else if arg == "--hub" {
@@ -401,6 +455,7 @@ impl App {
 
     fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
         crashlog::action(format!("command: {}", cmd.id()));
+        self.log.used(cmd.tool());
         match cmd {
             Cmd::CommandMenu => {
                 self.palette = Some(Palette {
@@ -519,6 +574,7 @@ impl App {
                 platform::open(&dir);
             }
             Cmd::ReportBug => self.open_bug_report(false),
+            Cmd::Changes => self.changes.open = true,
             Cmd::Welcome => self.first_start = Some(FirstStart::new(&self.cfg)),
             Cmd::Tour => {
                 // The Problems panel is one of its stops.
@@ -722,6 +778,7 @@ impl App {
             && self.mod_details.is_none()
             && self.sound_sets.is_none()
             && self.staging.is_none()
+            && !self.changes.open
             && !self.bug_report.as_ref().is_some_and(|(_, open)| *open)
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -766,8 +823,15 @@ impl App {
         let mut open_recent = None;
         let mut menu_action = None;
         let mut check_updates = false;
+        let log = &self.log;
+        let marked = |cmds: &[&[Cmd]]| {
+            let mut all = cmds.iter().copied().flatten();
+            all.any(|c| log.news(c.tool()).is_some())
+        };
+        let help_marked = marked(&[Cmd::HELP]) || log.news(UPDATES).is_some();
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
-            let e = menu_entry(c.icon(), c.label(), &c.shortcut_text(b), c.about());
+            let mut e = menu_entry(c.icon(), c.label(), &c.shortcut_text(b), c.about());
+            e.news = changelog::ui::news(log, c.tool());
             let r = theme::menu_entry(ui, &e);
             if r.clicked() {
                 *out = Some(c);
@@ -785,7 +849,7 @@ impl App {
                 );
                 ui.add_space(10.0);
                 let menus = ui.cursor().min;
-                theme::explained_menu(ui, "File", |ui| {
+                theme::explained_menu(ui, "File", marked(Cmd::FILE), |ui| {
                     for cmds in Cmd::FILE {
                         for c in *cmds {
                             item(ui, *c, &mut cmd);
@@ -807,7 +871,7 @@ impl App {
                     });
                     item(ui, Cmd::Quit, &mut cmd);
                 });
-                theme::explained_menu(ui, "Tools", |ui| {
+                theme::explained_menu(ui, "Tools", marked(Cmd::TOOLS), |ui| {
                     for (i, cmds) in Cmd::TOOLS.iter().enumerate() {
                         if i > 0 {
                             theme::menu_gap(ui);
@@ -817,23 +881,25 @@ impl App {
                         }
                     }
                 });
-                theme::explained_menu(ui, "View", |ui| {
+                theme::explained_menu(ui, "View", false, |ui| {
                     item(ui, Cmd::ToggleProblems, &mut cmd);
                     item(ui, Cmd::CommandMenu, &mut cmd);
                 });
-                theme::explained_menu(ui, "Help", |ui| {
+                theme::explained_menu(ui, "Help", help_marked, |ui| {
                     let other = |ui: &mut egui::Ui, icon, name: &str, about: &str| {
-                        let clicked =
-                            theme::menu_entry(ui, &menu_entry(icon, name, "", about)).clicked();
+                        let mut e = menu_entry(icon, name, "", about);
+                        if icon == ToolIcon::Refresh {
+                            e.news = changelog::ui::news(log, UPDATES);
+                        }
+                        let clicked = theme::menu_entry(ui, &e).clicked();
                         if clicked {
                             ui.close();
                         }
                         clicked
                     };
-                    item(ui, Cmd::Tour, &mut cmd);
-                    item(ui, Cmd::Welcome, &mut cmd);
-                    item(ui, Cmd::ReportBug, &mut cmd);
-                    item(ui, Cmd::OpenCrashLogs, &mut cmd);
+                    for c in Cmd::HELP {
+                        item(ui, *c, &mut cmd);
+                    }
                     theme::menu_gap(ui);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
@@ -904,6 +970,7 @@ impl App {
             self.open_path(&r);
         }
         if check_updates {
+            self.log.used(UPDATES);
             self.updates.check_now(ui.ctx());
         }
         match menu_action {
@@ -2804,6 +2871,51 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    fn changes_window(&mut self, ctx: &egui::Context) {
+        let show = self
+            .changes
+            .show(ctx, "Changes by tool", &mut self.log, place_of);
+        match show.as_deref() {
+            None => {}
+            Some(PANTOGRAPHS) => self.open_parts(parts_window::Tab::Pantograph),
+            Some(UPDATES) => self.updates.check_now(ctx),
+            Some(tool) => {
+                if let Some(c) = command_for(tool) {
+                    self.run(c, ctx);
+                }
+            }
+        }
+    }
+
+    /// Takes the New mark off tools that are open, whichever way they were opened.
+    fn note_used(&mut self) {
+        let parts = self.parts.is_some();
+        let open = [
+            (self.staging.is_some(), Cmd::StagingAreas),
+            (self.sound_sets.is_some(), Cmd::SoundSets),
+            (self.materials.is_some(), Cmd::Materials),
+            (parts, Cmd::Parts),
+            (self.pan_well.is_some(), Cmd::PanWell),
+            (self.viewport.decal_tool.is_some(), Cmd::Decals),
+            (self.model_edit.is_some(), Cmd::ModelDetails),
+            (self.mod_details.is_some(), Cmd::ModDetails),
+            (self.wizard.is_some(), Cmd::LiveryWizard),
+            (self.hub.is_some(), Cmd::ModHub),
+            (self.file_op.is_some(), Cmd::CopyFile),
+            (
+                self.bug_report.as_ref().is_some_and(|(_, open)| *open),
+                Cmd::ReportBug,
+            ),
+        ];
+        for (_, cmd) in open.iter().filter(|(open, _)| *open) {
+            self.log.used(cmd.tool());
+        }
+        if std::mem::take(&mut self.viewport.labels_used) {
+            self.log.used(LABELS);
+        }
+        self.viewport.labels_news = changelog::ui::news(&self.log, LABELS);
+    }
+
     /// What in the open mod isn't in its files yet.
     fn unsaved(&self) -> Option<(PathBuf, &'static str)> {
         let root = self.mod_root.clone()?;
@@ -3460,6 +3572,9 @@ if theme::button(ui, "Rename…")
                         if ui.selectable_label(i == pal.selected, c.label()).clicked() {
                             chosen = Some(*c);
                         }
+                        if self.log.news(c.tool()).is_some() {
+                            theme::new_tag(ui);
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.weak(c.shortcut_text(&self.cfg.keybindings));
                         });
@@ -3831,6 +3946,8 @@ impl eframe::App for App {
         self.sound_sets_window(&ctx);
         self.staging_window(&ctx);
         self.bug_report_window(&ctx);
+        self.changes_window(&ctx);
+        self.note_used();
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {
@@ -4302,7 +4419,19 @@ fn describe_path(p: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::command_words;
+    use super::{command_words, place_of, CHANGELOG};
+
+    /// A new version needs its notes in CHANGELOG.md: they go into the app, the
+    /// update bar and the release's page.
+    #[test]
+    fn the_changelog_is_in_order() {
+        let faults = changelog::faults(CHANGELOG, env!("CARGO_PKG_VERSION"));
+        assert!(faults.is_empty(), "CHANGELOG.md: {faults:#?}");
+        for c in changelog::parse(CHANGELOG).iter().flat_map(|v| &v.changes) {
+            let named = !place_of(&c.tool).at.is_empty();
+            assert!(named, "place_of doesn't say where {} is", c.tool);
+        }
+    }
 
     #[test]
     fn art_app_commands_split_into_words() {

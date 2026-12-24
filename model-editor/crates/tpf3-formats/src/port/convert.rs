@@ -716,7 +716,7 @@ impl<'a> Porter<'a> {
                     .unwrap_or_default()
                     .to_vec();
                 let time = |f: &V| f.get("time").and_then(V::num).unwrap_or(0.0);
-                match frames.first().map(&time) {
+                match frames.first().map(time) {
                     None => continue,
                     Some(t) if t > 0.0 => {
                         // TPF3 needs one at the start.

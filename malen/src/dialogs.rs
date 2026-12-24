@@ -709,7 +709,7 @@ fn channel_combo(ui: &mut egui::Ui, id: &str, v: &mut usize, name: &dyn Fn(usize
 
 const SHORTCUTS: &[(&str, &str)] = &[
     ("S", "Selection tools (press again to cycle)"),
-    ("M", "Move selected pixels / move selection"),
+    ("M", "Move, resize and rotate selected pixels / move selection"),
     ("B  P  E", "Paintbrush, pencil, eraser"),
     ("F  G  K", "Paint bucket, gradient, colour picker"),
     ("O  T", "Shapes, text"),
@@ -717,6 +717,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     (
         "Shift (shapes)",
         "Square or circle, 45° lines, 15° rotation steps",
+    ),
+    (
+        "Shift (pixels)",
+        "Keep proportions the other way around, 15° rotation steps",
     ),
     ("Esc (text)", "Finish the text you're typing"),
     ("Ctrl+B  I  U (text)", "Bold, italic, underline"),

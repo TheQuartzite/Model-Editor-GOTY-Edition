@@ -5,6 +5,7 @@ use std::sync::Arc;
 use image::RgbaImage;
 use rayon::prelude::*;
 
+use crate::lift::Lift;
 use crate::selection::Mask;
 
 /// How a layer mixes with the layers below it.
@@ -151,6 +152,8 @@ pub struct DocState {
     pub layers: Vec<Layer>,
     pub active: usize,
     pub selection: Option<Arc<Mask>>,
+    /// The pixels last moved or resized, as they were before.
+    pub lift: Option<Arc<Lift>>,
 }
 
 impl DocState {
@@ -161,6 +164,7 @@ impl DocState {
             layers: vec![layer],
             active: 0,
             selection: None,
+            lift: None,
         }
     }
 

@@ -85,6 +85,11 @@ impl History {
                     total += l.pixels.as_raw().len();
                 }
             }
+            for (at, bytes) in st.lift.iter().flat_map(|l| l.parts()) {
+                if seen.insert(at) {
+                    total += bytes;
+                }
+            }
             if let Some(sel) = &st.selection {
                 if seen.insert(Arc::as_ptr(sel) as usize) {
                     total += sel.data.len();

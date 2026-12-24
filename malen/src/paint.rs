@@ -298,54 +298,6 @@ pub fn gradient(
     }
 }
 
-/// Lift the selected pixels out of `before` and place them shifted by
-/// (dx, dy). Returns the new layer.
-pub fn move_pixels(before: &RgbaImage, sel: Option<&Mask>, dx: i64, dy: i64) -> RgbaImage {
-    let (w, h) = before.dimensions();
-    let mut out = before.clone();
-    let k = |x: u32, y: u32| sel.map_or(255, |m| m.get(x, y)) as f32 / 255.0;
-    // Cut: remove the selected part.
-    for y in 0..h {
-        for x in 0..w {
-            let s = k(x, y);
-            if s > 0.0 {
-                let p = out.get_pixel_mut(x, y);
-                if s >= 1.0 {
-                    p.0 = [0, 0, 0, 0];
-                } else {
-                    p.0[3] = (p.0[3] as f32 * (1.0 - s) + 0.5) as u8;
-                }
-            }
-        }
-    }
-    // Paste: the selected part at the offset.
-    for y in 0..h {
-        let ny = y as i64 + dy;
-        if ny < 0 || ny >= h as i64 {
-            continue;
-        }
-        for x in 0..w {
-            let nx = x as i64 + dx;
-            if nx < 0 || nx >= w as i64 {
-                continue;
-            }
-            let s = k(x, y);
-            if s <= 0.0 {
-                continue;
-            }
-            let src = before.get_pixel(x, y).0;
-            let dst = out.get_pixel(nx as u32, ny as u32).0;
-            let v = if s >= 1.0 && sel.is_none() {
-                src
-            } else {
-                paint_over(dst, src, s)
-            };
-            out.put_pixel(nx as u32, ny as u32, image::Rgba(v));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,14 +351,5 @@ mod tests {
         let mut s = Stroke::new(base, Ink::Erase, shape, false);
         s.to(&mut layer, None, 2.0, 2.0);
         assert_eq!(layer.get_pixel(2, 2).0, [10, 20, 30, 0]);
-    }
-
-    #[test]
-    fn move_whole_layer() {
-        let mut img = RgbaImage::new(3, 1);
-        img.put_pixel(0, 0, image::Rgba([1, 1, 1, 255]));
-        let out = move_pixels(&img, None, 2, 0);
-        assert_eq!(out.get_pixel(2, 0).0, [1, 1, 1, 255]);
-        assert_eq!(out.get_pixel(0, 0).0[3], 0);
     }
 }

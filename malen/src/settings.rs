@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::io::SaveOptions;
 use crate::paint::GradientShape;
 use crate::selection::SelectMode;
+use crate::lift::Sampling;
 use crate::shapes::{ShapeKind, ShapeStyle};
 use crate::text::TextStyle;
 
@@ -154,6 +155,9 @@ pub struct ToolSettings {
     /// Corner radius of the rounded rectangle, in pixels.
     pub shape_radius: f32,
     pub text: TextStyle,
+    /// Resizing pixels by a corner or a number keeps their proportions.
+    pub keep_proportions: bool,
+    pub sampling: Sampling,
 }
 
 impl Default for ToolSettings {
@@ -174,6 +178,8 @@ impl Default for ToolSettings {
             shape_width: 2.0,
             shape_radius: 8.0,
             text: TextStyle::default(),
+            keep_proportions: true,
+            sampling: Sampling::Smooth,
         }
     }
 }

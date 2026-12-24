@@ -1,33 +1,75 @@
 # Model Editor GOTY Edition
 
-Home-made tools for reskinning Transport Fever 3 on Linux (built and used on
-Bazzite, Wayland) and Windows. Both apps are written in Rust and share one look.
+Two apps for making Transport Fever 3 (TPF3) mods, above all repaints of vehicles, on
+Linux (built and used on Bazzite, Wayland) and Windows:
 
-| App | What it does |
-|---|---|
-| [TPF3 Model Editor](model-editor/) | Repaint vehicles with the Livery Wizard, preview whole models in 3D, open Mod Hub mods, check mods for problems, and export them without their dependencies' files. |
-| [Malen.org](malen/) | A Paint.NET-style image editor tuned for TPF3 textures: DDS and TGA in and out, layers, visible alpha, and a view of the texture on its 3D model. |
+- **[TPF3 Model Editor](#tpf3-model-editor)** opens, previews, changes and checks
+  vehicle mods.
+- **[Malen.org](#malenorg)** is an image editor for their textures, laid out like
+  Paint.NET.
 
-![TPF3 Model Editor](model-editor/docs/screenshots/3d-preview.png)
+![TPF3 Model Editor with a repainted locomotive open](model-editor/docs/screenshots/3d-preview.png)
 
 ## Download
 
-Get both apps from the [Releases page](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/releases).
-After that they update themselves.
+| | Linux | Windows 10 and 11 |
+|---|---|---|
+| **[TPF3 Model Editor](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/releases?q=model-editor&expanded=true)** | `.AppImage` | `.exe` |
+| **[Malen.org](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/releases?q=malen&expanded=true)** | `.AppImage` | `.exe` |
 
-- **Linux:** the `.AppImage`. Make it executable (`chmod +x`), or open it with
-  Gear Lever.
-- **Windows 10 and 11:** the `.exe`. There's nothing to install: keep it in a
-  folder of your own, such as `Documents\TPF3 tools` (not Program Files, or it
-  can't update itself). The first time, Windows may say it "protected your PC"
-  because the file isn't signed: choose **More info**, then **Run anyway**.
+Take the newest version at the top of the list. After that, both apps update themselves.
 
-Each app's folder has its own README with install steps and details. These are
-personal tools, shared as they are; TPF3's official Model Editor is still needed
-alongside them.
+- **Linux:** make the `.AppImage` executable (`chmod +x`), or open it with Gear Lever.
+- **Windows:** there's nothing to install. Keep the `.exe` in a folder of your own,
+  such as `Documents\TPF3 tools` (not Program Files, or it can't update itself). The
+  first time, Windows may say it "protected your PC" because the file isn't signed:
+  choose **More info**, then **Run anyway**.
 
-Transport Fever 3 is a game by Urban Games. This project is not affiliated with
-or endorsed by them.
+TPF3's official Model Editor is still needed alongside them.
+
+## TPF3 Model Editor
+
+| Tool | What it does |
+|---|---|
+| Livery Wizard | Makes a repaint of a vehicle from the game, your mods or the Mod Hub: you pick the new textures, and it writes the model, materials and `mod.json`. |
+| 3D preview | Shows the whole model with its textures, lights, labels and animations, and updates when a texture is saved. |
+| Decals | Puts a picture on the model, cut to the shape of the surface under it. |
+| Add or remove parts | Takes parts off a model, or adds parts and pantographs from other models. |
+| Recess Cutter | Cuts a recess into a roof, for a pantograph to stand in. |
+| Model details | Edits the values in the `.mdl` file: name, years, price, speed, weight, engines, particle emitters and the rest. |
+| Multiple units | Shows a fixed train set as a whole, and changes its cars and their order. |
+| Icon Maker | Renders the vehicle's in-game icons from the 3D preview. |
+| Validate | Lists missing files, wrong paths and broken rules of the official modding docs. |
+| Dependencies and Export | Finds the mods a mod needs, and writes a copy without the files it shares with them. |
+
+| | |
+|---|---|
+| ![Livery Wizard: picking textures](model-editor/docs/screenshots/livery-wizard-textures.png) | ![Placing a decal](model-editor/docs/screenshots/decals.png) |
+| Livery Wizard | Decals |
+| ![Adding a pantograph](model-editor/docs/screenshots/pantograph.png) | ![Model details](model-editor/docs/screenshots/model-details.png) |
+| A pantograph from another vehicle | Model details |
+
+[Everything the editor does, and how to build it](model-editor/README.md)
+
+## Malen.org
+
+- Opens and saves DDS (BC1, BC3, BC5, BC7 or uncompressed, with mipmaps), TGA, PNG,
+  JPG, BMP and layered OpenRaster files.
+- Layers with blend modes, selections, shapes, text, gradients, adjustments and
+  unlimited undo, with Paint.NET's single-letter tool keys.
+- Shows and paints the red, green, blue and alpha channels one at a time.
+- **Wrapped View** shows the open texture on its 3D model while you paint.
+- **Mods** lists the textures of every mod the model editor knows about.
+
+![Malen.org with a texture and its model in the Wrapped View](malen/docs/screenshots/wrapped-view.png)
+
+[Everything Malen.org does, and how to build it](malen/README.md)
+
+## About
+
+Both apps are written in Rust. They are personal tools, shared as they are.
+Transport Fever 3 is a game by Urban Games. This project is not affiliated with or
+endorsed by them. The locomotives in the pictures were made for this page.
 
 ## Licence
 

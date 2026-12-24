@@ -410,20 +410,6 @@ pub fn world_of(mdl: &Mdl, lod: usize, index: usize) -> [f64; 16] {
 
 // ---- Materials ----
 
-/// Set a material's `type`.
-pub fn set_material_type(mtl: &crate::mtl::Mtl, new_type: &str) -> Result<String, ParseError> {
-    let src = &mtl.file.src;
-    let mut e = Edits::new();
-    set_field(
-        &mut e,
-        src,
-        &mtl.file.root,
-        "type",
-        &crate::lua::quote(new_type),
-    );
-    e.apply(src)
-}
-
 /// A material's draw `order` (0 when not set).
 pub fn material_order(mtl: &crate::mtl::Mtl) -> f64 {
     mtl.table().get_number("order").unwrap_or(0.0)
@@ -435,24 +421,6 @@ pub fn set_material_order(mtl: &crate::mtl::Mtl, order: f64) -> Result<String, P
     let mut e = Edits::new();
     set_field(&mut e, src, &mtl.file.root, "order", &num(order));
     e.apply(src)
-}
-
-/// Texture maps the new type will probably not use, judged by name: a type
-/// without `NRML_MAP` has no normal map, without `CBLEND` no recolour mask, and so on.
-pub fn maps_dropped_by(new_type: &str, maps: &[String]) -> Vec<String> {
-    let has = |part: &str| new_type.contains(part);
-    maps.iter()
-        .filter(|m| match m.as_str() {
-            "map_normal" => !has("NRML_MAP"),
-            "map_cblend_dirt_rust" | "map_cblend" => !has("CBLEND"),
-            "map_dirt" | "map_rust" => !has("DIRT"),
-            "map_op_1" | "map_op_2" => !has("_OP"),
-            "map_ao" => !has("AO"),
-            "map_lgt" | "map_id" => !has("LIGHT"),
-            _ => false,
-        })
-        .cloned()
-        .collect()
 }
 
 // ---- Vehicle Store groups ----
@@ -622,14 +590,8 @@ end
             r#"function data() return { params = { }, type = "PHYSICAL_NRML_MAP" } end"#,
         )
         .unwrap();
-        let out = set_material_type(&mtl, "PHYSICAL_NRML_MAP_CBLEND_DIRT").unwrap();
-        let out = set_material_order(&crate::mtl::Mtl::parse(out).unwrap(), 2.0).unwrap();
+        let out = set_material_order(&mtl, 2.0).unwrap();
         let m = crate::mtl::Mtl::parse(out).unwrap();
-        assert_eq!(m.material_type(), Some("PHYSICAL_NRML_MAP_CBLEND_DIRT"));
         assert_eq!(material_order(&m), 2.0);
-        assert_eq!(
-            maps_dropped_by("PHYSICAL", &["map_normal".into(), "map_albedo".into()]),
-            vec!["map_normal".to_string()]
-        );
     }
 }

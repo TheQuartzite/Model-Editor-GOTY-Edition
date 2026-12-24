@@ -204,14 +204,14 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     })
 }
 
-fn timestamp_folder() -> String {
+pub(crate) fn timestamp_folder() -> String {
     let d = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     format!("{}-{:09}", d.as_secs(), d.subsec_nanos())
 }
 
-fn strip_root(p: &Path) -> PathBuf {
+pub(crate) fn strip_root(p: &Path) -> PathBuf {
     p.components()
         .filter(|c| matches!(c, std::path::Component::Normal(_)))
         .collect()

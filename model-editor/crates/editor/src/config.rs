@@ -27,6 +27,9 @@ pub struct Config {
     /// The staging area: where the mods you're working on live. New mods (Livery
     /// Wizard, Mod Hub copies) go here first. Empty: see [`Config::staging_area`].
     pub staging_dir: Option<PathBuf>,
+    /// The staging area the game itself reads, when it isn't the one above. Empty:
+    /// see [`Config::game_staging_area`].
+    pub game_staging_dir: Option<PathBuf>,
     /// Where exported mods go, e.g. the staging area.
     pub export_dir: Option<PathBuf>,
     /// Your name, credited as creator in new mods.
@@ -52,6 +55,10 @@ pub struct Config {
 
 fn yes() -> bool {
     true
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn app_dir(base: Option<PathBuf>) -> PathBuf {
@@ -185,6 +192,32 @@ impl Config {
             .find(ok)
     }
 
+    /// The staging area the game reads, if you work in another one: the one set in
+    /// Settings, else Steam's own if there's just one. With several Steam accounts it
+    /// has to be chosen.
+    pub fn game_staging_area(&self) -> Option<PathBuf> {
+        let set = self.game_staging_dir.clone();
+        let found = match (set, self.game_staging_choices().as_slice()) {
+            (Some(d), _) => d,
+            (None, [only]) => only.clone(),
+            _ => return None,
+        };
+        let own = self.staging_area().is_some_and(|s| same_folder(&s, &found));
+        let protected = tpf3_formats::write::is_protected(&found, &self.protected_dirs());
+        (!own && !protected).then_some(found)
+    }
+
+    /// Steam's staging areas on this computer, one per account, without your own.
+    pub fn game_staging_choices(&self) -> Vec<PathBuf> {
+        let own = self.staging_area();
+        platform::home()
+            .map(|h| tpf3_formats::modio::detect_staging_dirs(&h))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| !own.as_ref().is_some_and(|s| same_folder(s, d)))
+            .collect()
+    }
+
     /// Before the staging area had its own setting, people added it as a mods
     /// folder. Move such a folder (named like `staging_area`) into the setting.
     pub fn adopt_staging_from_mods_dirs(&mut self) {
@@ -273,6 +306,22 @@ mod staging_tests {
             vec![PathBuf::from("/g/Transport Fever 3/mods")]
         );
         assert_eq!(c.staging_area(), c.staging_dir);
+    }
+
+    #[test]
+    fn the_games_staging_area_is_another_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, game) = (dir.path().join("own"), dir.path().join("game"));
+        let mut c = Config {
+            staging_dir: Some(own.clone()),
+            game_staging_dir: Some(game.clone()),
+            ..Default::default()
+        };
+        assert_eq!(c.game_staging_area(), Some(game.clone()));
+        c.game_dir = Some(game);
+        assert_eq!(c.game_staging_area(), None);
+        c.game_staging_dir = Some(own);
+        assert_eq!(c.game_staging_area(), None);
     }
 
     #[test]

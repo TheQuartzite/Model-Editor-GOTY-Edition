@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tpf3_formats::asset_lights;
 use tpf3_formats::fileops;
 use tpf3_formats::lamps::{self, Face, Lamp, LampKind, Look};
 use tpf3_formats::mdl::{Mdl, IDENTITY};
@@ -250,6 +251,30 @@ fn lights_come_along_and_follow_the_driving_direction() {
             .nodes(1)
             .iter()
             .any(|n| n.node_path == format!("RootNode/{name}")));
+    }
+    // The asset menus know these lamps, and can leave only the rear tail light lit.
+    let known = asset_lights::lights(&m2);
+    let kinds: Vec<_> = known.iter().map(|l| (l.name.as_str(), l.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("headlight", asset_lights::Kind::HeadFront),
+            ("headlight_2", asset_lights::Kind::HeadRear),
+            ("taillight", asset_lights::Kind::TailFront),
+            ("taillight_2", asset_lights::Kind::TailRear),
+        ]
+    );
+    let lit = asset_lights::of_kinds(&known, &[asset_lights::Kind::TailRear]);
+    let (dead, _) = asset_lights::lit_copy(&s.ws, &s.at, &c.text, &lit).unwrap();
+    let dead = Mdl::parse(dead).unwrap();
+    for lod in 0..2 {
+        let left: Vec<_> = dead
+            .nodes(lod)
+            .iter()
+            .filter(|n| n.node_path.contains("light"))
+            .map(|n| n.node_path.rsplit('/').next().unwrap().to_string())
+            .collect();
+        assert_eq!(left, ["taillight_2"], "LOD {lod}");
     }
     // It writes, the preview reads it, and it can be undone.
     let done = c

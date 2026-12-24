@@ -316,6 +316,8 @@ fn it_folds_and_rises_to_the_games_wire() {
         assert!((head(4000.0) - 6.0).abs() < 0.002, "{}", head(4000.0));
         // Halfway in time is halfway up, which the script counts on.
         assert!((head(2000.0) - (spec.low + 6.0) / 2.0).abs() < 0.004);
+        // At rest, with no script to move it, it stands at the wire too.
+        assert!((top(&s, &m, lod, None, "head") - 6.0).abs() < 0.002);
         // The base stays put.
         let base = top(&s, &m, lod, Some((event, 0.0)), "panto");
         assert!(base >= 4.1);
@@ -367,7 +369,7 @@ fn it_folds_and_rises_to_the_games_wire() {
     // A second look knows that it moves, and the whole thing can be undone.
     let again = Survey::new(&s.ws, &s.file, &s.at, &m);
     assert_eq!(again.found.len(), 1);
-    assert_eq!(again.found[0].state, State::Done);
+    assert_eq!(again.found[0].state, State::Rigged);
     fileops::undo(&done, &s._tmp.path().join("backup"), vec![]).unwrap();
     assert_eq!(fs::read_to_string(&s.file).unwrap(), LOCO);
     assert!(!dir.join("pantograph_over_default_train.trf.lua").exists());
@@ -386,6 +388,127 @@ fn it_can_stay_stiff_at_the_height_of_the_wire() {
     for lod in 0..3 {
         assert!((top(&s, &m, lod, None, "head") - 5.9).abs() < 0.002);
     }
+    // It can be made to move after all, once there is a game folder to take the
+    // script from.
+    let again = Survey::new(&s.ws, &s.file, &s.at, &m);
+    assert_eq!(again.found[0].state, State::Rigged);
+    assert!(!again.suggest(0).unwrap().moves);
+}
+
+#[test]
+fn a_moving_one_can_be_set_up_again() {
+    let s = setup(LOCO, &pantograph(false), true);
+    let sv = s.survey();
+    let mut spec = sv.suggest(0).unwrap();
+    spec.when = When::Forward;
+    let (m, _) = s.commit(s.plan(&sv, &spec).unwrap());
+    let event = "raise_pantograph_1";
+    // One saved by 0.5.44 has no joints among its settings.
+    let old = m
+        .file
+        .src
+        .replace("pantograph1Joints", "pantograph1Forgotten");
+    for text in [m.file.src.clone(), old] {
+        fs::write(&s.file, &text).unwrap();
+        let mdl = Mdl::parse(text).unwrap();
+        let sv = Survey::new(&s.ws, &s.file, &s.at, &mdl);
+        assert_eq!((sv.found.len(), rise::rigs(&mdl, 0).len()), (1, 1));
+        let mut again = sv.suggest(0).unwrap();
+        assert_eq!((again.when, again.moves), (When::Forward, true));
+        assert!((again.low - spec.low).abs() < 0.03 && (again.high - 6.0).abs() < 0.002);
+        again.high = 5.8;
+        again.when = When::Always;
+        let c = rise::plan(&s.ws, &s.file, &s.at, &mdl, &sv.model, &again, sv.wire).unwrap();
+        let new = Mdl::parse(c.text.clone()).unwrap();
+        c.commit(
+            &s.file,
+            &mdl.file.src,
+            &s._tmp.path().join("backup"),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(new.nodes(0).len(), m.nodes(0).len(), "{}", new.file.src);
+        assert_eq!(new.file.src.matches("pantograph1High").count(), 1);
+        assert!(!new.file.src.contains("pantograph2"));
+        for lod in 0..3 {
+            assert!((top(&s, &new, lod, None, "head") - 5.8).abs() < 0.003);
+        }
+        assert!((top(&s, &new, 0, Some((event, 0.0)), "head") - again.low).abs() < 0.003);
+        // And set to one height for good: its settings go.
+        fs::write(&s.file, &new.file.src).unwrap();
+        let sv = Survey::new(&s.ws, &s.file, &s.at, &new);
+        let mut still = sv.suggest(0).unwrap();
+        still.moves = false;
+        let c = rise::plan(&s.ws, &s.file, &s.at, &new, &sv.model, &still, sv.wire).unwrap();
+        assert!(!c.text.contains("pantograph1Event") && !c.text.contains(event));
+        assert!(Mdl::parse(c.text).is_ok());
+    }
+}
+
+/// With knuckle plates, a rod under the lower arm and springs, each a piece of its own.
+#[test]
+fn small_pieces_stay_whole() {
+    let mut m = pantograph(false);
+    for y in [-0.12, 0.12] {
+        let _ = y;
+        beam(&mut m, 0, [1.05, 4.75], [1.45, 5.05], 0.3, 0.2);
+    }
+    beam(&mut m, 0, [0.2, 4.2], [1.2, 4.75], 0.02, 0.02);
+    let s = setup(LOCO, &m, false);
+    let sv = s.survey();
+    let mut spec = sv.suggest(0).unwrap();
+    let sorted = rise::sorted(&sv.model, &s.mdl, &spec, 0);
+    let mesh = sv.model.lods[0]
+        .iter()
+        .find(|m| m.node_path.ends_with("panto"))
+        .unwrap();
+    // A box is 12 triangles; none may be on two parts.
+    let bones = sorted.values().next().unwrap();
+    for b in bones[0].chunks(12) {
+        assert!(b.iter().all(|x| *x == b[0]), "{b:?}");
+    }
+    // The knuckle, put on the lower arm by hand, in every LOD.
+    let knuckle = [2.0 + 1.25, 0.15, 4.9];
+    let area = sv.piece_at(mesh.node, knuckle).unwrap();
+    for bone in [Bone::Lower, Bone::Upper] {
+        spec.fixed.push((area, bone));
+        for lod in 0..3 {
+            let sorted = rise::sorted(&sv.model, &s.mdl, &spec, lod);
+            let knuckles: Vec<Bone> = sorted.values().next().unwrap()[0]
+                .iter()
+                .skip(36)
+                .take(24)
+                .copied()
+                .collect();
+            assert!(knuckles.iter().all(|b| *b == bone), "{lod}: {knuckles:?}");
+        }
+    }
+}
+
+/// A base, arms and head that are parts beside each other end up under one of them.
+#[test]
+fn several_parts_become_one() {
+    let one = "{ name = \"panto\", mesh = \"msh/panto.msh\", materials = { \"mat/a.mtl\", \"mat/b.mtl\" },\n\t\t\t\ttransf = { 2,0,0,0, 0,2,0,0, 0,0,2,0, 4,0,0,1 } },";
+    assert!(LOCO.contains(one));
+    let two = LOCO.replace(
+        one,
+        &format!(
+            "{one}\n{}",
+            one.replace("\"panto\"", "\"panto_b\"")
+                .replace("4,0,0,1", "4.02,0,0,1")
+        ),
+    );
+    let s = setup(&two, &pantograph(false), true);
+    let sv = s.survey();
+    assert_eq!((sv.found.len(), sv.found[0].nodes.len()), (1, 2));
+    let spec = sv.suggest(0).unwrap();
+    let (m, _) = s.commit(s.plan(&sv, &spec).unwrap());
+    assert_eq!(rise::rigs(&m, 0).len(), 1);
+    assert!(!m
+        .placed_nodes(0)
+        .iter()
+        .any(|n| n.node_path.ends_with("panto_b")));
+    assert!((top(&s, &m, 0, Some(("raise_pantograph_1", 4000.0)), "head") - 6.0).abs() < 0.002);
 }
 
 #[test]
@@ -542,6 +665,18 @@ fn one_in_the_bodys_own_mesh_is_found_by_a_click() {
     let (m, _) = s.commit(s.plan(&sv, &spec).unwrap());
     let event = Some(("raise_pantograph_1", 0.0));
     assert!((top(&s, &m, 0, event, "head") - spec.low).abs() < 0.002);
+    // All of it is under a node of its own, the base too.
+    let rigs = rise::rigs(&m, 0);
+    let name = |i: usize| leaf(&m.nodes(0)[i].node_path).to_string();
+    assert_eq!(
+        rigs.iter().map(|i| name(*i)).collect::<Vec<_>>(),
+        ["pantograph1"]
+    );
+    assert!(m.file.src.contains(r#"pantograph1Node = "pantograph1""#));
+    assert!(
+        m.placed_nodes(0).iter().any(|n| n.node == rigs[0]),
+        "the base"
+    );
     // The roof is still there, in the part it was in.
     let sc = scene::build(&s.ws, &ModelLocation::find(&s.ws, &s.file), &m, 0);
     let shell: Vec<_> = sc
@@ -571,4 +706,173 @@ fn a_flat_thing_on_the_roof_is_not_taken_for_a_pantograph() {
         .at_spot(&mdl, node, [2.0, 0.0, 4.1])
         .unwrap_err()
         .contains("too flat"));
+}
+
+/// Many shapes: arms of other lengths, pointing either way, one tube or two, with and
+/// without rods and with things standing round the base. The joints have to be found,
+/// and at every height the arms have to stay together.
+#[test]
+fn all_kinds_of_pantographs_are_understood() {
+    // Hinge, elbow and head's joint, seen from the side, on a roof at 4 m.
+    let shapes: [[[f64; 2]; 3]; 6] = [
+        [[-1.4, 4.2], [0.0, 5.4], [-1.7, 6.2]],
+        [[0.0, 4.15], [1.25, 4.9], [0.05, 6.0]],
+        [[0.4, 4.2], [-0.9, 4.75], [0.7, 5.6]],
+        [[0.0, 4.1], [1.0, 4.6], [-0.1, 5.2]],
+        [[0.2, 4.3], [1.9, 5.0], [0.0, 6.1]],
+        [[-0.3, 4.2], [0.9, 5.5], [-0.4, 6.6]],
+    ];
+    let mut worst: f64 = 0.0;
+    for (n, [hinge, elbow, head]) in shapes.into_iter().enumerate() {
+        for diamond in [false, true] {
+            for (extras, twin) in [(false, false), (true, false), (true, true)] {
+                let what = format!("shape {n}, diamond {diamond}, extras {extras}, twin {twin}");
+                let mut m = empty(1);
+                let half = [1.0, -1.0];
+                let sides = if diamond { &half[..] } else { &half[..1] };
+                // A diamond's arms go outwards and back, whichever way these go.
+                let far = 0.15;
+                let place = |p: [f64; 2], s: f64| {
+                    if diamond {
+                        let x = (p[0] - head[0]) * (elbow[0] - head[0]).signum();
+                        let x = if p == hinge { far } else { x };
+                        [head[0] + x * s, p[1]]
+                    } else {
+                        p
+                    }
+                };
+                for s in sides {
+                    let [h, e, t] = [hinge, elbow, head].map(|p| place(p, *s));
+                    beam(&mut m, 0, h, e, 0.12, 0.1);
+                    if twin {
+                        // Two thin tubes, one on each side.
+                        for y in [-0.3, 0.3] {
+                            let mut one = empty(1);
+                            beam(&mut one, 0, e, t, 0.05, 0.05);
+                            for v in one.attrs[0].data.chunks_exact_mut(3) {
+                                v[1] += y;
+                            }
+                            append(&mut m, &one);
+                        }
+                    } else {
+                        beam(&mut m, 0, e, t, 0.08, 0.07);
+                    }
+                    if extras && !diamond {
+                        let up = |p: [f64; 2], x: f64, z: f64| [p[0] + x, p[1] + z];
+                        let way = (e[0] - h[0]).signum();
+                        beam(
+                            &mut m,
+                            0,
+                            up(h, 0.3 * way, -0.08),
+                            up(e, 0.0, -0.25),
+                            0.02,
+                            0.02,
+                        );
+                    }
+                }
+                beam(
+                    &mut m,
+                    0,
+                    [head[0] - 0.9, 4.05],
+                    [head[0] + 0.9, 4.05],
+                    1.0,
+                    0.1,
+                );
+                if extras {
+                    for x in [-2.0, -1.2, 1.4, 2.1] {
+                        beam(&mut m, 0, [head[0] + x, 4.0], [head[0] + x, 4.3], 0.2, 0.15);
+                    }
+                }
+                for x in [-0.15, 0.15] {
+                    beam(
+                        &mut m,
+                        0,
+                        [head[0] + x - 0.03, head[1] + 0.1],
+                        [head[0] + x + 0.03, head[1] + 0.1],
+                        1.6,
+                        0.03,
+                    );
+                }
+                let tris: Vec<[V3; 3]> = m.submeshes[0]
+                    .get("position")
+                    .unwrap()
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|t| {
+                        t.map(|i| {
+                            let p = m.attrs[0].get(i as usize).unwrap();
+                            [p[0], p[1], p[2]].map(f64::from)
+                        })
+                    })
+                    .collect();
+                let l = rise::guess(&tris).unwrap_or_else(|| panic!("{what}: nothing found"));
+                assert_eq!(l.kind == Kind::Diamond, diamond, "{what}: {l:?}");
+                let s = if diamond && l.hinge[0] + l.elbow[0] < 2.0 * head[0] {
+                    -1.0
+                } else {
+                    1.0
+                };
+                for (found, real) in [(l.hinge, hinge), (l.elbow, elbow), (l.head, head)] {
+                    let real = place(real, s);
+                    let d = (found[0] - real[0]).hypot(found[1] - real[1]);
+                    worst = worst.max(d);
+                    assert!(d < 0.15, "{what}: {found:?} is not at {real:?} in {l:?}");
+                }
+                let (lo, hi) = l.reach().unwrap_or_else(|| panic!("{what}: no reach"));
+                assert!(
+                    lo < l.contact - 0.3 && hi >= l.contact - 0.01,
+                    "{what}: {lo} to {hi}"
+                );
+            }
+        }
+    }
+    println!("furthest off: {worst:.3} m");
+}
+
+/// Add the triangles of a mesh of one sub-mesh to another.
+fn append(to: &mut RawMesh, from: &RawMesh) {
+    for (a, b) in to.attrs.iter_mut().zip(&from.attrs) {
+        let start = a.len() as u32;
+        a.data.extend_from_slice(&b.data);
+        let list = to.submeshes[0].get_mut(&a.name).unwrap();
+        list.extend(
+            from.submeshes[0]
+                .get(&b.name)
+                .unwrap()
+                .iter()
+                .map(|i| i + start),
+        );
+    }
+}
+
+/// Checks a real pantograph that can't be in this repository: its raised mesh in
+/// `RISE_MESH` (a .msh with its blob beside it).
+#[test]
+fn a_real_one() {
+    let Ok(file) = std::env::var("RISE_MESH") else {
+        return;
+    };
+    let text = fs::read_to_string(&file).unwrap();
+    let blob = fs::read(format!("{file}.blob")).unwrap();
+    let raw = RawMesh::read(&text, &blob).unwrap();
+    let mdl = LOCO
+        .replace(
+            "2,0,0,0, 0,2,0,0, 0,0,2,0, 4,0,0,1",
+            "2,0,0,0, 0,2,0,0, 0,0,2,0, 0,0,9.44,1",
+        )
+        .replace(", \"mat/b.mtl\"", "");
+    let s = setup(&mdl, &raw, true);
+    let sv = s.survey();
+    println!("{:?}", sv.found[0].linkage);
+    let spec = sv.suggest(0).unwrap();
+    println!("{} to {}, {:?}", spec.low, spec.high, spec.trouble());
+    for i in 0..=6 {
+        let z = spec.low + (spec.high - spec.low) * f64::from(i) / 6.0;
+        println!(
+            "{z:.3} {:?}",
+            spec.linkage.moved_to(z).map(|l| (l.elbow, l.head))
+        );
+    }
+    s.commit(s.plan(&sv, &spec).unwrap());
 }

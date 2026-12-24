@@ -21,7 +21,7 @@ use crate::lua::{quote, Edits, LuaFile, Node, Table};
 use crate::mdl::{mat_mul, Mdl, NodeInfo, IDENTITY};
 use crate::mdl_edit::{
     insert_entry, key_span, lod_node_tables, num, remove_entry, remove_field, set_bounding_box,
-    set_field,
+    set_field, world_of,
 };
 use crate::msh::{self, RawMesh, RawSubMesh};
 use crate::panto;
@@ -109,8 +109,23 @@ pub enum State {
     /// Its parts have the `pantograph` animation: height of the head in the first and
     /// last frame, and how long it is in milliseconds.
     Animated { low: f64, high: f64, time: f64 },
-    /// This tool made it move already.
-    Done,
+    /// This tool split it already.
+    Rigged,
+}
+
+/// What the tool did to a pantograph before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rig {
+    /// Its number in the names of its parts and settings.
+    pub number: usize,
+    /// It moves in game; otherwise it was set to one height.
+    pub moves: bool,
+    pub when: When,
+    pub low: f64,
+    pub high: f64,
+    /// Its joints are among its settings; 0.5.44 didn't write them, and left the
+    /// shape at rest as it was modelled.
+    pub complete: bool,
 }
 
 /// One pantograph of the model.
@@ -126,6 +141,7 @@ pub struct Found {
     pub hi: [f64; 3],
     /// It is part of a larger mesh: only the loose pieces inside this box are it.
     pub area: Option<Area>,
+    pub rig: Option<Rig>,
 }
 
 /// Lowest and highest corner of a box in the model.
@@ -146,7 +162,10 @@ pub struct Spec {
     pub spare: Vec<usize>,
     pub area: Option<Area>,
     pub state: State,
+    pub rig: Option<Rig>,
     pub linkage: Linkage,
+    /// Loose pieces put on a part by hand, by the box each fills.
+    pub fixed: Vec<(Area, Bone)>,
     /// Top of its head when it is down and when it is up.
     pub low: f64,
     pub high: f64,
@@ -155,12 +174,62 @@ pub struct Spec {
     pub moves: bool,
 }
 
-fn ours(n: &NodeInfo) -> bool {
-    n.animations.iter().any(|(e, _)| e.starts_with(EVENT))
-}
-
 /// Events of the animations made here begin with this.
 const EVENT: &str = "raise_pantograph_";
+
+/// The number in the name of a part made here: `pantograph2_lower` is 2.
+fn part_number(name: &str) -> Option<usize> {
+    let (n, rest) = name.strip_prefix("pantograph")?.split_once('_')?;
+    let bone = rest.split('_').next()?;
+    Bone::MOVING
+        .iter()
+        .any(|b| b.name() == bone)
+        .then(|| n.parse().ok())?
+}
+
+/// The top node of every pantograph this tool has split, in one LOD: it holds the
+/// base, and the arms and the head are below it. What moves and what was only set to
+/// a height are the same in this.
+pub fn rigs(mdl: &Mdl, lod: usize) -> Vec<usize> {
+    let nodes = mdl.nodes(lod);
+    let tops: BTreeSet<usize> = nodes
+        .iter()
+        .filter(|n| part_number(leaf(&n.node_path)).is_some())
+        .filter_map(|n| n.parent)
+        .collect();
+    tops.into_iter().collect()
+}
+
+/// What was done before to the pantograph made of `below`, if anything.
+fn rig_of(mdl: &Mdl, nodes: &[NodeInfo], below: &[usize]) -> Option<Rig> {
+    let number = below
+        .iter()
+        .find_map(|i| part_number(leaf(&nodes[*i].node_path)))
+        .or_else(|| {
+            // One with its own animation only has settings.
+            let names: Vec<&str> = below.iter().map(|i| leaf(&nodes[*i].node_path)).collect();
+            let p = settings(mdl)?;
+            (1..=script::MOST).find(|n| {
+                p.get_str(&format!("pantograph{n}Event")) == Some(panto::ANIMATION)
+                    && p.get_str(&format!("pantograph{n}Node"))
+                        .is_none_or(|t| names.contains(&t))
+            })
+        })?;
+    let get = |k: &str| settings(mdl)?.get(&format!("pantograph{number}{k}"));
+    let n = |k: &str| get(k).and_then(Node::as_number).unwrap_or(0.0);
+    let when = get("When").and_then(Node::as_str);
+    Some(Rig {
+        number,
+        moves: get("Event").is_some(),
+        when: When::ALL
+            .into_iter()
+            .find(|w| Some(w.word()) == when)
+            .unwrap_or_default(),
+        low: n("Low"),
+        high: n("High"),
+        complete: get("Joints").is_some(),
+    })
+}
 
 impl Survey {
     pub fn new(ws: &Workspace, file: &Path, at: &Resolved, mdl: &Mdl) -> Survey {
@@ -174,8 +243,12 @@ impl Survey {
                 let keep = panto::always_up(ws, &src, &all).unwrap_or_else(|| all.clone());
                 let spare = all.iter().copied().filter(|i| !keep.contains(i)).collect();
                 let below: Vec<usize> = keep.iter().flat_map(|i| subtree(&nodes, *i)).collect();
-                let state = if below.iter().any(|i| ours(&nodes[*i])) {
-                    State::Done
+                let rig = rig_of(mdl, &nodes, &below);
+                let split = below
+                    .iter()
+                    .any(|i| part_number(leaf(&nodes[*i].node_path)).is_some());
+                let state = if split {
+                    State::Rigged
                 } else if below.iter().any(|i| panto::moves(&nodes[*i])) {
                     animated(ws, &src, &model, &below).unwrap_or(State::Stiff)
                 } else {
@@ -189,8 +262,13 @@ impl Survey {
                     .iter()
                     .map(|t| t.map(|p| p.map(f64::from)))
                     .collect();
+                let joints = rig.filter(|_| split).and_then(|r| {
+                    let t = settings(mdl)?.get_str(&format!("pantograph{}Joints", r.number))?;
+                    Linkage::from_text(t, r.high)
+                });
                 Found {
-                    linkage: guess(&tris),
+                    linkage: joints.or_else(|| guess(&tris)),
+                    rig,
                     nodes: keep,
                     spare,
                     state,
@@ -297,6 +375,7 @@ impl Survey {
             lo,
             hi,
             area,
+            rig: None,
         });
         Ok(self.found.len() - 1)
     }
@@ -312,6 +391,7 @@ impl Survey {
                 elbow: [0.0; 2],
                 head: [(f.lo[0] + f.hi[0]) / 2.0, f.hi[2]],
                 contact: f.hi[2],
+                rods: [None; 2],
             })
         })?;
         let mut s = Spec {
@@ -319,15 +399,76 @@ impl Survey {
             spare: f.spare.clone(),
             area: f.area,
             state: f.state.clone(),
+            rig: f.rig,
             linkage: l,
+            fixed: Vec::new(),
             low: l.contact,
             high: self.wire.contact,
             when: When::Always,
             moves: true,
         };
         s.fit(self.wire);
+        if let Some(r) = f.rig {
+            (s.moves, s.when) = (r.moves, r.when);
+            if r.moves && r.complete && l.pose(r.low).is_some() && l.pose(r.high).is_some() {
+                (s.low, s.high) = (r.low, r.high);
+            }
+        }
         Some(s)
     }
+
+    /// The box round the loose piece of the pantograph at a spot on `node`, as LOD 0
+    /// has it.
+    pub fn piece_at(&self, node: usize, spot: V3) -> Option<Area> {
+        let m = self.model.lods.first()?.iter().find(|m| m.node == node)?;
+        let (tris, ids) = pieces(m);
+        let boxes = piece_boxes(&tris, &ids);
+        tris.iter()
+            .zip(&ids)
+            .map(|(t, i)| (distance(t, spot), i))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|(d, _)| *d < 0.05)
+            .map(|(_, i)| boxes[i])
+    }
+
+    /// Where a joint goes when this spot is clicked, seen from the side: the middle of
+    /// the pin or tube there, or the spot itself.
+    pub fn joint_at(&self, node: usize, spot: V3) -> [f64; 2] {
+        let pin = self.piece_at(node, spot).and_then(|(lo, hi)| {
+            let (w, h) = (hi[0] - lo[0], hi[2] - lo[2]);
+            (w < 0.25 && (w - h).abs() < w * 0.15)
+                .then(|| [(lo[0] + hi[0]) / 2.0, (lo[2] + hi[2]) / 2.0])
+        });
+        pin.unwrap_or([spot[0], spot[2]]).map(round)
+    }
+}
+
+/// How far a point is from a triangle.
+fn distance(t: &[V3; 3], p: V3) -> f64 {
+    let sub = |a: V3, b: V3| [0, 1, 2].map(|k| a[k] - b[k]);
+    let dot = |a: V3, b: V3| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+    let cross = |a: V3, b: V3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+    let l = dot(n, n).sqrt();
+    let side = |i: usize| dot(cross(sub(t[(i + 1) % 3], t[i]), sub(p, t[i])), n) >= 0.0;
+    if l > 1e-12 && (0..3).all(side) {
+        return (dot(sub(p, t[0]), n) / l).abs();
+    }
+    (0..3)
+        .map(|i| {
+            let e = sub(t[(i + 1) % 3], t[i]);
+            let v = sub(p, t[i]);
+            let s = (dot(v, e) / dot(e, e).max(1e-12)).clamp(0.0, 1.0);
+            let d = sub(v, e.map(|c| c * s));
+            dot(d, d).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 impl Spec {
@@ -336,7 +477,7 @@ impl Spec {
         if let State::Animated { low, high, .. } = self.state {
             (self.low, self.high) = (low, high);
         } else if let Some((lo, hi)) = self.linkage.reach() {
-            self.low = (lo * 1000.0).ceil() / 1000.0;
+            self.low = (lo.max(self.linkage.folded()) * 1000.0).ceil() / 1000.0;
             self.high = wire.contact.clamp(self.low, (hi * 1000.0).floor() / 1000.0);
         }
     }
@@ -439,6 +580,11 @@ fn holds(a: &Area, b: &Area) -> bool {
     (0..3).all(|k| b.0[k] > a.0[k] - 0.02 && b.1[k] < a.1[k] + 0.02)
 }
 
+/// About the same place and size.
+fn same(a: &Area, b: &Area) -> bool {
+    (0..3).all(|k| (a.0[k] - b.0[k]).abs() < 0.03 && (a.1[k] - b.1[k]).abs() < 0.03)
+}
+
 /// A mesh's triangles in the model, and the loose piece each is in. Pieces run
 /// across sub-meshes.
 fn pieces(m: &NodeMesh) -> (Vec<[V3; 3]>, Vec<u32>) {
@@ -481,11 +627,15 @@ pub fn sorted(model: &CutModel, mdl: &Mdl, spec: &Spec, lod: usize) -> Sorted {
         }
         let (tris, ids) = pieces(m);
         let mut bones = spec.linkage.sort(&tris, &ids);
-        if let Some(a) = &spec.area {
+        if spec.area.is_some() || !spec.fixed.is_empty() {
             let boxes = piece_boxes(&tris, &ids);
             for (b, i) in bones.iter_mut().zip(&ids) {
-                if !holds(a, &boxes[i]) {
-                    *b = Bone::Base;
+                // The last word on a piece counts, and another LOD's may be a bit off.
+                if let Some((_, to)) = spec.fixed.iter().rev().find(|f| same(&f.0, &boxes[i])) {
+                    *b = *to;
+                }
+                if spec.area.is_some_and(|a| !holds(&a, &boxes[i])) {
+                    *b = Bone::Other;
                 }
             }
         }
@@ -534,8 +684,7 @@ pub fn posed(
                             .map(|r| (mv[r] * v[0] + mv[4 + r] * v[1] + mv[8 + r] * v[2]) as f32);
                     }
                 }
-                // The body of a vehicle it is one mesh with isn't worth colouring.
-                if *bone != Bone::Base || spec.area.is_none() {
+                if *bone != Bone::Other {
                     by_bone
                         .entry(*bone)
                         .or_default()
@@ -605,6 +754,98 @@ fn take(raw: &RawMesh, keep: impl Fn(usize, usize) -> bool) -> (RawMesh, Vec<usi
     (out, left)
 }
 
+/// Move a mesh's vertices for good.
+fn bake(raw: &mut RawMesh, m: &[f64; 16]) {
+    let back = invert(m).unwrap_or(IDENTITY);
+    for a in &mut raw.attrs {
+        let n = a.num_comp;
+        if n < 3 {
+            continue;
+        }
+        for item in a.data.chunks_exact_mut(n) {
+            let v = [0, 1, 2].map(|k| f64::from(item[k]));
+            let new = match a.name.as_str() {
+                "position" => apply(m, v),
+                "normal" => unit([0, 1, 2].map(|r| (0..3).map(|c| back[r * 4 + c] * v[c]).sum())),
+                "tangent" => unit([0, 1, 2].map(|r| (0..3).map(|c| m[c * 4 + r] * v[c]).sum())),
+                _ => continue,
+            };
+            for k in 0..3 {
+                item[k] = new[k] as f32;
+            }
+        }
+    }
+}
+
+fn unit(v: V3) -> V3 {
+    let l = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if l > 1e-12 {
+        v.map(|c| c / l)
+    } else {
+        v
+    }
+}
+
+/// Put meshes together, each with the materials of its sub-meshes. Sub-meshes of the
+/// same material become one, and what not all of them have (a second UV set) goes.
+fn join(all: Vec<(RawMesh, Vec<String>)>) -> (RawMesh, Vec<String>) {
+    let mut all = all.into_iter();
+    let Some((mut out, mut mats)) = all.next() else {
+        return Default::default();
+    };
+    for (raw, theirs) in all {
+        let both = |o: &RawMesh, a: &msh::RawAttr| {
+            o.attrs
+                .iter()
+                .any(|b| b.name == a.name && b.num_comp == a.num_comp)
+        };
+        let keep: Vec<String> = out
+            .attrs
+            .iter()
+            .filter(|a| both(&raw, a))
+            .map(|a| a.name.clone())
+            .collect();
+        out.attrs.retain(|a| keep.contains(&a.name));
+        for s in &mut out.submeshes {
+            s.indices.retain(|(n, _)| keep.contains(n));
+        }
+        let mut start = BTreeMap::new();
+        for a in &mut out.attrs {
+            start.insert(a.name.clone(), a.len() as u32);
+            if let Some(b) = raw.attrs.iter().find(|b| b.name == a.name) {
+                a.data.extend_from_slice(&b.data);
+            }
+        }
+        for (mut s, mat) in raw.submeshes.into_iter().zip(theirs) {
+            s.indices.retain(|(n, _)| keep.contains(n));
+            for (n, l) in &mut s.indices {
+                for v in l {
+                    *v += start[n];
+                }
+            }
+            let names = |s: &RawSubMesh| -> BTreeSet<String> {
+                s.indices.iter().map(|(n, _)| n.clone()).collect()
+            };
+            let there = out
+                .submeshes
+                .iter_mut()
+                .zip(&mats)
+                .find(|(o, m)| **m == mat && o.extra == s.extra && names(o) == names(&s));
+            if let Some((o, _)) = there {
+                for (n, l) in s.indices {
+                    if let Some(to) = o.get_mut(&n) {
+                        to.extend(l);
+                    }
+                }
+            } else {
+                out.submeshes.push(s);
+                mats.push(mat);
+            }
+        }
+    }
+    (out, mats)
+}
+
 fn matrix(m: &[f64; 16]) -> String {
     let v: Vec<String> = m
         .iter()
@@ -666,12 +907,8 @@ impl Files<'_> {
     }
 }
 
-fn materials_of(list: &[String], subs: &[usize]) -> String {
-    let m: Vec<String> = subs
-        .iter()
-        .filter_map(|s| list.get(*s))
-        .map(|m| quote(m))
-        .collect();
+fn material_list(list: &[String]) -> String {
+    let m: Vec<String> = list.iter().map(|m| quote(m)).collect();
     format!("{{ {}, }}", m.join(", "))
 }
 
@@ -687,9 +924,6 @@ pub fn plan(
 ) -> Result<Change, String> {
     if let Some(t) = spec.trouble() {
         return Err(t.trim_end_matches('.').to_string());
-    }
-    if spec.state == State::Done {
-        return Err("this pantograph moves already".into());
     }
     let dir = file.parent().ok_or("the model has no folder")?;
     let src = &mdl.file.src;
@@ -709,7 +943,7 @@ pub fn plan(
         .flat_map(|l| mdl.nodes(l))
         .map(|n| leaf(&n.node_path).to_string())
         .collect();
-    let number = (1..100)
+    let free = (1..100)
         .find(|n| {
             settings
                 .and_then(|p| p.get(&format!("pantograph{n}Event")))
@@ -719,6 +953,7 @@ pub fn plan(
                     .any(|s| s.starts_with(&format!("pantograph{n}_")))
         })
         .unwrap_or(100);
+    let number = spec.rig.map_or(free, |r| r.number);
     if spec.moves && number > script::MOST {
         return Err(format!(
             "this model has {} moving pantographs, and its script moves no more",
@@ -771,6 +1006,9 @@ pub fn plan(
         }
         // It no longer comes and goes by direction.
         for i in there(mdl, &spec.nodes, lod) {
+            if spec.rig.is_some() {
+                continue;
+            }
             let mine: Vec<_> = nodes[i]
                 .animations
                 .iter()
@@ -804,7 +1042,29 @@ pub fn plan(
             change.files.extend(s.new_files(dir)?);
             s.name
         };
-        configure(mdl, spec, wire, number, &event, &name, still, &mut e);
+        let top = if spec.area.is_some() {
+            format!("pantograph{number}")
+        } else {
+            let nodes = mdl.nodes(0);
+            spec.nodes
+                .first()
+                .map(|i| leaf(&nodes[*i].node_path).to_string())
+                .unwrap_or_default()
+        };
+        configure(mdl, spec, wire, number, &event, &name, &top, still, &mut e);
+    } else if let (Some(p), true) = (
+        panto::config(mdl).and_then(|c| c.as_table()?.get("params")),
+        spec.rig.is_some_and(|r| r.moves),
+    ) {
+        for k in SETTINGS {
+            remove_field(&mut e, src, p, &format!("pantograph{number}{k}"));
+        }
+    }
+    if spec.state == State::Rigged {
+        change.notes.push(
+            "Its earlier meshes and animations stay in the mod, unused. Validate lists them."
+                .into(),
+        );
     }
     let made = files.finish();
     change.files.extend(made);
@@ -852,7 +1112,9 @@ fn settings(mdl: &Mdl) -> Option<&Table> {
     panto::config(mdl)?.as_table()?.get_table("params")
 }
 
-/// Split the pantograph's meshes in one LOD. Returns how many meshes were split.
+/// Split the pantograph's meshes in one LOD, and put them together again part by
+/// part under one node, so that the whole of it can be moved as one. Its shape at
+/// rest becomes the raised one. Returns how many parts besides the base came out.
 #[allow(clippy::too_many_arguments)]
 fn split_lod(
     mdl: &Mdl,
@@ -868,11 +1130,65 @@ fn split_lod(
 ) -> Result<usize, String> {
     let src = &mdl.file.src;
     let tables = lod_node_tables(mdl, lod);
-    let mut split = 0;
-    for (k, (i, bones)) in sorted(model, mdl, spec, lod).into_iter().enumerate() {
-        let m: &NodeMesh = &model.lods[lod][i];
-        let node: &Node = tables[m.node];
-        let t = node
+    let nodes = mdl.nodes(lod);
+    let sorted = sorted(model, mdl, spec, lod);
+    let none = |change: &mut Change| {
+        if lod > 0 {
+            change.notes.push(format!(
+                "LOD {lod} has no pantograph the editor can tell, so it's as it was."
+            ));
+        }
+        Ok(0)
+    };
+    let Some(top) = spec.nodes.iter().find_map(|i| twin(mdl, 0, *i, lod)) else {
+        return none(change);
+    };
+    if !sorted
+        .values()
+        .flatten()
+        .flatten()
+        .any(|b| Bone::MOVING.contains(b))
+    {
+        return none(change);
+    }
+    let world = world_of(mdl, lod, top);
+    let back = invert(&world)
+        .ok_or_else(|| format!("\"{}\" is scaled to nothing", leaf(&nodes[top].node_path)))?;
+    let pose = |z: f64, bone: Bone| {
+        if bone == Bone::Base {
+            return Ok(IDENTITY);
+        }
+        spec.linkage
+            .pose(z)
+            .and_then(|p| p.into_iter().find(|(b, _)| *b == bone))
+            .map(|(_, mv)| mv)
+            .ok_or("its arms don't reach every height between down and up")
+    };
+    // One part of it, raised, in the space of its top node.
+    let part = |bone: Bone| -> Result<(RawMesh, Vec<String>), String> {
+        if !sorted.values().flatten().flatten().any(|b| *b == bone) {
+            return Ok(Default::default());
+        }
+        let rest = pose(spec.high, bone)?;
+        let mut all = Vec::new();
+        for (i, bones) in &sorted {
+            let m: &NodeMesh = &model.lods[lod][*i];
+            let (mut raw, subs) = take(&m.raw, |s, t| bones[s][t] == bone);
+            if subs.is_empty() {
+                continue;
+            }
+            bake(&mut raw, &mat_mul(&back, &mat_mul(&rest, &m.world)));
+            let mats = subs
+                .iter()
+                .map(|s| m.materials.get(*s).cloned().unwrap_or_default())
+                .collect();
+            all.push((raw, mats));
+        }
+        Ok(join(all))
+    };
+    for i in sorted.keys() {
+        let m = &model.lods[lod][*i];
+        let t = tables[m.node]
             .as_table()
             .ok_or("the pantograph's part isn't readable")?;
         if t.get("skin").is_some() || t.get("skinMaterials").is_some() {
@@ -881,83 +1197,130 @@ fn split_lod(
                 leaf(&m.node_path)
             ));
         }
-        let back = invert(&m.world)
-            .ok_or_else(|| format!("\"{}\" is scaled to nothing", leaf(&m.node_path)))?;
-        // A move of the model, as this node has to make it.
-        let local = |mv: &[f64; 16]| mat_mul(&back, &mat_mul(mv, &m.world));
-        let nth = if k == 0 {
-            String::new()
-        } else {
-            format!("_{}", k + 1)
-        };
-        let mut children = Vec::new();
-        for bone in Bone::MOVING {
-            let (raw, subs) = take(&m.raw, |s, t| bones[s][t] == bone);
-            if subs.is_empty() {
-                continue;
-            }
-            let what = format!("pantograph{number}_{}", bone.name());
-            let mesh = files.mesh(&format!("{what}_lod{lod}"), &raw)?;
-            let move_at = |z: f64| {
-                spec.linkage
-                    .pose(z)
-                    .and_then(|p| p.into_iter().find(|(b, _)| *b == bone))
-                    .map(|(_, mv)| local(&mv))
-                    .ok_or("its arms don't reach every height between down and up")
-            };
-            let (transf, animations) = if moves {
-                let mut times = Vec::new();
-                let mut transfs = Vec::new();
-                for f in 0..=FRAMES {
-                    let share = f as f64 / FRAMES as f64;
-                    times.push(num(share * TIME));
-                    let z = spec.low + (spec.high - spec.low) * share;
-                    transfs.push(format!("\t\t{},\n", matrix(&move_at(z)?)));
-                }
-                let ani = format!(
-                    "function data()\nreturn {{\n\ttimes = {{ {}, }},\n\ttransfs = {{\n{}\t}},\n}}\nend\n",
-                    times.join(", "),
-                    transfs.concat()
-                );
-                let ani = files.add("ani", &what, vec![ani.into_bytes()]);
-                (
-                    IDENTITY,
-                    format!(
-                        ", animations = {{ {event} = {{ params = {{ id = {}, }}, type = \"FILE_REF\", }}, }}",
-                        quote(&ani)
-                    ),
-                )
-            } else {
-                (move_at(spec.high)?, String::new())
-            };
-            children.push(format!(
-                "{{ name = {}, mesh = {}, materials = {}, transf = {}{animations}, }}",
-                quote(&format!("{what}{nth}")),
-                quote(&mesh),
-                materials_of(&m.materials, &subs),
-                matrix(&transf)
-            ));
-        }
-        if children.is_empty() {
+    }
+
+    let mut children = Vec::new();
+    for bone in Bone::MOVING {
+        let (raw, mats) = part(bone)?;
+        if raw.submeshes.is_empty() {
             continue;
         }
-        split += 1;
-        let (raw, subs) = take(&m.raw, |s, t| bones[s][t] == Bone::Base);
-        if subs.is_empty() {
-            for f in ["mesh", "materials"] {
-                remove_field(e, src, node, f);
+        let what = format!("pantograph{number}_{}", bone.name());
+        let mesh = files.mesh(&format!("{what}_lod{lod}"), &raw)?;
+        let animations = if moves {
+            // From the raised shape, as the top node's space has it.
+            let from = invert(&mat_mul(&back, &mat_mul(&pose(spec.high, bone)?, &world)))
+                .ok_or("a part is scaled to nothing")?;
+            let mut times = Vec::new();
+            let mut transfs = Vec::new();
+            for f in 0..=FRAMES {
+                let share = f as f64 / FRAMES as f64;
+                times.push(num(share * TIME));
+                let z = spec.low + (spec.high - spec.low) * share;
+                let to = mat_mul(&back, &mat_mul(&pose(z, bone)?, &world));
+                transfs.push(format!("\t\t{},\n", matrix(&mat_mul(&to, &from))));
             }
-        } else {
-            let mesh = files.mesh(&format!("pantograph{number}_base_lod{lod}"), &raw)?;
-            set_field(e, src, node, "mesh", &quote(&mesh));
-            set_field(
-                e,
-                src,
-                node,
-                "materials",
-                &materials_of(&m.materials, &subs),
+            let ani = format!(
+                "function data()\nreturn {{\n\ttimes = {{ {}, }},\n\ttransfs = {{\n{}\t}},\n}}\nend\n",
+                times.join(", "),
+                transfs.concat()
             );
+            let ani = files.add("ani", &what, vec![ani.into_bytes()]);
+            format!(
+                ", animations = {{ {event} = {{ params = {{ id = {}, }}, type = \"FILE_REF\", }}, }}",
+                quote(&ani)
+            )
+        } else {
+            String::new()
+        };
+        children.push(format!(
+            "{{ name = {}, mesh = {}, materials = {}, transf = {}{animations}, }}",
+            quote(&what),
+            quote(&mesh),
+            material_list(&mats),
+            matrix(&IDENTITY)
+        ));
+    }
+    let made = children.len();
+    let (raw, mats) = part(Bone::Base)?;
+    let base = if raw.submeshes.is_empty() {
+        None
+    } else {
+        let mesh = files.mesh(&format!("pantograph{number}_base_lod{lod}"), &raw)?;
+        Some((quote(&mesh), material_list(&mats)))
+    };
+
+    // A mesh that is only partly the pantograph keeps the rest of it.
+    if spec.area.is_some() {
+        for (i, bones) in &sorted {
+            let m = &model.lods[lod][*i];
+            if bones.iter().flatten().all(|b| *b == Bone::Other) {
+                continue;
+            }
+            let (raw, subs) = take(&m.raw, |s, t| bones[s][t] == Bone::Other);
+            if subs.is_empty() {
+                for f in ["mesh", "materials"] {
+                    remove_field(e, src, tables[m.node], f);
+                }
+                continue;
+            }
+            let mesh = files.mesh(&format!("without_pantograph{number}_lod{lod}"), &raw)?;
+            let mats: Vec<String> = subs
+                .iter()
+                .map(|s| m.materials.get(*s).cloned().unwrap_or_default())
+                .collect();
+            set_field(e, src, tables[m.node], "mesh", &quote(&mesh));
+            set_field(e, src, tables[m.node], "materials", &material_list(&mats));
         }
+        let own = base.map_or_else(String::new, |(mesh, mats)| {
+            format!("mesh = {mesh}, materials = {mats}, ")
+        });
+        children = vec![format!(
+            "{{ name = \"pantograph{number}\", {own}transf = {}, children = {{ {}, }}, }}",
+            matrix(&IDENTITY),
+            children.join(", ")
+        )];
+    } else {
+        for i in sorted.keys() {
+            let n = model.lods[lod][*i].node;
+            if n != top && part_number(leaf(&nodes[n].node_path)).is_none() {
+                for f in ["mesh", "materials"] {
+                    remove_field(e, src, tables[n], f);
+                }
+            }
+        }
+        match base {
+            Some((mesh, mats)) => {
+                set_field(e, src, tables[top], "mesh", &mesh);
+                set_field(e, src, tables[top], "materials", &mats);
+            }
+            None => {
+                for f in ["mesh", "materials"] {
+                    remove_field(e, src, tables[top], f);
+                }
+            }
+        }
+    }
+
+    // The parts made the last time make way for these.
+    let old: Vec<usize> = there(mdl, &spec.nodes, lod)
+        .into_iter()
+        .filter(|i| part_number(leaf(&nodes[*i].node_path)).is_some())
+        .collect();
+    let mut in_place = false;
+    for i in old {
+        let span = tables[i].span;
+        if !in_place && nodes[i].parent == Some(top) {
+            e.replace(span, children.join(", "));
+            in_place = true;
+        } else {
+            remove_entry(e, src, span.start, span.end);
+        }
+    }
+    if !in_place {
+        let t = tables[top]
+            .as_table()
+            .ok_or("the pantograph's part isn't readable")?;
         match t.get("children") {
             Some(c) if c.as_table().is_some() => {
                 for t in &children {
@@ -970,18 +1333,18 @@ fn split_lod(
             None => insert_entry(
                 e,
                 src,
-                node,
+                tables[top],
                 &format!("children = {{ {}, }}", children.join(", ")),
             ),
         }
     }
-    if split == 0 && lod > 0 {
-        change.notes.push(format!(
-            "LOD {lod} has no pantograph the editor can tell, so it's as it was."
-        ));
-    }
-    Ok(split)
+    Ok(made)
 }
+
+/// The settings of one pantograph, each after `pantograph1` and so on.
+const SETTINGS: [&str; 9] = [
+    "Event", "High", "Joints", "Low", "Node", "Offset", "Time", "When", "Wire",
+];
 
 /// Name the script and its settings in the model.
 #[allow(clippy::too_many_arguments)]
@@ -992,6 +1355,7 @@ fn configure(
     number: usize,
     event: &str,
     script: &str,
+    top: &str,
     still: usize,
     e: &mut Edits,
 ) {
@@ -1000,10 +1364,17 @@ fn configure(
         State::Animated { time, .. } => time,
         _ => TIME,
     };
+    let joints = spec
+        .linkage
+        .moved_to(spec.high)
+        .filter(|_| !matches!(spec.state, State::Animated { .. }))
+        .map_or_else(String::new, |l| l.text());
     let values = [
         ("Event", quote(event)),
         ("High", num(round(spec.high))),
+        ("Joints", quote(&joints)),
         ("Low", num(round(spec.low))),
+        ("Node", quote(top)),
         ("Offset", num(round(spec.linkage.head[0]))),
         ("Time", num(time)),
         ("When", quote(spec.when.word())),
@@ -1023,7 +1394,11 @@ fn configure(
         match t.and_then(|t| t.get("params")) {
             Some(p) if p.as_table().is_some() => {
                 for (k, v) in &values {
-                    insert_entry(e, src, p, &format!("{k} = {v}"));
+                    if p.as_table().is_some_and(|t| t.get(k).is_some()) {
+                        set_field(e, src, p, k, v);
+                    } else {
+                        insert_entry(e, src, p, &format!("{k} = {v}"));
+                    }
                 }
             }
             _ => set_field(e, src, c, "params", &format!("{{ {list}, }}")),

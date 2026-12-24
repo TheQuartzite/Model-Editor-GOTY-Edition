@@ -7,6 +7,20 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.5.48 (2026-12-24)
+
+- **Changed · Pantographs · A shorter panel.** What it does in game, whether it touches the wire, and Try it at the bottom. The numbers are out of the way under Other heights.
+- **New · Pantographs · Correct the arms by clicking.** Shows the pantograph from the side in colours. Click the pin a joint turns on, or put a loose piece on another arm.
+- **New · Pantographs · Change one that's saved.** Open the panel again to play a pantograph you set up before, or to correct it.
+- **Fixed · Pantographs · Arms that stay together.** Joints are found from the arms, loose pieces are no longer torn in two, thin rods keep to their ends, and the arms fold flat.
+- **Fixed · Pantographs · At the wire when nothing moves it.** A saved pantograph stood as it was modelled, often too high. It now stands at the wire. Save older ones again.
+
+## 0.5.46 (2026-12-24)
+
+- **New · Port a mod · Turn TPF1 and TPF2 trains into a TPF3 mod.** File › Port a mod reads a folder or ZIP and writes the vehicles you tick, with their train sets, into your staging area.
+- **New · Port a mod · Leaves out what isn't needed.** Unused files, extra copies of identical files and copies of the game's dirt textures stay behind. The old mod isn't changed.
+- **New · Port a mod · A list of what's left to do.** Names each missing part, texture or sound and opens the tool for it. Ported trains are not yet tried in the game.
+
 ## 0.5.45 (2026-12-24)
 
 - **New · Import FBX · Turn an .fbx into a new model.** File › Import FBX makes the meshes, LODs, materials, textures, animations, lights and seats from a file exported by Blender.

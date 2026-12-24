@@ -2,10 +2,11 @@
 //! the GPU texture that shows it.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, Vec2};
 use image::RgbaImage;
+use rayon::prelude::*;
 
 use crate::document::{DocState, composite_region};
 use crate::history::History;
@@ -103,12 +104,16 @@ pub struct Doc {
     texture: Option<TextureHandle>,
     /// Region of the display that needs recompositing; exclusive end.
     dirty: Option<(u32, u32, u32, u32)>,
-    outline: (usize, Arc<Vec<[(f32, f32); 2]>>),
+    outline: (Weak<Mask>, Arc<Vec<[(f32, f32); 2]>>),
+    /// The outline as drawn on the screen, and where that was.
+    pub outline_mesh: Option<(crate::canvas::OutlineAt, Arc<egui::Mesh>)>,
     /// The bounds of the selection they were last worked out for.
     bounds: Option<(Arc<Mask>, Option<Area>)>,
     pub thumbs_dirty: bool,
     pub thumb: Option<TextureHandle>,
     pub layer_thumbs: Vec<TextureHandle>,
+    /// The pixels each layer thumbnail was made from.
+    layer_thumbs_of: Vec<Weak<RgbaImage>>,
     /// Unique per open image, so the wrapped view knows when you switch tabs.
     pub key: u64,
     /// Region recomposited since the wrapped view last took it; exclusive end.
@@ -139,11 +144,13 @@ impl Doc {
             composite: RgbaImage::new(w, h),
             texture: None,
             dirty: Some((0, 0, w, h)),
-            outline: (0, Arc::new(Vec::new())),
+            outline: (Weak::new(), Arc::new(Vec::new())),
+            outline_mesh: None,
             bounds: None,
             thumbs_dirty: true,
             thumb: None,
             layer_thumbs: Vec::new(),
+            layer_thumbs_of: Vec::new(),
             key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             wrap_dirty: None,
         }
@@ -297,27 +304,27 @@ impl Doc {
 
     fn display_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> ColorImage {
         let (rw, rh) = ((x1 - x0) as usize, (y1 - y0) as usize);
-        let mut buf = Vec::with_capacity(rw * rh * 4);
         let src = self.composite.as_raw();
         let w = self.composite.width() as usize;
-        for y in y0 as usize..y1 as usize {
-            let row = &src[(y * w + x0 as usize) * 4..(y * w + x1 as usize) * 4];
-            match self.channel_view {
-                ChannelView::All => buf.extend_from_slice(row),
-                ChannelView::Rgb => {
-                    for p in row.chunks_exact(4) {
-                        buf.extend_from_slice(&[p[0], p[1], p[2], 255]);
-                    }
+        let view = self.channel_view;
+        let mut pixels = vec![egui::Color32::TRANSPARENT; rw * rh];
+        pixels
+            .par_chunks_mut(rw.max(1))
+            .enumerate()
+            .for_each(|(row, out)| {
+                let y = y0 as usize + row;
+                let line = &src[(y * w + x0 as usize) * 4..(y * w + x1 as usize) * 4];
+                for (o, p) in out.iter_mut().zip(line.chunks_exact(4)) {
+                    *o = match view {
+                        ChannelView::All => {
+                            egui::Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])
+                        }
+                        ChannelView::Rgb => egui::Color32::from_rgb(p[0], p[1], p[2]),
+                        v => egui::Color32::from_gray(p[v.channel().unwrap()]),
+                    };
                 }
-                v => {
-                    let c = v.channel().unwrap();
-                    for p in row.chunks_exact(4) {
-                        buf.extend_from_slice(&[p[c], p[c], p[c], 255]);
-                    }
-                }
-            }
-        }
-        ColorImage::from_rgba_unmultiplied([rw, rh], &buf)
+            });
+        ColorImage::new([rw, rh], pixels)
     }
 
     /// Selection outline segments in image coordinates, cached per selection.
@@ -325,8 +332,8 @@ impl Doc {
         match &self.state.selection {
             None => Arc::new(Vec::new()),
             Some(m) => {
-                let key = Arc::as_ptr(m) as usize;
-                if self.outline.0 != key {
+                let key = Arc::downgrade(m);
+                if !self.outline.0.ptr_eq(&key) {
                     self.outline = (key, Arc::new(m.outline()));
                 }
                 self.outline.1.clone()
@@ -369,21 +376,37 @@ impl Doc {
                 ((w as f32 * s) as u32).max(1),
                 ((h as f32 * s) as u32).max(1),
             );
-            let t = image::imageops::thumbnail(img, tw, th);
-            ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], t.as_raw())
+            shrunk(img, tw, th)
         };
-        let flat = self.state.flatten();
-        let img = make(&flat, 48);
+        // The canvas has the layers put together already, unless a change is
+        // still waiting to be drawn.
+        let ready = self.dirty.is_none()
+            && self.composite.dimensions() == (self.state.width, self.state.height);
+        let img = if ready {
+            make(&self.composite, 48)
+        } else {
+            make(&self.state.flatten(), 48)
+        };
         match &mut self.thumb {
             Some(t) => t.set(img, TextureOptions::LINEAR),
             None => self.thumb = Some(ctx.load_texture("tab-thumb", img, TextureOptions::LINEAR)),
         }
-        self.layer_thumbs = self
-            .state
-            .layers
-            .iter()
-            .map(|l| ctx.load_texture("layer-thumb", make(&l.pixels, 40), TextureOptions::LINEAR))
+        // Most changes touch one layer; the others keep their thumbnails.
+        let old: Vec<_> = std::mem::take(&mut self.layer_thumbs_of)
+            .into_iter()
+            .zip(std::mem::take(&mut self.layer_thumbs))
             .collect();
+        for l in &self.state.layers {
+            let of = Arc::downgrade(&l.pixels);
+            let kept = old.iter().find(|(o, _)| o.ptr_eq(&of));
+            self.layer_thumbs.push(match kept {
+                Some((_, t)) => t.clone(),
+                None => {
+                    ctx.load_texture("layer-thumb", make(&l.pixels, 40), TextureOptions::LINEAR)
+                }
+            });
+            self.layer_thumbs_of.push(of);
+        }
     }
 
     pub fn image_to_screen(&self, canvas_min: egui::Pos2, p: (f32, f32)) -> egui::Pos2 {
@@ -418,6 +441,62 @@ impl Doc {
         let k = z / self.view.zoom;
         self.view.offset = anchor - (anchor - self.view.offset) * k;
         self.view.zoom = z;
+    }
+}
+
+/// `img` shrunk to `tw` × `th`. Each pixel is the average of the ones it stands for,
+/// or of up to 16 × 16 of them spread evenly when it stands for more.
+fn shrunk(img: &RgbaImage, tw: u32, th: u32) -> ColorImage {
+    let (w, h) = img.dimensions();
+    let src = img.as_raw();
+    let span = |i: u32, small: u32, big: u32| {
+        let at = |i: u32| (i as u64 * big as u64 / small as u64) as u32;
+        let from = at(i).min(big.saturating_sub(1));
+        let to = at(i + 1).clamp(from + 1, big.max(1));
+        (from..to).step_by(((to - from) / 16).max(1) as usize)
+    };
+    let pixels = (0..th * tw)
+        .into_par_iter()
+        .map(|i| {
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for y in span(i / tw, th, h) {
+                for x in span(i % tw, tw, w) {
+                    let at = (y as usize * w as usize + x as usize) * 4;
+                    for (s, v) in sum.iter_mut().zip(&src[at..at + 4]) {
+                        *s += *v as u32;
+                    }
+                    n += 1;
+                }
+            }
+            let [r, g, b, a] = sum.map(|s| ((s + n / 2) / n) as u8);
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+        })
+        .collect();
+    ColorImage::new([tw as usize, th as usize], pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnails_average_what_they_stand_for() {
+        // Left half black, right half white, at sizes that don't divide evenly.
+        for (w, h, tw, th) in [(100, 40, 4, 2), (4097, 33, 40, 1), (3, 3, 2, 2), (2, 2, 4, 4)] {
+            let img = RgbaImage::from_fn(w, h, |x, _| {
+                let v = if x < w / 2 { 0 } else { 255 };
+                image::Rgba([v, v, v, 255])
+            });
+            let t = shrunk(&img, tw, th);
+            assert_eq!(t.size, [tw as usize, th as usize]);
+            assert_eq!(t.pixels[0], egui::Color32::BLACK, "{w}x{h}");
+            assert_eq!(*t.pixels.last().unwrap(), egui::Color32::WHITE, "{w}x{h}");
+        }
+        let grey = RgbaImage::from_fn(8, 8, |x, y| {
+            let v = if (x + y) % 2 == 0 { 0 } else { 200 };
+            image::Rgba([v, v, v, 255])
+        });
+        assert_eq!(shrunk(&grey, 1, 1).pixels, [egui::Color32::from_gray(100)]);
     }
 }
 

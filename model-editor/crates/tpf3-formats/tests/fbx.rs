@@ -146,7 +146,7 @@ fn world_box(raw: &RawMesh, world: &[f64; 16]) -> ([f64; 3], [f64; 3], bool) {
     let mut outward = true;
     for s in &raw.submeshes {
         let (ps, ns) = (s.get("position").unwrap(), s.get("normal").unwrap());
-        for (t, n) in ps.chunks_exact(3).zip(ns.chunks_exact(3)) {
+        for (t, n) in ps.as_chunks::<3>().0.iter().zip(ns.as_chunks::<3>().0) {
             let [a, b, c] = [0, 1, 2].map(|i| apply(world, get("position", t[i])));
             let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
             let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

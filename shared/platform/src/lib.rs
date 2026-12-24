@@ -52,6 +52,25 @@ pub fn cache_dir() -> Option<PathBuf> {
     base("LOCALAPPDATA", "XDG_CACHE_HOME", ".cache")
 }
 
+/// The model editor's folder inside `base` (one of the three above).
+///
+/// Up to 0.5.36 it was called `tf3-model-editor`. That folder is renamed the first
+/// time it's asked for. If it can't be renamed now (on Windows, while an older
+/// version still has a file in it open), it stays in use and nothing is lost.
+pub fn model_editor_dir(base: &Path) -> PathBuf {
+    let new = base.join(MODEL_EDITOR);
+    let old = base.join(MODEL_EDITOR_OLD);
+    if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_err() && !new.exists() {
+        return old;
+    }
+    new
+}
+
+/// The name of the model editor's folders.
+pub const MODEL_EDITOR: &str = "tpf3-model-editor";
+/// Their name up to 0.5.36.
+pub const MODEL_EDITOR_OLD: &str = "tf3-model-editor";
+
 /// Opens a file or folder with the desktop's default app (works inside Flatpak).
 pub fn open(path: &Path) {
     // Paths put together from content paths mix "/" and "\"; Windows' shell
@@ -94,4 +113,54 @@ fn launch(what: &OsStr) {
 fn wide(s: &OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     s.encode_wide().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty folder of this test's own.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("platform-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn takes_over_the_old_model_editor_folder() {
+        let base = scratch("takes-over");
+        let old = base.join(MODEL_EDITOR_OLD);
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("config.json"), "{}").unwrap();
+        let dir = model_editor_dir(&base);
+        assert_eq!(dir, base.join(MODEL_EDITOR));
+        assert!(dir.join("config.json").is_file());
+        assert!(!old.exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn leaves_the_old_folder_alone_when_there_is_a_new_one() {
+        let base = scratch("leaves");
+        for (name, text) in [(MODEL_EDITOR_OLD, "old"), (MODEL_EDITOR, "new")] {
+            std::fs::create_dir(base.join(name)).unwrap();
+            std::fs::write(base.join(name).join("config.json"), text).unwrap();
+        }
+        let dir = model_editor_dir(&base);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.json")).unwrap(),
+            "new"
+        );
+        assert!(base.join(MODEL_EDITOR_OLD).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn creates_nothing_by_itself() {
+        let base = scratch("nothing");
+        assert_eq!(model_editor_dir(&base), base.join(MODEL_EDITOR));
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

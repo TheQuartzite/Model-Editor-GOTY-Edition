@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "crashlog"
-version = "0.5.35"
+version = "0.5.37"
 dependencies = [
  "platform",
  "tempfile",
@@ -2743,50 +2743,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tf3-formats"
-version = "0.5.35"
-dependencies = [
- "bcdec_rs",
- "image",
- "platform",
- "serde",
- "serde_json",
- "tempfile",
- "texpresso",
- "zip",
-]
-
-[[package]]
-name = "tf3-model-editor"
-version = "0.5.35"
-dependencies = [
- "ab_glyph",
- "blueprint",
- "crashlog",
- "desktop-entry",
- "eframe",
- "platform",
- "regex-lite",
- "rfd",
- "serde",
- "serde_json",
- "tempfile",
- "tf3-formats",
- "updater",
- "winresource",
-]
-
-[[package]]
-name = "tf3me"
-version = "0.5.35"
-dependencies = [
- "clap",
- "crashlog",
- "platform",
- "tf3-formats",
-]
-
-[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2939,6 +2895,50 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "tpf3-formats"
+version = "0.5.37"
+dependencies = [
+ "bcdec_rs",
+ "image",
+ "platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "texpresso",
+ "zip",
+]
+
+[[package]]
+name = "tpf3-model-editor"
+version = "0.5.37"
+dependencies = [
+ "ab_glyph",
+ "blueprint",
+ "crashlog",
+ "desktop-entry",
+ "eframe",
+ "platform",
+ "regex-lite",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tpf3-formats",
+ "updater",
+ "winresource",
+]
+
+[[package]]
+name = "tpf3me"
+version = "0.5.37"
+dependencies = [
+ "clap",
+ "crashlog",
+ "platform",
+ "tpf3-formats",
+]
 
 [[package]]
 name = "tracing"

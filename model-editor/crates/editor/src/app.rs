@@ -1,16 +1,16 @@
-//! The main window, laid out like TF2's model editor: menu and big action buttons
+//! The main window, laid out like TPF2's model editor: menu and big action buttons
 //! along the top, the model tree on the left, details in the middle, problems at
 //! the bottom.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
-use tf3_formats::fileops::{self, Op};
-use tf3_formats::mdl::Mdl;
-use tf3_formats::mtl::{friendly_map_name, Mtl};
-use tf3_formats::path::{ResPath, Resolved, Scope};
-use tf3_formats::validate::{validate, Report, Severity};
-use tf3_formats::workspace::{Location, Workspace};
+use tpf3_formats::fileops::{self, Op};
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::mtl::{friendly_map_name, Mtl};
+use tpf3_formats::path::{ResPath, Resolved, Scope};
+use tpf3_formats::validate::{validate, Report, Severity};
+use tpf3_formats::workspace::{Location, Workspace};
 
 use crate::commands::Cmd;
 use crate::config::{self, Config};
@@ -150,7 +150,7 @@ pub struct App {
     /// Background check for missing dependencies of the open mod: (mod folder, result).
     dep_check: Option<(
         PathBuf,
-        Option<std::sync::mpsc::Receiver<Vec<tf3_formats::deps::Dependency>>>,
+        Option<std::sync::mpsc::Receiver<Vec<tpf3_formats::deps::Dependency>>>,
     )>,
     status: String,
     crash_banner: Option<PathBuf>,
@@ -250,9 +250,9 @@ impl App {
             viewport: Viewport::new(cc.gl.clone()),
             updates: updater::ui::Updates::new(
                 &cc.egui_ctx,
-                "TF3 model editor",
+                "TPF3 model editor",
                 "model-editor",
-                "TF3-Model-Editor-",
+                "TPF3-Model-Editor-",
                 env!("CARGO_PKG_VERSION"),
             ),
             first_start: None,
@@ -352,7 +352,7 @@ impl App {
         self.mod_names
             .borrow_mut()
             .entry(root.to_path_buf())
-            .or_insert_with(|| tf3_formats::modio::display_name(root))
+            .or_insert_with(|| tpf3_formats::modio::display_name(root))
             .clone()
     }
 
@@ -380,7 +380,7 @@ impl App {
             }
             Cmd::OpenModel => {
                 if let Some(f) = rfd::FileDialog::new()
-                    .add_filter("TF3 model or multiple unit", &["mdl", "lua"])
+                    .add_filter("TPF3 model or multiple unit", &["mdl", "lua"])
                     .pick_file()
                 {
                     self.open_path(&f);
@@ -506,7 +506,7 @@ impl App {
             crashlog::set_open_files(vec![path.to_path_buf()]);
             return;
         }
-        if tf3_formats::mu::is_mu_file(path) {
+        if tpf3_formats::mu::is_mu_file(path) {
             self.open_unit(path);
             return;
         }
@@ -724,9 +724,9 @@ impl App {
         let find_hint = Cmd::CommandMenu.shortcut_text(b);
         egui::Panel::top("menu").frame(theme::chrome_frame()).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                theme::tag(ui, "brand", 0, "TF3", theme::p().accent);
+                theme::tag(ui, "brand", 0, "TPF3", theme::p().accent);
                 ui.label(
-                    RichText::new("TF3 Model Editor")
+                    RichText::new("TPF3 Model Editor")
                         .family(theme::semibold())
                         .color(theme::p().text),
                 );
@@ -806,11 +806,11 @@ impl App {
                     if other(ui, ToolIcon::Refresh, "Check for updates…", about) {
                         check_updates = true;
                     }
-                    theme::menu_note(ui, format!("TF3 model editor {}", env!("CARGO_PKG_VERSION")));
+                    theme::menu_note(ui, format!("TPF3 model editor {}", env!("CARGO_PKG_VERSION")));
                 });
                 let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
                 tour::mark(ui.ctx(), "menus", egui::Rect::from_min_max(menus, end).expand(4.0));
-                // TF2's big action buttons, top right.
+                // TPF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     theme::button_group(ui, |ui| {
                     let r = theme::button(ui, "Screenshot");
@@ -909,7 +909,7 @@ if theme::button(ui, "Open log").clicked() {
                 if self.menu_banner {
                     ui.horizontal(|ui| {
                         ui.label(
-                            "Add TF3 Model Editor to your app menu, with its own icon in the launcher and taskbar?",
+                            "Add TPF3 Model Editor to your app menu, with its own icon in the launcher and taskbar?",
                         );
                         if theme::primary(ui, "Add to app menu").clicked() {
                             self.add_to_app_menu();
@@ -1704,7 +1704,7 @@ if theme::button(ui, "Add mods folder…")
             .as_deref()
             .is_none_or(|r| !path.starts_with(r))
         {
-            self.mod_root = tf3_formats::scene::mod_root_of(path);
+            self.mod_root = tpf3_formats::scene::mod_root_of(path);
             self.refresh_workspace();
         }
         match UnitEditor::open(&self.ws, path, self.unit_read_only(path)) {
@@ -1760,7 +1760,7 @@ if theme::button(ui, "Add mods folder…")
                 else {
                     return;
                 };
-                if !tf3_formats::mu::is_mu_file(&f) {
+                if !tpf3_formats::mu::is_mu_file(&f) {
                     let name = f
                         .file_name()
                         .map(|n| n.to_string_lossy().trim_end_matches(".lua").to_string())
@@ -1990,8 +1990,8 @@ if theme::button(ui, "Rename…")
         if !facts.is_empty() {
             ui.label(facts.join(" · "));
         }
-        if !mdl.is_tf3() {
-            ui.colored_label(theme::p().warn, "TF2 format (no version = 2)");
+        if !mdl.is_tpf3() {
+            ui.colored_label(theme::p().warn, "TPF2 format (no version = 2)");
         }
         let meshes = mdl.mesh_refs();
         let mats = mdl.material_refs();
@@ -2163,7 +2163,7 @@ if theme::button(ui, "Rename…")
             if self.model.is_none() && self.unit.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    ui.heading("TF3 Model Editor");
+                    ui.heading("TPF3 Model Editor");
                     ui.label("Open a model with Ctrl+O, or repaint a vehicle with the Livery Wizard (Ctrl+L).");
                     ui.label("Press Ctrl+K to search every command.");
                 });
@@ -2557,7 +2557,7 @@ if theme::button(ui, "Rename…")
     /// Open the Mod details window for the mod in `root`.
     fn open_mod_details(&mut self, root: &Path) {
         if self.is_hub_mod(root)
-            || tf3_formats::write::is_protected(root, &self.cfg.protected_dirs())
+            || tpf3_formats::write::is_protected(root, &self.cfg.protected_dirs())
         {
             self.status = "This mod is in the game or Mod Hub folder, which the editor never writes to. Copy it somewhere editable first.".into();
             return;
@@ -2872,7 +2872,7 @@ if theme::button(ui, "Rename…")
             .protected_dirs()
             .iter()
             .any(|d| file.starts_with(d))
-            || file.starts_with(tf3_formats::archive::cache_dir())
+            || file.starts_with(tpf3_formats::archive::cache_dir())
             || self.mod_root.as_deref().is_some_and(|r| self.is_hub_mod(r));
         protected.then(|| {
             "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then make its icons there."
@@ -2940,9 +2940,9 @@ if theme::button(ui, "Rename…")
             self.status = "The material changed since the swap, so Undo was skipped (the editor's backups still have the old one).".into();
             return;
         }
-        let mut plan = tf3_formats::write::WritePlan::new();
+        let mut plan = tpf3_formats::write::WritePlan::new();
         plan.add(file.clone(), s.before.into_bytes());
-        match plan.commit(&tf3_formats::write::CommitOptions {
+        match plan.commit(&tpf3_formats::write::CommitOptions {
             allow_overwrite: true,
             backup_dir: Some(config::backup_dir()),
             protected: self.cfg.protected_dirs(),
@@ -3496,7 +3496,7 @@ fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
                         let file = rp.as_ref().zip(at.as_ref()).and_then(|(rp, r)| {
                             match ws.locate(r) {
                                 Location::Found(f) => Some(f),
-                                // Old TF2 paths and Windows-style mixed case.
+                                // Old TPF2 paths and Windows-style mixed case.
                                 _ => ws
                                     .locate_loosely(r, (!rp.absolute).then_some(rp.path.as_str()))
                                     .map(|(f, _)| f),
@@ -3665,8 +3665,8 @@ impl App {
             let hub_dirs = self.cfg.hub_dirs.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let hub = tf3_formats::deps::hub_index(&hub_dirs);
-                let _ = tx.send(tf3_formats::deps::find(&ws, &hub));
+                let hub = tpf3_formats::deps::hub_index(&hub_dirs);
+                let _ = tx.send(tpf3_formats::deps::find(&ws, &hub));
             });
             self.dep_check = Some((root, Some(rx)));
             return;
@@ -3717,11 +3717,11 @@ impl App {
         match w.show(ctx, &self.ws, &self.cfg) {
             DepsEvent::None => {}
             DepsEvent::Close => self.deps = None,
-            DepsEvent::Locate(p) => match tf3_formats::workspace::ModFolder::new(&p).mod_id() {
+            DepsEvent::Locate(p) => match tpf3_formats::workspace::ModFolder::new(&p).mod_id() {
                 Some(id) => {
                     self.cfg.extra_mods.retain(|r| {
                         r != &p
-                            && tf3_formats::workspace::ModFolder::new(r)
+                            && tpf3_formats::workspace::ModFolder::new(r)
                                 .mod_id()
                                 .as_deref()
                                 != Some(id.as_str())

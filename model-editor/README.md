@@ -1,8 +1,8 @@
-# TF3 model editor
+# TPF3 model editor
 
 A personal model editor for Transport Fever 3 reskins, built for Linux (Bazzite, Wayland) and Windows.
 The goal is to turn "I want this vehicle in a new livery" into a few clicks, with every
-file TF3 needs written correctly the first time. TF3's official Model Editor stays
+file TPF3 needs written correctly the first time. TPF3's official Model Editor stays
 installed alongside; nothing here replaces or touches it.
 
 ## Status
@@ -10,10 +10,10 @@ installed alongside; nothing here replaces or touches it.
 | Phase | What | State |
 |---|---|---|
 | 1 | Read/write `.mdl`, `.mtl`, `mod.json`; validator that lists every problem | done |
-| 2 | Livery Wizard, path picker, safe save with preview + confirm, TF2-style window, Flatpak | done |
+| 2 | Livery Wizard, path picker, safe save with preview + confirm, TPF2-style window, Flatpak | done |
 | 3 | 3D preview of the whole model, textured, with live reload | done (age/colour sliders still to come) |
 | 4 | Automatic icons (`_store`, `_icon_small`, `_icon20` and recolour masks) | done (sizes from the base game's icons; check in game) |
-| 5 | TF2 comforts (overlays, reference model, templates, batch edits) | |
+| 5 | TPF2 comforts (overlays, reference model, templates, batch edits) | |
 | 6 | Optional: FBX import, animations | |
 
 ![Main window](docs/screenshots/main-window.png)
@@ -32,7 +32,7 @@ uses the `org.flatpak.Builder` Flatpak instead (`flatpak install flathub org.fla
 The app can read and write anywhere in your home folder, which covers mods, the
 Steam library and your art files. It never writes inside the game folder.
 
-To run without Flatpak: `cargo run --release -p tf3-model-editor`.
+To run without Flatpak: `cargo run --release -p tpf3-model-editor`.
 
 ## Install (AppImage)
 
@@ -47,6 +47,13 @@ entry at the AppImage you ran, so an update that renames the file keeps working.
 AppImageLauncher) already added the AppImage, the editor sees that and leaves it
 alone.
 
+The editor was called TF3 Model Editor up to 0.5.36. Its settings, crash log, backup
+and cache folders are renamed from `tf3-model-editor` to `tpf3-model-editor` the first
+time 0.5.37 or later starts. The app id (`io.github.thequartzite.TF3ModelEditor`) keeps
+the old name: menu entries, pinned icons and Flatpak installs are tied to it. Releases
+also carry the same files under the old `TF3-Model-Editor` name, because older copies
+look for it when they update.
+
 The icon is `flatpak/io.github.thequartzite.TF3ModelEditor.svg`. After changing it,
 re-render the PNG sizes with
 `node packaging/icons/render-icons.js model-editor/flatpak/io.github.thequartzite.TF3ModelEditor.svg model-editor/crates/editor/assets/icon`
@@ -54,17 +61,17 @@ from the repo root.
 
 ## Windows
 
-Download `TF3-Model-Editor.exe` from the Releases page and run it; see the
+Download `TPF3-Model-Editor.exe` from the Releases page and run it; see the
 [main README](../README.md#download) for the first start. Differences from Linux:
 
-- Settings are in `%APPDATA%\tf3-model-editor`; crash logs, backups, autosaves and
-  unpacked game archives in `%LOCALAPPDATA%\tf3-model-editor`.
+- Settings are in `%APPDATA%\tpf3-model-editor`; crash logs, backups, autosaves and
+  unpacked game archives in `%LOCALAPPDATA%\tpf3-model-editor`.
 - The game is found in every Steam library, and where GOG and Epic install by default.
 - For **Art app command** in Settings, **Browse…** picks the program, e.g. `Malen.org.exe`.
 - An update can't overwrite the running program, so the old one waits as
-  `TF3-Model-Editor.exe.old` until the next start.
-- The `tf3me` command line tool isn't in the download; build it with
-  `cargo build --release -p tf3me`.
+  `TPF3-Model-Editor.exe.old` until the next start.
+- The `tpf3me` command line tool isn't in the download; build it with
+  `cargo build --release -p tpf3me`.
 
 To build the `.exe` yourself: `packaging/windows/build-exe.sh model-editor` in Git Bash.
 
@@ -87,7 +94,7 @@ The game ships the base game, the DLCs and mods it has cooked with `content/` pa
 into `.zip` archives. The editor reads inside them: packed vehicles show up in the
 Livery Wizard, and the 3D preview finds packed meshes, materials and textures. The
 first time a packed file is needed, its whole archive is unpacked once into
-`~/.cache/tf3-model-editor/unpacked/` (unpacked again if the game updates it). That
+`~/.cache/tpf3-model-editor/unpacked/` (unpacked again if the game updates it). That
 folder is only a cache and can be deleted at any time. The game folder is never
 written to.
 
@@ -129,15 +136,15 @@ Afterwards the new model opens and the mod is validated. Press **Screenshot** to
 its in-game icons (see [In-game icons](#in-game-icons)).
 
 The wizard's form is autosaved every few seconds. If the editor closes or crashes,
-the next start offers to resume it. `tf3-model-editor --wizard` opens it directly.
+the next start offers to resume it. `tpf3-model-editor --wizard` opens it directly.
 
 ![Livery Wizard, textures step](docs/screenshots/livery-wizard-textures.png)
 ![Livery Wizard, review step](docs/screenshots/livery-wizard-review.png)
 
 ## Mods from the Mod Hub (mod.io)
 
-File → Mod Hub mods, or Ctrl+Shift+M (`tf3-model-editor --hub` opens it directly).
-Lists every mod you've subscribed to in TF3's in-game Mod Hub, with its vehicles.
+File → Mod Hub mods, or Ctrl+Shift+M (`tpf3-model-editor --hub` opens it directly).
+Lists every mod you've subscribed to in TPF3's in-game Mod Hub, with its vehicles.
 
 - **Open** shows a vehicle in the 3D preview and model tree, straight from the Mod Hub folder.
 - **Repaint…** starts the Livery Wizard on it. The repaint depends on the Mod Hub
@@ -151,7 +158,7 @@ Lists every mod you've subscribed to in TF3's in-game Mod Hub, with its vehicles
   `…/3493540/local/staging_area`, your mods folders and the folders you used last) and
   the window shows the exact folder the copy will be, before you press **Copy**.
   Nothing is chosen for you; the folder you pick is remembered for next time and
-  added to the editor's mods folders. TF3 only loads mods from its mods folder
+  added to the editor's mods folders. TPF3 only loads mods from its mods folder
   (`…/Steam/userdata/<account>/3493540/local/mods`). By default the copy gets a new mod id (`<id>_local`) and every
   `<id>::` path inside it is changed to match, so it can be on in game next to
   the original. **Keep original** keeps the id instead; then turn the Mod Hub
@@ -166,13 +173,13 @@ it in Settings):
 
 | Setup | Folder |
 |---|---|
-| Native Linux (TF3 wiki) | `~/mod.io/common/10640/mods/` |
+| Native Linux (TPF3 wiki) | `~/mod.io/common/10640/mods/` |
 | Older mod.io layout | `~/mod.io/10640/mods/` or `~/.local/share/mod.io/10640/mods/` |
 | Flatpak Steam | the same under `~/.var/app/com.valvesoftware.Steam/` |
 | Windows | `C:\Users\Public\mod.io\10640\mods\` |
 | Windows build under Proton | `…/steamapps/compatdata/3493540/pfx/drive_c/users/Public/mod.io/10640/mods/` |
 
-10640 is TF3's id on mod.io. Each mod sits in a folder named by its mod.io id; the
+10640 is TPF3's id on mod.io. Each mod sits in a folder named by its mod.io id; the
 editor finds `mod.json` in it or one or two folders down. Your own mods folder is
 found too, when none is set: `~/.local/share/Steam/userdata/<account>/3493540/local/mods`
 (on Windows, the same under the Steam folder, or `%APPDATA%\Transport Fever 3\mods` for GOG and Epic).
@@ -184,9 +191,9 @@ same id in your own mods folder, that one is used.
 From the command line:
 
 ```sh
-tf3me hub                          # list Mod Hub mods and where they are
-tf3me hub port 5123456 --to ~/my_mods   # copy one (by mod.io id or modId) into ~/my_mods
-tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
+tpf3me hub                          # list Mod Hub mods and where they are
+tpf3me hub port 5123456 --to ~/my_mods   # copy one (by mod.io id or modId) into ~/my_mods
+tpf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
 ```
 
 `--mods` on `validate` and `scene` accepts the Mod Hub folder as well.
@@ -196,9 +203,9 @@ tf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
 ## Dependencies and export
 
 Tools → **Dependencies…** (Ctrl+Shift+D) and **Export mod…** (Ctrl+Shift+E) open the
-same window (`tf3-model-editor <mod> --deps` or `--export` opens it directly).
+same window (`tpf3-model-editor <mod> --deps` or `--export` opens it directly).
 
-**Dependencies.** TF3 mods don't overlay each other: a mod uses another one's files
+**Dependencies.** TPF3 mods don't overlay each other: a mod uses another one's files
 only through paths like `other_mod::/vehicle/x.mdl`. The editor finds every mod the
 open mod needs, from three places:
 
@@ -297,17 +304,17 @@ drop the pixels their alpha switches off.
   collider, seat, entrance, light source and particle locators, waterline and
   vertex normals. *Graphics*: ambient occlusion, ground shadow and anti-aliasing
   (2×/4×/8×, after a restart; if the driver refuses it the editor opens without).
-  These are saved in `~/.config/tf3-model-editor/view.json`. Not there yet: cargo
+  These are saved in `~/.config/tpf3-model-editor/view.json`. Not there yet: cargo
   bays and slots, axles/wheels, bogies and tangents.
 - **Lights:** light parts (materials of an `EMISSIVE` type, such as the base
   game's `vehicle/<type>/emissive/*.mtl`) glow in their colour. A Lights row has a
   switch for each kind the model has: headlights, tail lights, brake lights,
   blinkers (they blink), interior and other. **Night** darkens everything else
   so the lights stand out. Interior lighting brightens surfaces whose material
-  has the interior bit (32) in `light_receiver.lightMask`. TF3 doesn't say which
+  has the interior bit (32) in `light_receiver.lightMask`. TPF3 doesn't say which
   light is which, so the preview guesses from node, mesh and material names and
   the events that switch them (`headlights`, `train_red_lights.mtl`,
-  `brake_lights_on`, `back_forward_parts_on`…). `tf3me scene` shows the guess.
+  `brake_lights_on`, `back_forward_parts_on`…). `tpf3me scene` shows the guess.
 - **Light projection:** the model's `lightSourceList` lights shine on the model
   and on a dark ground plane, with their colour, `strength`, reach (`radius`) and
   spot cone (`angleMin`/`angleMax`, the spot pointing along the light's own X
@@ -331,7 +338,7 @@ drop the pixels their alpha switches off.
   `map_albedo_gloss`, `map_color_alpha` or `map_color`, or failing those any
   `map_albedo…`/`map_color…` slot. A material without one is listed as a problem
   with the slots it does have.
-- **Flip textures:** turns every texture upside down. TF3's texture orientation
+- **Flip textures:** turns every texture upside down. TPF3's texture orientation
   isn't documented and the preview hasn't been checked against real game files
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
   default can be fixed.
@@ -340,7 +347,7 @@ Lighting is a plain sun-and-sky shade plus the model's light sources. Normal map
 mask, dirt and rust aren't drawn yet, so the preview shows the base colour as
 painted.
 
-`tf3me scene path/to/model.mdl [--lod N]` prints the same assembly as text (parts,
+`tpf3me scene path/to/model.mdl [--lod N]` prints the same assembly as text (parts,
 materials, textures and problems), which helps when a model looks wrong.
 
 ### Speed
@@ -351,11 +358,11 @@ materials use it. `.dds` textures in BC1, BC2, BC3 or BC7 with their mip levels 
 the game's are) go to the graphics card as they are, without decoding: that's what
 the game does too, and it uses a quarter of the video memory. Anything else (TGA,
 BC4/BC5, plain DDS, or a DDS without mip levels) is decoded as before. To compare
-with the decoded look, start the editor with `TF3ME_DECODE_TEXTURES=1`.
+with the decoded look, start the editor with `TPF3ME_DECODE_TEXTURES=1`.
 
 Validating a mod also runs in the background (a spinner shows beside **Problems**),
 and long lists (mods, models, a model's meshes, the Mod Hub window) only draw the
-rows you can see. `cargo run --release -p tf3-formats --example bench_load` times
+rows you can see. `cargo run --release -p tpf3-formats --example bench_load` times
 loading on a made-up heavy model.
 
 ## In-game icons
@@ -424,7 +431,7 @@ roof is cut straight across at the recess's ends and along its sides.
 
 ![A pantograph from another model in the recess](docs/screenshots/pan-well-pantograph.png)
 
-TF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Wells cut
+TPF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Wells cut
 before 0.5.29 on a roof whose material couldn't be copied show a checker pattern in
 game: open the tool on that model and press **Repair its texture**.
 
@@ -457,7 +464,7 @@ vehicle*.
 
 ## The window
 
-Laid out like TF2's model editor: menus and the big **LIVERY WIZARD / VALIDATE /
+Laid out like TPF2's model editor: menus and the big **LIVERY WIZARD / VALIDATE /
 SCREENSHOT** buttons along the top, the model tree (LODs → nodes → mesh and material
 slots) on the left, details in the middle, problems at the bottom. Clicking a
 problem's file opens that model. Selecting a material shows its textures by plain
@@ -493,7 +500,7 @@ the path that will be written), then **Use this texture**, Enter or a double-cli
 points the material at it. The browser can go up, jump to **This mod** or the
 **Base game**, or pick a folder **Elsewhere…**; a file from outside the game and
 your mods is copied into the material's `tex/` folder first. Paths are written the
-way TF3's own files write them: relative when the texture is beside or below the
+way TPF3's own files write them: relative when the texture is beside or below the
 material, `/…` elsewhere in the mod, `::/…` for the base game, `mod_id::/…` for
 another mod. The old material goes to the editor's backups, **Undo** puts it back,
 and the 3D preview reloads straight away. Materials in the base game, another mod or
@@ -572,7 +579,7 @@ edit are offered, never the game or Mod Hub folders.
 ### Multiple units (train sets)
 
 A multiple unit is a fixed train sold as one vehicle: a `.mu.lua` file next to its
-cars' models (TF3 modding docs, *Vehicles*). The Models list shows the open mod's
+cars' models (TPF3 modding docs, *Vehicles*). The Models list shows the open mod's
 units under **Multiple units**; click one (or open a `.mu.lua` with Ctrl+O) and:
 
 - the **3D preview shows the whole train**, front car first, every car placed
@@ -611,7 +618,7 @@ first two tabs and the last share one **Save** and one **Undo**:
   road types, noise and pollution. Ships and aircraft show their own values. Speeds are
   in km/h, power in kW, lifespan in years. **Auto** lets the game work a value out
   (`-1` in the file); an empty box means the value isn't in the file.
-- **Particles**: the emitters of `metadata.particleSystem`, with every key the TF3 wiki
+- **Particles**: the emitters of `metadata.particleSystem`, with every key the TPF3 wiki
   lists: node, position, amount, lifetime, speed, size, opacity and colour over a
   particle's life, rotation, textures and more. **Copy** and **Paste** carry an emitter
   from one model to another, with its texture paths fixed. The preview marks each
@@ -624,7 +631,7 @@ are edited, one per language. **Give this model its own text** writes the name i
 `.mdl` instead. If the key isn't in the mod's `strings.json`, typing over it replaces it.
 
 Models of the game, the Mod Hub and packed mods open read only (**Details…**), to look
-up values or copy an emitter. `tf3-model-editor <model> --edit-model`, `--particles` and
+up values or copy an emitter. `tpf3-model-editor <model> --edit-model`, `--particles` and
 `--all-values` open the window directly.
 
 ![The Details tab](docs/screenshots/model-details.png)
@@ -695,7 +702,7 @@ and taking a fused piece out of another model.
 **Mod details…** above the Models list (or right-click a mod in the Mods list,
 Tools menu, Ctrl+I) edits what players see of a mod, kept in `_metadata/modinfo.json`:
 
-- **Name** and **Summary**, with TF3's limits (32 and 100 characters) counted;
+- **Name** and **Summary**, with TPF3's limits (32 and 100 characters) counted;
 - **Description**; when the mod has a `description.html` that file is edited, since
   the game shows it instead;
 - **Creators**: add, remove and reorder them, each with a role;
@@ -706,10 +713,10 @@ The old file is backed up, and **Undo** in the status bar puts it back.
 
 ![The Mod details window](docs/screenshots/mod-details.png)
 
-### What Validate checks (from the official TF3 docs)
+### What Validate checks (from the official TPF3 docs)
 
 Besides missing files and paths, **Validate** runs the rules in the official
-[TF3 modding docs](https://tf3-docs.transportfever.net/en/guides/model-editor.html):
+[TPF3 modding docs](https://tf3-docs.transportfever.net/en/guides/model-editor.html):
 
 - `fakeBogies` has one list per LOD (empty lists allowed) or is empty;
 - seats, cargo bays, load indicator slots and labels name nodes that exist, and
@@ -749,7 +756,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Settings | Ctrl+, |
 
 Settings (game folder, mods folders, Mod Hub folders, your name, art app, shortcuts) are saved to
-`~/.config/tf3-model-editor/config.json`. The game folder is found automatically in
+`~/.config/tpf3-model-editor/config.json`. The game folder is found automatically in
 the usual Steam locations, including Flatpak Steam.
 
 If the editor crashed last time, a banner shows the crash log's path with an
@@ -759,11 +766,11 @@ If the editor crashed last time, a banner shows the crash log's path with an
 
 ```sh
 cargo build --release
-./target/release/tf3me validate ~/path/to/my_mod --game ~/.steam/steam/steamapps/common/"Transport Fever 3" --mods ~/path/to/mods
-./target/release/tf3me inspect ~/path/to/my_mod/content/vehicle/bus/bus.mdl
+./target/release/tpf3me validate ~/path/to/my_mod --game ~/.steam/steam/steamapps/common/"Transport Fever 3" --mods ~/path/to/mods
+./target/release/tpf3me inspect ~/path/to/my_mod/content/vehicle/bus/bus.mdl
 ```
 
-`--game` and `--mods` can also come from `TF3_GAME_DIR` and `TF3_MODS_DIR`
+`--game` and `--mods` can also come from `TPF3_GAME_DIR` and `TPF3_MODS_DIR`
 (colon-separated). Exit code is 1 when there are errors.
 
 ## What the validator checks
@@ -785,12 +792,12 @@ All problems are reported in one pass, errors first, each with file and line.
 
 ```
 model-editor/
-  crates/tf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
+  crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
                         adding model parts (parts.rs), pantographs (panto.rs)
   crates/crashlog/      verbose crash logs
-  crates/tf3me/         command-line tool
+  crates/tpf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
   flatpak/              Flatpak manifest, desktop entry, icon, build script
 ```
@@ -826,14 +833,14 @@ the game install.
 
 ### Crash logs
 
-On a crash, a log goes to `~/.local/state/tf3-model-editor/crashes/` with the full
+On a crash, a log goes to `~/.local/state/tpf3-model-editor/crashes/` with the full
 backtrace, the last 200 actions, the open files, and system details (OS, kernel,
-Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
+Wayland/X11, Flatpak, GPU and driver). Run `tpf3me crash-test` to see one.
 
 ## Not done yet
 
 - `.msh`/`.msh.blob` files are written for decals and for loose pieces cut out (see
-  Parts). TF3 loads the decals; a cut mesh hasn't been seen in the game yet. Repaints
+  Parts). TPF3 loads the decals; a cut mesh hasn't been seen in the game yet. Repaints
   don't change meshes. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.
@@ -845,7 +852,7 @@ Wayland/X11, Flatpak, GPU and driver). Run `tf3me crash-test` to see one.
   use the rail height (112 px) until a base game icon of theirs is checked.
 - The Flatpak manifest hasn't been built on Bazzite yet. If `./flatpak/build.sh`
   fails, the error output is what's needed to fix it.
-- The 3D preview has been checked against a real shipped TF3 model (an asset, not a
+- The 3D preview has been checked against a real shipped TPF3 model (an asset, not a
   vehicle), whose decals read correctly without **Flip textures**. Animations were
   only checked on made-up keyframes.
 - DDS formats the preview can't decode yet (BC6H, a few rare uncompressed ones)

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>io.github.thequartzite.TF3ModelEditor</id>
-  <name>TF3 Model Editor</name>
+  <name>TPF3 Model Editor</name>
   <summary>Repaint Transport Fever 3 vehicles with the Livery Wizard</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>

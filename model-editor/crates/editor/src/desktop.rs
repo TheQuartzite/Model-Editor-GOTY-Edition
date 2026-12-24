@@ -7,12 +7,12 @@ pub const APP_ID: &str = "io.github.thequartzite.TF3ModelEditor";
 
 pub const APP: desktop_entry::App = desktop_entry::App {
     id: APP_ID,
-    name: "TF3 Model Editor",
+    name: "TPF3 Model Editor",
     generic_name: "Model Editor",
     comment: "Repaint and check Transport Fever 3 mods",
     exec_args: "%f",
     categories: "Graphics;3DGraphics;Game;",
-    keywords: "Transport Fever;TF3;mod;livery;repaint;model;",
+    keywords: "Transport Fever;TPF3;mod;livery;repaint;model;",
     mime_types: "",
     svg: include_bytes!("../../../flatpak/io.github.thequartzite.TF3ModelEditor.svg"),
     pngs: &[

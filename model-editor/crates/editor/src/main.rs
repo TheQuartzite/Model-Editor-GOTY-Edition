@@ -1,6 +1,6 @@
-//! TF3 model editor window.
+//! TPF3 model editor window.
 //!
-//! `tf3-model-editor [--wizard | --hub] [path/to/model.mdl | path/to/mod]`
+//! `tpf3-model-editor [--wizard | --hub] [path/to/model.mdl | path/to/mod]`
 
 // No console window behind the app on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -33,12 +33,12 @@ mod welcome;
 mod wizard;
 
 fn main() -> eframe::Result {
-    crashlog::install("tf3-model-editor", env!("CARGO_PKG_VERSION"), None);
+    crashlog::install("tpf3-model-editor", env!("CARGO_PKG_VERSION"), None);
     crashlog::action("start");
     desktop::refresh();
     let view = view::ViewSettings::load();
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("TF3 Model Editor")
+        .with_title("TPF3 Model Editor")
         .with_app_id(desktop::APP_ID)
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([800.0, 500.0]);
@@ -57,7 +57,7 @@ fn main() -> eframe::Result {
     let msaa = options.multisampling;
     let mut fallback = options.clone();
     let r = eframe::run_native(
-        "TF3 model editor",
+        "TPF3 model editor",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
     );
@@ -69,7 +69,7 @@ fn main() -> eframe::Result {
         ));
         fallback.multisampling = 0;
         eframe::run_native(
-            "TF3 model editor",
+            "TPF3 model editor",
             fallback,
             Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
         )
@@ -83,7 +83,7 @@ fn main() -> eframe::Result {
     if let Err(e) = &r {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("TF3 Model Editor couldn't start")
+            .set_title("TPF3 Model Editor couldn't start")
             .set_description(format!("{e}\n\nUpdating the graphics driver often helps."))
             .show();
     }

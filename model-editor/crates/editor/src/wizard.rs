@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
-use tf3_formats::livery::{self, LiveryPlan, LiverySpec, Source, TextureChoice};
-use tf3_formats::modjson::suggest_mod_id;
-use tf3_formats::mtl::{friendly_map_name, Mtl, REPAINT_MAPS};
-use tf3_formats::path::{ResPath, Resolved, Scope};
-use tf3_formats::workspace::{ModFolder, Workspace};
-use tf3_formats::write::{self, ChangeKind, CommitOptions};
+use tpf3_formats::livery::{self, LiveryPlan, LiverySpec, Source, TextureChoice};
+use tpf3_formats::modjson::suggest_mod_id;
+use tpf3_formats::mtl::{friendly_map_name, Mtl, REPAINT_MAPS};
+use tpf3_formats::path::{ResPath, Resolved, Scope};
+use tpf3_formats::workspace::{ModFolder, Workspace};
+use tpf3_formats::write::{self, ChangeKind, CommitOptions};
 
 use crate::config::Config;
 use crate::theme;
@@ -76,7 +76,7 @@ impl Draft {
                 if self.livery_name.trim().is_empty() {
                     out.push("Give the livery a name.".into());
                 }
-                if !tf3_formats::names::is_valid_mod_id(&self.file_stem) {
+                if !tpf3_formats::names::is_valid_mod_id(&self.file_stem) {
                     out.push("The file name may only use a-z, 0-9 and _.".into());
                 }
                 for y in [&self.year_from, &self.year_to] {
@@ -87,7 +87,7 @@ impl Draft {
                 if self.mod_root.trim().is_empty() {
                     out.push("Choose the folder for the repaint mod.".into());
                 } else if !self.mod_exists() {
-                    if !tf3_formats::names::is_valid_mod_id(&self.mod_id) {
+                    if !tpf3_formats::names::is_valid_mod_id(&self.mod_id) {
                         out.push("The mod id may only use a-z, 0-9 and _.".into());
                     }
                     if self.mod_name.trim().is_empty() {
@@ -155,7 +155,7 @@ impl Draft {
 
     pub fn save_autosave(&self, path: &Path) {
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = tf3_formats::write::write_atomic(path, text.as_bytes());
+            let _ = tpf3_formats::write::write_atomic(path, text.as_bytes());
         }
     }
 
@@ -377,7 +377,7 @@ impl Wizard {
             .default_pos(ctx.content_rect().center())
             .collapsible(false)
             .show(ctx, |ui| {
-                // Step header, TF2-style tabs across the top.
+                // Step header, TPF2-style tabs across the top.
                 ui.horizontal(|ui| {
                     for (i, name) in STEPS.iter().enumerate() {
                         let text = format!("{}. {name}", i + 1);
@@ -494,7 +494,7 @@ impl Wizard {
         ui.add_space(6.0);
         if theme::button(ui, "Browse for a .mdl file…").clicked() {
             if let Some(f) = rfd::FileDialog::new()
-                .add_filter("TF3 model", &["mdl"])
+                .add_filter("TPF3 model", &["mdl"])
                 .pick_file()
             {
                 match locate_picked_model(ws, &f) {
@@ -812,7 +812,7 @@ mod tests {
     fn mod_keeps_its_folder_name_when_moved() {
         let staging = Path::new("/home/q/staging_area");
         assert_eq!(
-            mod_folder_in(staging, "/games/TF3/mods/quartz_connex_revised_1", "x"),
+            mod_folder_in(staging, "/games/TPF3/mods/quartz_connex_revised_1", "x"),
             staging.join("quartz_connex_revised_1")
         );
         assert_eq!(

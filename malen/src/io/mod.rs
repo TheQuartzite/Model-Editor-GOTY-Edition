@@ -24,7 +24,7 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    /// Save-dialog order: DDS first because it is the default for TF3.
+    /// Save-dialog order: DDS first because it is the default for TPF3.
     pub const ALL: [FileKind; 6] = [
         FileKind::Dds,
         FileKind::Tga,

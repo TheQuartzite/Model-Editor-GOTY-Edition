@@ -1,6 +1,6 @@
 //! In-game icons for a vehicle, rendered by the 3D preview.
 //!
-//! TF3 shows three icons per vehicle model (wiki "Repaint Mods", and the base
+//! TPF3 shows three icons per vehicle model (wiki "Repaint Mods", and the base
 //! game's `ModelMetadataUtil.addIconMetadata` defaults), kept in `icons/` beside
 //! the `.mdl` and stored at double size under an `@2x.tga` name:
 //!
@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tf3_formats::texture::{encode_tga, Rgba};
+use tpf3_formats::texture::{encode_tga, Rgba};
 
 /// The five pictures the icon maker can write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -517,7 +517,7 @@ mod tests {
             ],
         };
         let bytes = encode_tga(&img);
-        let back = tf3_formats::texture::decode_tga(&bytes).unwrap();
+        let back = tpf3_formats::texture::decode_tga(&bytes).unwrap();
         assert_eq!((back.width, back.height), (2, 2));
         assert_eq!(back.pixels, img.pixels);
         let dir = tempfile::tempdir().unwrap();

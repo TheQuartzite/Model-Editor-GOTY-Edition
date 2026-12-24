@@ -1,9 +1,9 @@
-//! The wrapped view: the open texture shown on the TF3 model that uses it,
+//! The wrapped view: the open texture shown on the TPF3 model that uses it,
 //! updated live as you paint.
 //!
 //! Malen looks for the model itself: from the texture's mod folder it finds
 //! the `.mtl` files that name the texture and the `.mdl` files that use those
-//! materials. Models are read with the model editor's own `tf3-formats` crate,
+//! materials. Models are read with the model editor's own `tpf3-formats` crate,
 //! so paths resolve exactly as they do in the editor (and the game).
 //!
 //! Hovering the model puts a crosshair on the canvas where that spot is on the
@@ -19,8 +19,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use eframe::egui_wgpu;
-use tf3_formats::mdl::Mdl;
-use tf3_formats::scene::{self, ModelLocation, Scene};
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::scene::{self, ModelLocation, Scene};
 
 use gpu::{
     Batch, CANVAS, CUTOUT, CanvasUpload, GREY, MeshData, TexSlot, Uniforms, Vertex, WrapCallback,

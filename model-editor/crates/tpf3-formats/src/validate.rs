@@ -1,0 +1,854 @@
+//! Check a whole mod and report every problem at once, each with a file and line.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+
+use serde_json::Value;
+
+use crate::lua::{line_col, ParseError, Span};
+use crate::mdl::Mdl;
+use crate::modjson::{check_mod_info, check_mod_json};
+use crate::msh;
+use crate::mtl::Mtl;
+use crate::names::content_path_problems;
+use crate::path::{ResPath, Resolved, Scope};
+use crate::workspace::{Location, Workspace};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    /// The game will fail or show something broken.
+    Error,
+    /// Probably wrong, or against the naming rules.
+    Warning,
+    /// Worth knowing; nothing to fix.
+    Info,
+}
+
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "note",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub severity: Severity,
+    /// Path relative to the mod folder, e.g. `content/vehicle/x/x.mdl`.
+    pub file: Option<String>,
+    pub line: Option<usize>,
+    pub message: String,
+    /// What to do about it, when there's something obvious.
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    pub issues: Vec<Issue>,
+    pub models_checked: usize,
+    pub materials_checked: usize,
+    pub files_seen: usize,
+}
+
+impl Report {
+    pub fn count(&self, s: Severity) -> usize {
+        self.issues.iter().filter(|i| i.severity == s).count()
+    }
+    pub fn has_errors(&self) -> bool {
+        self.count(Severity::Error) > 0
+    }
+    fn push(
+        &mut self,
+        severity: Severity,
+        file: Option<&str>,
+        line: Option<usize>,
+        message: impl Into<String>,
+        hint: Option<&str>,
+    ) {
+        self.issues.push(Issue {
+            severity,
+            file: file.map(str::to_string),
+            line,
+            message: message.into(),
+            hint: hint.map(str::to_string),
+        });
+    }
+}
+
+struct Ctx<'a> {
+    ws: &'a Workspace,
+    report: Report,
+    dependencies: BTreeSet<String>,
+    /// Files in this mod that something points to (content paths).
+    referenced: BTreeSet<String>,
+    /// Missing dependency → files that need it.
+    undeclared: BTreeMap<String, BTreeSet<String>>,
+    /// Why some references couldn't be checked → how many.
+    unchecked: BTreeMap<String, usize>,
+}
+
+/// Validate the mod in `ws.current`.
+pub fn validate(ws: &Workspace) -> Report {
+    let mut cx = Ctx {
+        ws,
+        report: Report::default(),
+        dependencies: BTreeSet::new(),
+        referenced: BTreeSet::new(),
+        undeclared: BTreeMap::new(),
+        unchecked: BTreeMap::new(),
+    };
+    cx.check_mod_json();
+    cx.check_mod_info();
+
+    let content = ws.current.content_dir();
+    if !content.is_dir() {
+        cx.report.push(
+            Severity::Error,
+            Some("content/"),
+            None,
+            "the content/ folder is missing",
+            Some("everything the game loads (models, materials, textures) goes in content/"),
+        );
+        return cx.report;
+    }
+
+    let files = ws.current.content_files();
+    cx.report.files_seen = files.len();
+    for f in &files {
+        for p in content_path_problems(f) {
+            cx.report.push(
+                Severity::Warning,
+                Some(&format!("content/{f}")),
+                None,
+                format!("file name {p}"),
+                None,
+            );
+        }
+    }
+    for f in files.iter().filter(|f| f.ends_with(".mdl")) {
+        cx.check_mdl(f);
+    }
+    cx.check_mod_flags(&files);
+    for f in files.iter().filter(|f| f.ends_with(".mtl")) {
+        cx.check_mtl(f);
+    }
+    for f in files
+        .iter()
+        .filter(|f| f.to_ascii_lowercase().ends_with(".mu.lua"))
+    {
+        cx.check_mu(f);
+    }
+
+    // Materials and meshes nothing points to.
+    for f in files
+        .iter()
+        .filter(|f| f.ends_with(".mtl") || f.ends_with(".msh"))
+    {
+        if !cx.referenced.contains(f.as_str()) {
+            cx.report.push(
+                Severity::Info,
+                Some(&format!("content/{f}")),
+                None,
+                "not used by any model in this mod",
+                None,
+            );
+        }
+    }
+
+    for (id, users) in std::mem::take(&mut cx.undeclared) {
+        let first = users.iter().next().cloned();
+        let more = if users.len() > 1 {
+            format!(" (and {} more files)", users.len() - 1)
+        } else {
+            String::new()
+        };
+        cx.report.push(
+            Severity::Error,
+            first.as_deref(),
+            None,
+            format!(
+                "uses files from mod '{id}'{more}, but mod.json doesn't list it as a dependency"
+            ),
+            Some("add it to \"dependencies\" in mod.json so the game loads it first"),
+        );
+    }
+    for (why, n) in std::mem::take(&mut cx.unchecked) {
+        let s = if n == 1 { "" } else { "s" };
+        cx.report.push(
+            Severity::Info,
+            None,
+            None,
+            format!("{n} reference{s} not checked: {why}"),
+            None,
+        );
+    }
+
+    cx.report
+        .issues
+        .sort_by(|a, b| (a.severity, &a.file, a.line).cmp(&(b.severity, &b.file, b.line)));
+    cx.report
+}
+
+impl Ctx<'_> {
+    fn read_json(
+        &mut self,
+        path: &std::path::Path,
+        display: &str,
+        missing_hint: &str,
+    ) -> Option<Value> {
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(_) => {
+                self.report.push(
+                    Severity::Error,
+                    Some(display),
+                    None,
+                    format!("{display} is missing"),
+                    Some(missing_hint),
+                );
+                return None;
+            }
+        };
+        if text.starts_with('\u{feff}') {
+            self.report.push(
+                Severity::Warning,
+                Some(display),
+                Some(1),
+                "file starts with a byte order mark",
+                Some("save as UTF-8 without BOM"),
+            );
+        }
+        match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.report.push(
+                    Severity::Error,
+                    Some(display),
+                    Some(e.line()),
+                    format!("not valid JSON: {e}"),
+                    None,
+                );
+                None
+            }
+        }
+    }
+
+    fn check_mod_json(&mut self) {
+        let path = self.ws.current.mod_json_path();
+        let Some(v) = self.read_json(
+            &path,
+            "mod.json",
+            "every TPF3 mod needs mod.json with at least modId and revision",
+        ) else {
+            return;
+        };
+        for p in check_mod_json(&v) {
+            self.report
+                .push(Severity::Error, Some("mod.json"), None, p, None);
+        }
+        if let Some(list) = v.get("dependencies").and_then(Value::as_array) {
+            for d in list {
+                if let Some(id) = d
+                    .get("mod")
+                    .and_then(|m| m.get("modId"))
+                    .and_then(Value::as_str)
+                {
+                    self.dependencies.insert(id.to_string());
+                }
+            }
+        }
+    }
+
+    fn check_mod_info(&mut self) {
+        let path = self.ws.current.mod_info_path();
+        let Some(v) = self.read_json(
+            &path,
+            "_metadata/modinfo.json",
+            "this holds the name, description and authors players see",
+        ) else {
+            return;
+        };
+        for p in check_mod_info(&v) {
+            self.report.push(
+                Severity::Error,
+                Some("_metadata/modinfo.json"),
+                None,
+                p,
+                None,
+            );
+        }
+    }
+
+    fn read_lua(&mut self, rel: &str) -> Option<String> {
+        let display = format!("content/{rel}");
+        match fs::read(self.ws.current.content_dir().join(rel)) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(s) => {
+                    if s.starts_with('\u{feff}') {
+                        self.report.push(
+                            Severity::Warning,
+                            Some(&display),
+                            Some(1),
+                            "file starts with a byte order mark",
+                            Some("save as UTF-8 without BOM"),
+                        );
+                    }
+                    Some(s)
+                }
+                Err(_) => {
+                    self.report.push(
+                        Severity::Error,
+                        Some(&display),
+                        None,
+                        "file is not valid UTF-8 text",
+                        None,
+                    );
+                    None
+                }
+            },
+            Err(e) => {
+                self.report.push(
+                    Severity::Error,
+                    Some(&display),
+                    None,
+                    format!("can't read file: {e}"),
+                    None,
+                );
+                None
+            }
+        }
+    }
+
+    fn parse_failed(&mut self, rel: &str, src: &str, e: &ParseError) {
+        let (line, _) = line_col(src, e.offset);
+        self.report.push(
+            Severity::Error,
+            Some(&format!("content/{rel}")),
+            Some(line),
+            format!("can't read this file: {}", e.message),
+            None,
+        );
+    }
+
+    /// Check one reference written in `from`. Returns where it points, if it was found.
+    fn check_ref(
+        &mut self,
+        from: &str,
+        src: &str,
+        span: Span,
+        written: &str,
+        what: &str,
+    ) -> Option<(Resolved, std::path::PathBuf)> {
+        let display = format!("content/{from}");
+        let (line, _) = line_col(src, span.start);
+        let parsed = match ResPath::parse(written) {
+            Ok(p) => p,
+            Err(e) => {
+                self.report.push(
+                    Severity::Error,
+                    Some(&display),
+                    Some(line),
+                    format!("{what} path \"{written}\": {e}"),
+                    None,
+                );
+                return None;
+            }
+        };
+        let resolved = parsed.resolve(from, &Scope::Current);
+        if let Scope::Mod(id) = &resolved.scope {
+            if !self.ws.is_current(&resolved.scope) && !self.dependencies.contains(id) {
+                self.undeclared
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(display.clone());
+            }
+        }
+        if self.ws.is_current(&resolved.scope) {
+            self.referenced.insert(resolved.content_path.clone());
+        }
+        match self.ws.locate(&resolved) {
+            Location::Found(p) => Some((resolved, p)),
+            Location::Missing(p) => {
+                // A missing .dds with a .tga beside it (or the other way round).
+                let alt = swap_texture_ext(&p);
+                if let Some(alt) = alt.filter(|a| a.is_file()) {
+                    self.report.push(
+                        Severity::Warning,
+                        Some(&display),
+                        Some(line),
+                        format!(
+                            "{what} \"{written}\" isn't there, but {} is",
+                            alt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                        ),
+                        Some("the official editor converts .tga to .dds when it saves; whether the game converts at runtime is unconfirmed, so ship the file the material names"),
+                    );
+                } else if let Some((found, how)) = self.ws.locate_loosely(
+                    &resolved,
+                    (!parsed.absolute).then_some(parsed.path.as_str()),
+                ) {
+                    let rel = self
+                        .ws
+                        .resolve_file(&found)
+                        .map(|r| r.content_path)
+                        .unwrap_or_else(|| found.display().to_string());
+                    let tpf2 = how.contains("TPF2");
+                    self.report.push(
+                        if tpf2 { Severity::Info } else { Severity::Warning },
+                        Some(&display),
+                        Some(line),
+                        format!("{what} \"{written}\" was only found {how}: content/{rel}"),
+                        Some(if tpf2 {
+                            "an old TPF2-style path; the official editor's Convert tool rewrites these to TPF3 paths"
+                        } else {
+                            "write the path exactly as the file is named, so it loads the same on every system"
+                        }),
+                    );
+                    return Some((resolved, found));
+                } else if let Some(why) = self.ws.base_file_doubt(&resolved) {
+                    *self.unchecked.entry(why).or_default() += 1;
+                } else {
+                    let place = if self.ws.is_current(&resolved.scope) {
+                        String::new()
+                    } else {
+                        format!(" in {}", resolved.scope)
+                    };
+                    self.report.push(
+                        Severity::Error,
+                        Some(&display),
+                        Some(line),
+                        format!(
+                            "{what} \"{written}\" not found{place} (looked for {})",
+                            p.display()
+                        ),
+                        None,
+                    );
+                }
+                None
+            }
+            Location::Unknown(why) => {
+                *self.unchecked.entry(why).or_default() += 1;
+                None
+            }
+        }
+    }
+
+    fn check_mdl(&mut self, rel: &str) {
+        let display = format!("content/{rel}");
+        let Some(src) = self.read_lua(rel) else {
+            return;
+        };
+        let mdl = match Mdl::parse(src.clone()) {
+            Ok(m) => m,
+            Err(e) => return self.parse_failed(rel, &src, &e),
+        };
+        self.report.models_checked += 1;
+        if !mdl.is_tpf3() {
+            self.report.push(
+                Severity::Warning,
+                Some(&display),
+                None,
+                "no `version = 2`, so this looks like a TPF2 model",
+                Some("TPF3 models start with version = 2; convert it with the official editor's Convert tool"),
+            );
+        }
+        if mdl.lods().is_empty() {
+            self.report.push(
+                Severity::Error,
+                Some(&display),
+                None,
+                "the model has no LODs; at least one is needed",
+                None,
+            );
+        }
+        for m in mdl.mesh_refs() {
+            let Some((_, path)) = self.check_ref(rel, &src, m.span, &m.path, "mesh") else {
+                continue;
+            };
+            let blob = std::path::PathBuf::from(msh::blob_path(&path.to_string_lossy()));
+            let (line, _) = line_col(&src, m.span.start);
+            if !blob.is_file() {
+                self.report.push(
+                    Severity::Error,
+                    Some(&display),
+                    Some(line),
+                    format!("mesh \"{}\" has no .msh.blob next to it", m.path),
+                    None,
+                );
+            }
+            if let Some(n) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| msh::submesh_count(&s))
+            {
+                if n != m.material_count {
+                    self.report.push(
+                        Severity::Error,
+                        Some(&display),
+                        Some(line),
+                        format!("node \"{}\" in LOD {} lists {} material(s) but its mesh has {n} part(s)", m.node_path, m.lod, m.material_count),
+                        Some("each part of the mesh needs exactly one material, in order"),
+                    );
+                }
+            }
+        }
+        for m in mdl.material_refs() {
+            if !m.path.ends_with(".mtl") {
+                let (line, _) = line_col(&src, m.span.start);
+                self.report.push(
+                    Severity::Warning,
+                    Some(&display),
+                    Some(line),
+                    format!("material \"{}\" doesn't end in .mtl", m.path),
+                    None,
+                );
+            }
+            self.check_ref(rel, &src, m.span, &m.path, "material");
+        }
+        for f in crate::model_checks::check_model(&mdl, &src) {
+            self.report.issues.push(Issue {
+                severity: f.severity,
+                file: Some(display.clone()),
+                line: f.line,
+                message: f.message,
+                hint: f.hint,
+            });
+        }
+        self.check_mesh_attributes(rel, &src, &mdl);
+        self.check_animations(rel, &src, &mdl);
+    }
+
+    /// Find a file a reference points to without reporting anything.
+    fn find_quietly(&self, from: &str, written: &str) -> Option<std::path::PathBuf> {
+        let parsed = ResPath::parse(written).ok()?;
+        let resolved = parsed.resolve(from, &Scope::Current);
+        match self.ws.locate(&resolved) {
+            Location::Found(p) => Some(p),
+            _ => self
+                .ws
+                .locate_loosely(
+                    &resolved,
+                    (!parsed.absolute).then_some(parsed.path.as_str()),
+                )
+                .map(|(p, _)| p),
+        }
+    }
+
+    fn material_type_of(&self, from: &str, written: &str) -> Option<String> {
+        let p = self.find_quietly(from, written)?;
+        let mtl = Mtl::parse(fs::read_to_string(p).ok()?).ok()?;
+        mtl.material_type().map(str::to_string)
+    }
+
+    /// Material types that need vertex data the mesh lacks (`uv1`, joint
+    /// weights), and skinned meshes with unskinned materials.
+    fn check_mesh_attributes(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let display = format!("content/{rel}");
+        let mats = mdl.material_refs();
+        for m in mdl.mesh_refs() {
+            let Some(path) = self.find_quietly(rel, &m.path) else {
+                continue;
+            };
+            let Some(attrs) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| msh::vertex_attrs(&s))
+            else {
+                continue;
+            };
+            let has = |a: &str| attrs.iter().any(|x| x == a);
+            for mat in mats
+                .iter()
+                .filter(|r| r.lod == m.lod && r.node_path == m.node_path)
+            {
+                let Some(t) = self.material_type_of(rel, &mat.path) else {
+                    continue;
+                };
+                let need = if crate::mtl::type_needs_uv1(&t) && !has("uv1") {
+                    Some("uv1 (a second UV set)")
+                } else if crate::mtl::type_is_skinned(&t) && !has("jointWeights") {
+                    Some("jointWeights (skinning data)")
+                } else {
+                    None
+                };
+                if let Some(need) = need {
+                    let (line, _) = line_col(src, mat.span.start);
+                    self.report.push(
+                        Severity::Error,
+                        Some(&display),
+                        Some(line),
+                        format!(
+                            "node \"{}\" in LOD {}: material \"{}\" ({t}) requires missing mesh attribute {need}",
+                            m.node_path, m.lod, mat.path
+                        ),
+                        Some("pick a material type the mesh supports, or re-export the mesh with that data"),
+                    );
+                }
+            }
+        }
+        // Skinned nodes (`skin` + `skinMaterials`) need skinned materials.
+        let mut skinned: Vec<(usize, String, String, Span)> = Vec::new();
+        mdl.walk(|lod, path, node| {
+            if node.get("skin").is_some() {
+                for m in node
+                    .get_table("skinMaterials")
+                    .into_iter()
+                    .flat_map(|t| t.array())
+                {
+                    if let Some(s) = m.as_str() {
+                        skinned.push((lod, path.to_string(), s.to_string(), m.span));
+                    }
+                }
+            }
+        });
+        for (lod, path, mat, span) in skinned {
+            if let Some(t) = self.material_type_of(rel, &mat) {
+                if !crate::mtl::type_is_skinned(&t) {
+                    let (line, _) = line_col(src, span.start);
+                    self.report.push(
+                        Severity::Error,
+                        Some(&display),
+                        Some(line),
+                        format!("skinned node \"{path}\" in LOD {lod} uses unskinned material \"{mat}\" ({t})"),
+                        Some("skinned meshes need a SKINNING_* material type"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Animation keyframes: `.ani` files need as many times as transfs, at least
+    /// one keyframe, and the first at time 0. Inline keyframes likewise.
+    fn check_animations(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let display = format!("content/{rel}");
+        let mut found: Vec<(String, String, crate::lua::Node)> = Vec::new();
+        mdl.walk(|_, path, node| {
+            if let Some(anims) = node.get_table("animations") {
+                for (event, a) in anims.named() {
+                    found.push((path.to_string(), event.to_string(), a.clone()));
+                }
+            }
+        });
+        let mut ani_checked = BTreeSet::new();
+        for (path, event, a) in found {
+            let Some(t) = a.as_table() else { continue };
+            let (line, _) = line_col(src, a.span.start);
+            let at = format!("node \"{path}\", animation \"{event}\"");
+            let params = t.get_table("params");
+            match t.get_str("type").unwrap_or("") {
+                "FILE_REF" => {
+                    let Some(idn) = params.and_then(|p| p.get("id")) else {
+                        continue;
+                    };
+                    let Some(id) = idn.as_str() else { continue };
+                    let Some((_, file)) = self.check_ref(rel, src, idn.span, id, "animation")
+                    else {
+                        continue;
+                    };
+                    if !ani_checked.insert(file.clone()) {
+                        continue;
+                    }
+                    let shown = self
+                        .ws
+                        .current
+                        .content_dir()
+                        .canonicalize()
+                        .ok()
+                        .and_then(|c| {
+                            file.canonicalize().ok()?.strip_prefix(c).ok().map(|p| {
+                                format!("content/{}", p.to_string_lossy().replace('\\', "/"))
+                            })
+                        })
+                        .unwrap_or_else(|| display.clone());
+                    let line = if shown == display { Some(line) } else { None };
+                    if let Some(problem) =
+                        fs::read_to_string(&file).ok().and_then(|s| ani_problem(&s))
+                    {
+                        self.report
+                            .push(Severity::Error, Some(&shown), line, problem, None);
+                    }
+                }
+                "KEYFRAME" | "KEYFRAME_MATRIX" => {
+                    let times: Vec<Option<f64>> = params
+                        .and_then(|p| p.get_table("keyframes"))
+                        .map(|k| {
+                            k.array()
+                                .map(|f| f.as_table().and_then(|f| f.get_number("time")))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if times.is_empty() {
+                        self.report.push(
+                            Severity::Error,
+                            Some(&display),
+                            Some(line),
+                            format!("{at} has no keyframes"),
+                            None,
+                        );
+                    } else if let Some(Some(first)) = times.first() {
+                        if *first != 0.0 {
+                            self.report.push(
+                                Severity::Error,
+                                Some(&display),
+                                Some(line),
+                                format!("{at}: the first keyframe is at {first} ms, not 0"),
+                                Some("animations must start with a keyframe at time 0"),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `severityRemove` and `cosmetic` in mod.json (docs: Mod structure).
+    fn check_mod_flags(&mut self, files: &[String]) {
+        let Ok(text) = fs::read_to_string(self.ws.current.mod_json_path()) else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+            return;
+        };
+        let has_models = files.iter().any(|f| f.ends_with(".mdl"));
+        let has_scripts = files
+            .iter()
+            .any(|f| f.ends_with(".lua") && !f.to_ascii_lowercase().ends_with(".mu.lua"))
+            || self.ws.current.root.join("res").is_dir();
+        if has_models && v.get("severityRemove").and_then(Value::as_str) == Some("None") {
+            self.report.push(
+                Severity::Warning,
+                Some("mod.json"),
+                None,
+                "severityRemove is \"None\", but this mod adds models: removing it breaks savegames that use them",
+                Some("use \"Warning\" (the default when it's left out); the technical requirements ask for a correct severityRemove"),
+            );
+        }
+        // Only textures and materials (an override repaint): can't change the simulation.
+        let cosmetic = v.get("cosmetic").and_then(Value::as_bool) == Some(true);
+        if !has_models && !has_scripts && !files.is_empty() && !cosmetic {
+            self.report.push(
+                Severity::Info,
+                Some("mod.json"),
+                None,
+                "this mod only changes looks; with \"cosmetic\": true players keep achievements while it's on",
+                None,
+            );
+        }
+    }
+
+    /// A multiple unit: every car must be a model that exists.
+    fn check_mu(&mut self, rel: &str) {
+        let display = format!("content/{rel}");
+        let Some(src) = self.read_lua(rel) else {
+            return;
+        };
+        let file = match crate::lua::LuaFile::parse(src.clone()) {
+            Ok(f) => f,
+            Err(e) => return self.parse_failed(rel, &src, &e),
+        };
+        let cars: Vec<(String, Span)> = file
+            .table()
+            .get_table("vehicles")
+            .map(|v| {
+                v.array()
+                    .filter_map(|n| n.as_table()?.get("name"))
+                    .filter_map(|n| Some((n.as_str()?.to_string(), n.span)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if cars.is_empty() {
+            self.report.push(
+                Severity::Error,
+                Some(&display),
+                None,
+                "this multiple unit has no cars (vehicles = { { name = \"car.mdl\", forward = true }, ... })",
+                None,
+            );
+        }
+        for (name, span) in cars {
+            if !name.to_ascii_lowercase().ends_with(".mdl") {
+                let (line, _) = line_col(&src, span.start);
+                self.report.push(
+                    Severity::Warning,
+                    Some(&display),
+                    Some(line),
+                    format!("car \"{name}\" doesn't end in .mdl"),
+                    None,
+                );
+            }
+            self.check_ref(rel, &src, span, &name, "car");
+        }
+    }
+
+    fn check_mtl(&mut self, rel: &str) {
+        let display = format!("content/{rel}");
+        let Some(src) = self.read_lua(rel) else {
+            return;
+        };
+        let mtl = match Mtl::parse(src.clone()) {
+            Ok(m) => m,
+            Err(e) => return self.parse_failed(rel, &src, &e),
+        };
+        self.report.materials_checked += 1;
+        match mtl.material_type() {
+            None => self.report.push(
+                Severity::Error,
+                Some(&display),
+                None,
+                "material has no `type`",
+                Some("e.g. type = \"PHYSICAL_NRML_MAP\""),
+            ),
+            Some(t) if !mtl.is_known_type() => self.report.push(
+                Severity::Info,
+                Some(&display),
+                None,
+                format!(
+                    "material type \"{t}\" isn't one the editor knows yet; it may still be fine"
+                ),
+                None,
+            ),
+            _ => {}
+        }
+        for t in mtl.textures() {
+            let what = format!("texture ({})", crate::mtl::friendly_map_name(&t.map));
+            self.check_ref(rel, &src, t.span, &t.path, &what);
+        }
+    }
+}
+
+/// What's wrong with an `.ani` file's keyframes, if anything.
+pub(crate) fn ani_problem(src: &str) -> Option<String> {
+    let f = crate::lua::LuaFile::parse(src).ok()?;
+    let t = f.table();
+    let times: Vec<Option<f64>> = t
+        .get_table("times")?
+        .array()
+        .map(crate::lua::Node::as_number)
+        .collect();
+    let transfs = t.get_table("transfs").map_or(0, |x| x.array().count());
+    if times.is_empty() {
+        return Some("the animation has no keyframes (`times` is empty)".into());
+    }
+    if times.len() != transfs {
+        return Some(format!(
+            "the animation has {} times but {transfs} transfs; they must match",
+            times.len()
+        ));
+    }
+    match times[0] {
+        Some(first) if first != 0.0 => Some(format!(
+            "the animation's first keyframe is at {first} ms; it must be at 0"
+        )),
+        _ => None,
+    }
+}
+
+pub(crate) fn swap_texture_ext(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    match p.extension()?.to_str()? {
+        "dds" => Some(p.with_extension("tga")),
+        "tga" => Some(p.with_extension("dds")),
+        _ => None,
+    }
+}

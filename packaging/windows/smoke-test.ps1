@@ -6,7 +6,7 @@ param([Parameter(Mandatory)][ValidateSet('malen', 'model-editor')][string]$App)
 $ErrorActionPreference = 'Stop'
 
 $root = Resolve-Path "$PSScriptRoot/../.."
-$name = if ($App -eq 'malen') { 'Malen.org' } else { 'TF3-Model-Editor' }
+$name = if ($App -eq 'malen') { 'Malen.org' } else { 'TPF3-Model-Editor' }
 $dir = "$root/smoke-test"
 New-Item -ItemType Directory -Force "$dir/web", "$dir/app" | Out-Null
 $exe = "$dir/app/$name.exe"

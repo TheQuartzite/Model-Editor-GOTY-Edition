@@ -9,7 +9,7 @@
 //! - **Pantograph**: the same for a pantograph, picked from the vehicles that have
 //!   one (see [`pantograph`]).
 //!
-//! The work is done by [`tf3_formats::parts`]; every change can be undone from the
+//! The work is done by [`tpf3_formats::parts`]; every change can be undone from the
 //! status bar.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -17,15 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, RichText};
-use tf3_formats::fileops::Done;
-use tf3_formats::livery::list_vehicle_models;
-use tf3_formats::mdl::Mdl;
-use tf3_formats::parts::{
+use tpf3_formats::fileops::Done;
+use tpf3_formats::livery::list_vehicle_models;
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::parts::{
     self, across, leaf, AddSpec, Change, Copy, Cut, PartGeometry, RemoveOptions, SourceModel,
     Target,
 };
-use tf3_formats::path::{Resolved, Scope};
-use tf3_formats::workspace::{Location, ModFolder, Workspace};
+use tpf3_formats::path::{Resolved, Scope};
+use tpf3_formats::workspace::{Location, ModFolder, Workspace};
 
 use crate::model_tree;
 use crate::theme;
@@ -970,7 +970,7 @@ impl PartsWindow {
         }
         if browse {
             if let Some(f) = rfd::FileDialog::new()
-                .add_filter("TF3 model", &["mdl"])
+                .add_filter("TPF3 model", &["mdl"])
                 .pick_file()
             {
                 match ws.resolve_file(&f) {
@@ -1330,7 +1330,7 @@ fn list_models(ws: &Workspace) -> Vec<Listed> {
             continue;
         }
         let mut paths = list_vehicle_models(&content);
-        // A mod's other models too (converted TF2 mods keep vehicles elsewhere).
+        // A mod's other models too (converted TPF2 mods keep vehicles elsewhere).
         if scope != Scope::BaseGame {
             let root = content.parent().unwrap_or(&content);
             paths.extend(

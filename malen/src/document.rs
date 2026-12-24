@@ -203,15 +203,32 @@ pub fn composite_region(layers: &[Layer], out: &mut RgbaImage, x0: u32, y0: u32,
         .iter()
         .filter(|l| l.visible && l.opacity > 0.0)
         .collect();
+    let bytes = x0 as usize * 4..x1 as usize * 4;
     let rows: &mut [u8] = out.as_mut();
     rows.par_chunks_mut(w * 4)
         .enumerate()
         .skip(y0 as usize)
         .take((y1 - y0) as usize)
         .for_each(|(y, row)| {
+            // The bottom layer as it is, and only pixels with something above it
+            // are worked out.
+            let copied = match visible.first() {
+                Some(l) if l.opacity >= 1.0 => {
+                    let line = &l.pixels.as_raw()[y * w * 4..(y + 1) * w * 4];
+                    row[bytes.clone()].copy_from_slice(&line[bytes.clone()]);
+                    true
+                }
+                _ => false,
+            };
+            if copied && visible.len() == 1 {
+                return;
+            }
             for x in x0 as usize..x1 as usize {
                 let mut acc = [0f32; 4];
                 let i = (y * w + x) * 4;
+                if copied && visible[1..].iter().all(|l| l.pixels.as_raw()[i + 3] == 0) {
+                    continue;
+                }
                 for (n, layer) in visible.iter().enumerate() {
                     let p = layer.pixels.as_raw();
                     let sa = p[i + 3] as f32 / 255.0 * layer.opacity;
@@ -336,6 +353,28 @@ mod tests {
         );
     }
 
+    /// The short cuts give exactly what working out every pixel gives.
+    #[test]
+    fn the_bottom_layer_comes_through_unchanged() {
+        let img = RgbaImage::from_fn(256, 8, |x, y| {
+            image::Rgba([x as u8, 255 - x as u8, (y * 30) as u8, (x * 7) as u8])
+        });
+        let mut st = DocState::new(Layer::new("a", img.clone()));
+        assert_eq!(st.flatten(), img);
+        let mut top = RgbaImage::new(256, 8);
+        top.put_pixel(9, 3, image::Rgba([1, 2, 3, 255]));
+        st.layers.push(Layer::new("b", top));
+        let mut want = img;
+        want.put_pixel(9, 3, image::Rgba([1, 2, 3, 255]));
+        assert_eq!(st.flatten(), want);
+        // Only the region asked for is touched.
+        let mut out = RgbaImage::new(256, 8);
+        composite_region(&st.layers, &mut out, 9, 3, 11, 4);
+        assert_eq!(out.get_pixel(9, 3).0, [1, 2, 3, 255]);
+        assert_eq!(out.get_pixel(10, 3), want.get_pixel(10, 3));
+        assert_eq!(out.get_pixel(8, 3).0, [0; 4]);
+    }
+
     #[test]
     fn multiply_halves() {
         assert!((BlendMode::Multiply.mix(0.5, 0.5) - 0.25).abs() < 1e-6);
@@ -385,6 +424,39 @@ mod bench {
             "2000 px brush stroke (incl. stroke setup): {:?}",
             t.elapsed()
         );
+        let before = layer.clone();
+        let t = Instant::now();
+        crate::paint::gradient(
+            &before,
+            &mut layer,
+            None,
+            (0.0, 0.0),
+            (4096.0, 4096.0),
+            Default::default(),
+            crate::paint::GradientInk::Colors([0, 0, 0, 255], [255; 4]),
+        );
+        eprintln!("gradient over everything: {:?}", t.elapsed());
+        st.layers.truncate(1);
+        let t = Instant::now();
+        composite_region(&st.layers, &mut out, 0, 0, 4096, 4096);
+        eprintln!("full composite of 1 layer: {:?}", t.elapsed());
+        let ctx = eframe::egui::Context::default();
+        let mut doc = crate::doc::Doc::new(st, "a".into(), "New");
+        let t = Instant::now();
+        doc.texture(&ctx);
+        eprintln!("whole canvas redrawn: {:?}", t.elapsed());
+        let t = Instant::now();
+        doc.update_thumbs(&ctx);
+        eprintln!("thumbnails after opening: {:?}", t.elapsed());
+        doc.state.active_pixels_mut();
+        doc.thumbs_dirty = true;
+        let t = Instant::now();
+        doc.update_thumbs(&ctx);
+        eprintln!("thumbnails, same pixels: {:?}", t.elapsed());
+        let small = crate::selection::Mask::rect(4096, 4096, 100, 100, 600, 600);
+        let t = Instant::now();
+        let o = small.offset(5, 5).outline();
+        eprintln!("moved selection: {:?} ({} segs)", t.elapsed(), o.len());
         let t = Instant::now();
         let m = crate::selection::Mask::rect(4096, 4096, 100, 100, 3000, 3000);
         let o = m.outline();

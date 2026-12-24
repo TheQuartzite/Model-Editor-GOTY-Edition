@@ -7,6 +7,13 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.6.12 (2026-12-24)
+
+- **Changed · Window · Less waiting after each change on big images.** Only the layer you changed gets a new thumbnail, and the layers aren't put together a second time for the tab's.
+- **Changed · Window · Big images are drawn faster.** Getting a changed image ready for the screen uses all processor cores, and layers are only blended where the upper ones have something.
+- **Changed · Gradient · Dragging a gradient on a big image.** It uses all processor cores, and is drawn once per frame instead of once per mouse movement.
+- **Changed · Window · Large and detailed selections.** The outline is worked out once, not in every frame, and moving a selection only goes through the part that is selected.
+
 ## 0.6.11 (2026-12-24)
 
 - **New · Window · See where Save writes.** The status bar names the mod and file that Ctrl+S writes, or says that the open texture is read only.

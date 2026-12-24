@@ -1,5 +1,5 @@
 //! An open image tab: the document plus its history, file info, view, and
-//! the GPU texture that shows it.
+//! the picture of it on the GPU.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -8,10 +8,11 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, Vec2};
 use image::RgbaImage;
 use rayon::prelude::*;
 
-use crate::document::{DocState, composite_region};
+use crate::document::{DocState, composite_region, pixel_at, showing};
 use crate::history::History;
 use crate::io::FileKind;
 use crate::io::dds::DdsOptions;
+use crate::mixer::{Mixed, Mixer};
 use crate::selection::Mask;
 use crate::shapes::{Area, ShapeBox};
 
@@ -100,10 +101,16 @@ pub struct Doc {
     pub view: View,
     pub channel_view: ChannelView,
 
+    /// The layers put together, for tools that read the whole image, and for the
+    /// canvas when the GPU doesn't do it.
     composite: RgbaImage,
+    /// Region of `composite` that is out of date; exclusive end.
+    stale: Option<Region>,
+    /// The canvas, put together by the GPU. Otherwise it is `texture`.
+    mixed: Option<Mixed>,
     texture: Option<TextureHandle>,
-    /// Region of the display that needs recompositing; exclusive end.
-    dirty: Option<(u32, u32, u32, u32)>,
+    /// Region of the canvas that needs drawing again; exclusive end.
+    dirty: Option<Region>,
     outline: (Weak<Mask>, Arc<Vec<[(f32, f32); 2]>>),
     /// The outline as drawn on the screen, and where that was.
     pub outline_mesh: Option<(crate::canvas::OutlineAt, Arc<egui::Mesh>)>,
@@ -116,8 +123,19 @@ pub struct Doc {
     layer_thumbs_of: Vec<Weak<RgbaImage>>,
     /// Unique per open image, so the wrapped view knows when you switch tabs.
     pub key: u64,
-    /// Region recomposited since the wrapped view last took it; exclusive end.
-    wrap_dirty: Option<(u32, u32, u32, u32)>,
+    /// Region changed since the wrapped view last took it; exclusive end.
+    wrap_dirty: Option<Region>,
+}
+
+/// x0, y0, x1, y1; exclusive end.
+type Region = (u32, u32, u32, u32);
+
+/// `r` as well as what is in `to` already.
+fn grow(to: &mut Option<Region>, r: Region) {
+    *to = Some(match *to {
+        None => r,
+        Some((a, b, c, d)) => (a.min(r.0), b.min(r.1), c.max(r.2), d.max(r.3)),
+    });
 }
 
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -142,6 +160,8 @@ impl Doc {
             },
             channel_view: ChannelView::All,
             composite: RgbaImage::new(w, h),
+            stale: Some((0, 0, w, h)),
+            mixed: None,
             texture: None,
             dirty: Some((0, 0, w, h)),
             outline: (Weak::new(), Arc::new(Vec::new())),
@@ -217,15 +237,15 @@ impl Doc {
 
     pub fn redraw_all(&mut self) {
         self.dirty = Some((0, 0, self.state.width, self.state.height));
+        self.stale = self.dirty;
     }
 
-    pub fn redraw(&mut self, r: (u32, u32, u32, u32)) {
+    /// Only pixels of the active layer changed, and only inside `r`.
+    pub fn redraw(&mut self, r: Region) {
         let (w, h) = (self.state.width, self.state.height);
         let r = (r.0.min(w), r.1.min(h), r.2.min(w), r.3.min(h));
-        self.dirty = Some(match self.dirty {
-            None => r,
-            Some((a, b, c, d)) => (a.min(r.0), b.min(r.1), c.max(r.2), d.max(r.3)),
-        });
+        grow(&mut self.dirty, r);
+        grow(&mut self.stale, r);
     }
 
     pub fn set_channel_view(&mut self, v: ChannelView) {
@@ -235,18 +255,42 @@ impl Doc {
         }
     }
 
-    pub fn composite(&self) -> &RgbaImage {
+    /// The layers put together.
+    pub fn composite(&mut self) -> &RgbaImage {
+        let (w, h) = (self.state.width, self.state.height);
+        if self.composite.dimensions() != (w, h) {
+            self.composite = RgbaImage::new(w, h);
+            self.stale = Some((0, 0, w, h));
+        }
+        if let Some((x0, y0, x1, y1)) = self.stale.take().filter(|r| r.0 < r.2 && r.1 < r.3) {
+            composite_region(&self.state.layers, &mut self.composite, x0, y0, x1, y1);
+        }
         &self.composite
     }
 
-    /// Bring the GPU texture up to date and return it.
-    pub fn texture(&mut self, ctx: &egui::Context) -> &TextureHandle {
+    /// One pixel of the layers put together.
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let at = y as usize * self.state.width as usize + x as usize;
+        pixel_at(&showing(&self.state.layers), at)
+    }
+
+    /// Bring the picture on the canvas up to date and return it.
+    pub fn texture(&mut self, ctx: &egui::Context, mixer: Option<&Mixer>) -> egui::TextureId {
         let (w, h) = (self.state.width, self.state.height);
-        let size_changed = self.composite.dimensions() != (w, h);
-        if size_changed {
-            self.composite = RgbaImage::new(w, h);
-            self.dirty = Some((0, 0, w, h));
+        if let Some(mixer) = mixer {
+            // The last picture was the processor's, so the GPU starts afresh.
+            let dirty = self.dirty.take();
+            let layers = &self.state.layers;
+            if mixer.update(&mut self.mixed, (w, h), layers, self.channel_view, dirty) {
+                self.texture = None;
+                if let Some(r) = dirty {
+                    grow(&mut self.wrap_dirty, r);
+                }
+                return self.mixed.as_ref().expect("updated").id();
+            }
+            self.dirty = dirty;
         }
+        self.mixed = None;
         let full = self
             .texture
             .as_ref()
@@ -254,12 +298,10 @@ impl Doc {
         if full {
             self.dirty = Some((0, 0, w, h));
         }
-        if let Some((x0, y0, x1, y1)) = self.dirty.take().filter(|r| r.0 < r.2 && r.1 < r.3) {
-            composite_region(&self.state.layers, &mut self.composite, x0, y0, x1, y1);
-            self.wrap_dirty = Some(match self.wrap_dirty {
-                None => (x0, y0, x1, y1),
-                Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
-            });
+        if let Some(r) = self.dirty.take().filter(|r| r.0 < r.2 && r.1 < r.3) {
+            let (x0, y0, x1, y1) = r;
+            self.composite();
+            grow(&mut self.wrap_dirty, r);
             let img = self.display_region(x0, y0, x1, y1);
             let opts = TextureOptions {
                 magnification: egui::TextureFilter::Nearest,
@@ -271,13 +313,28 @@ impl Doc {
                 _ => self.texture = Some(ctx.load_texture("canvas", img, opts)),
             }
         }
-        self.texture.as_ref().expect("texture exists after update")
+        self.texture.as_ref().expect("made above").id()
+    }
+
+    /// The graphics memory its layers take.
+    pub fn gpu_bytes(&self) -> u64 {
+        self.mixed.as_ref().map_or(0, Mixed::bytes)
+    }
+
+    /// Give the graphics memory back until the image is shown again.
+    pub fn leave_gpu(&mut self) {
+        self.mixed = None;
     }
 
     /// Pixels changed since the last call (all of them with `full`), for the
-    /// wrapped view. Call after [`Doc::texture`] so the composite is current.
-    pub fn take_wrap_upload(&mut self, full: bool) -> Option<crate::wrap::gpu::CanvasUpload> {
-        let (w, h) = self.composite.dimensions();
+    /// wrapped view. Call after [`Doc::texture`], with the same `mixer`.
+    pub fn take_wrap_upload(
+        &mut self,
+        full: bool,
+        mixer: Option<&Mixer>,
+    ) -> Option<crate::wrap::gpu::CanvasUpload> {
+        use crate::wrap::gpu::{CanvasPixels, CanvasUpload};
+        let (w, h) = (self.state.width, self.state.height);
         let r = if full {
             self.wrap_dirty = None;
             (0, 0, w, h)
@@ -288,18 +345,23 @@ impl Doc {
         if x0 >= x1 || y0 >= y1 {
             return None;
         }
+        let upload = |pixels| CanvasUpload {
+            key: self.key,
+            size: [w, h],
+            region: [x0, y0, x1 - x0, y1 - y0],
+            pixels,
+        };
+        if let (Some(mixer), Some(m)) = (mixer, &self.mixed) {
+            let job = mixer.straight(m, (x0, y0, x1, y1));
+            return Some(upload(CanvasPixels::Layers(job)));
+        }
         let src = self.composite.as_raw();
         let mut data = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
         for y in y0..y1 {
             let i = ((y * w + x0) * 4) as usize;
             data.extend_from_slice(&src[i..i + ((x1 - x0) * 4) as usize]);
         }
-        Some(crate::wrap::gpu::CanvasUpload {
-            key: self.key,
-            size: [w, h],
-            region: [x0, y0, x1 - x0, y1 - y0],
-            data,
-        })
+        Some(upload(CanvasPixels::Rgba(data)))
     }
 
     fn display_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> ColorImage {
@@ -369,24 +431,18 @@ impl Doc {
             return;
         }
         self.thumbs_dirty = false;
-        let make = |img: &RgbaImage, size: u32| {
-            let (w, h) = img.dimensions();
+        let make = |(w, h): (u32, u32), size: u32, at: &(dyn Fn(usize) -> [u8; 4] + Sync)| {
             let s = size as f32 / w.max(h) as f32;
             let (tw, th) = (
                 ((w as f32 * s) as u32).max(1),
                 ((h as f32 * s) as u32).max(1),
             );
-            shrunk(img, tw, th)
+            shrunk((w, h), tw, th, at)
         };
-        // The canvas has the layers put together already, unless a change is
-        // still waiting to be drawn.
-        let ready = self.dirty.is_none()
-            && self.composite.dimensions() == (self.state.width, self.state.height);
-        let img = if ready {
-            make(&self.composite, 48)
-        } else {
-            make(&self.state.flatten(), 48)
-        };
+        // Only the pixels it is made from are worked out, not the whole image.
+        let layers = showing(&self.state.layers);
+        let size = (self.state.width, self.state.height);
+        let img = make(size, 48, &|i| pixel_at(&layers, i));
         match &mut self.thumb {
             Some(t) => t.set(img, TextureOptions::LINEAR),
             None => self.thumb = Some(ctx.load_texture("tab-thumb", img, TextureOptions::LINEAR)),
@@ -402,7 +458,8 @@ impl Doc {
             self.layer_thumbs.push(match kept {
                 Some((_, t)) => t.clone(),
                 None => {
-                    ctx.load_texture("layer-thumb", make(&l.pixels, 40), TextureOptions::LINEAR)
+                    let img = make(l.pixels.dimensions(), 40, &|i| px(&l.pixels, i));
+                    ctx.load_texture("layer-thumb", img, TextureOptions::LINEAR)
                 }
             });
             self.layer_thumbs_of.push(of);
@@ -444,11 +501,20 @@ impl Doc {
     }
 }
 
-/// `img` shrunk to `tw` × `th`. Each pixel is the average of the ones it stands for,
+/// The `i`th pixel of `img`.
+fn px(img: &RgbaImage, i: usize) -> [u8; 4] {
+    let p = &img.as_raw()[i * 4..i * 4 + 4];
+    [p[0], p[1], p[2], p[3]]
+}
+
+/// An image of `w` × `h` shrunk to `tw` × `th`; `at_px` gives its `i`th pixel. Each pixel is the average of the ones it stands for,
 /// or of up to 16 × 16 of them spread evenly when it stands for more.
-fn shrunk(img: &RgbaImage, tw: u32, th: u32) -> ColorImage {
-    let (w, h) = img.dimensions();
-    let src = img.as_raw();
+fn shrunk(
+    (w, h): (u32, u32),
+    tw: u32,
+    th: u32,
+    at_px: &(dyn Fn(usize) -> [u8; 4] + Sync),
+) -> ColorImage {
     let span = |i: u32, small: u32, big: u32| {
         let at = |i: u32| (i as u64 * big as u64 / small as u64) as u32;
         let from = at(i).min(big.saturating_sub(1));
@@ -461,9 +527,9 @@ fn shrunk(img: &RgbaImage, tw: u32, th: u32) -> ColorImage {
             let (mut sum, mut n) = ([0u32; 4], 0);
             for y in span(i / tw, th, h) {
                 for x in span(i % tw, tw, w) {
-                    let at = (y as usize * w as usize + x as usize) * 4;
-                    for (s, v) in sum.iter_mut().zip(&src[at..at + 4]) {
-                        *s += *v as u32;
+                    let p = at_px(y as usize * w as usize + x as usize);
+                    for (s, v) in sum.iter_mut().zip(p) {
+                        *s += v as u32;
                     }
                     n += 1;
                 }
@@ -487,7 +553,7 @@ mod tests {
                 let v = if x < w / 2 { 0 } else { 255 };
                 image::Rgba([v, v, v, 255])
             });
-            let t = shrunk(&img, tw, th);
+            let t = shrunk((w, h), tw, th, &|i| px(&img, i));
             assert_eq!(t.size, [tw as usize, th as usize]);
             assert_eq!(t.pixels[0], egui::Color32::BLACK, "{w}x{h}");
             assert_eq!(*t.pixels.last().unwrap(), egui::Color32::WHITE, "{w}x{h}");
@@ -496,7 +562,7 @@ mod tests {
             let v = if (x + y) % 2 == 0 { 0 } else { 200 };
             image::Rgba([v, v, v, 255])
         });
-        assert_eq!(shrunk(&grey, 1, 1).pixels, [egui::Color32::from_gray(100)]);
+        assert_eq!(shrunk((8, 8), 1, 1, &|i| px(&grey, i)).pixels, [egui::Color32::from_gray(100)]);
     }
 }
 

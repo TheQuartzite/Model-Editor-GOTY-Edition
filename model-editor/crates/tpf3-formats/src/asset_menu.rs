@@ -1139,14 +1139,14 @@ pub fn find_models(ws: &Workspace) -> Vec<Resolved> {
     out
 }
 
+/// A changed `mod.json`: its path and new text, if it changed, and what to tell the
+/// person.
+type NewModJson = (Option<(PathBuf, String)>, Vec<String>);
+
 /// `mod.json` with the mods that an entry's files come from, if it lacks any:
 /// its path and new text, and what to tell the person. `models` are the texts of
 /// models written along with it.
-pub fn with_dependencies(
-    ws: &Workspace,
-    e: &Entry,
-    models: &[&str],
-) -> Result<(Option<(PathBuf, String)>, Vec<String>), String> {
+pub fn with_dependencies(ws: &Workspace, e: &Entry, models: &[&str]) -> Result<NewModJson, String> {
     let ids = e
         .choices
         .iter()

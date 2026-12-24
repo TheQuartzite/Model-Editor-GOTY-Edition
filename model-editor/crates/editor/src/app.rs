@@ -21,6 +21,7 @@ use crate::decals::{DecalEvent, DecalTool};
 use crate::deps_window::{DepsEvent, DepsWindow, Tab as DepsTab};
 use crate::desktop;
 use crate::embellish::Embellishments;
+use crate::fbx_window::{Around, FbxEvent, FbxWindow, Host};
 use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::hub::{HubEvent, HubWindow};
 use crate::material_window::{MaterialEvent, MaterialWindow};
@@ -113,6 +114,8 @@ pub struct App {
     /// The Pan well panel (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
     tilt: Option<TiltWindow>,
+    /// The Import FBX panel.
+    fbx: Option<FbxWindow>,
     pantographs: Option<PantographWindow>,
     materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
@@ -199,6 +202,11 @@ const UPDATES: &str = "Updates";
 /// The command that opens a tool of the changelog.
 fn command_for(tool: &str) -> Option<Cmd> {
     Cmd::ALL.iter().copied().find(|c| c.tool() == tool)
+}
+
+fn is_fbx(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
 }
 
 /// The names of a model's parts, as its first LOD has them.
@@ -288,6 +296,7 @@ impl App {
             model_edit: None,
             pan_well: None,
             tilt: None,
+            fbx: None,
             pantographs: None,
             materials: None,
             parts: None,
@@ -369,6 +378,10 @@ impl App {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
             } else if arg == "--tilt" {
                 app.open_tilt();
+            } else if arg == "--import-fbx" || arg.starts_with("--import-fbx=") {
+                // `--import-fbx=loco.fbx` starts with that file.
+                let f = arg.split_once('=').map(|(_, f)| PathBuf::from(f));
+                app.open_fbx(&cc.egui_ctx, f.as_deref());
             } else if arg == "--pantographs" {
                 app.run(Cmd::Pantographs, &cc.egui_ctx);
             } else if arg == "--materials" {
@@ -413,6 +426,8 @@ impl App {
                     DepsTab::Dependencies
                 };
                 app.deps = Some(DepsWindow::new(tab, &app.ws, &app.cfg));
+            } else if is_fbx(Path::new(&arg)) {
+                app.open_fbx(&cc.egui_ctx, Some(Path::new(&arg)));
             } else {
                 app.open_path(Path::new(&arg));
             }
@@ -487,9 +502,14 @@ impl App {
             Cmd::OpenModel => {
                 if let Some(f) = rfd::FileDialog::new()
                     .add_filter("TPF3 model or multiple unit", &["mdl", "lua"])
+                    .add_filter("FBX model to import", &["fbx", "FBX"])
                     .pick_file()
                 {
-                    self.open_path(&f);
+                    if is_fbx(&f) {
+                        self.open_fbx(ctx, Some(&f));
+                    } else {
+                        self.open_path(&f);
+                    }
                 }
             }
             Cmd::OpenMod => {
@@ -578,6 +598,7 @@ impl App {
             Cmd::Materials => self.open_materials(None),
             Cmd::PanWell => self.open_pan_well(),
             Cmd::Tilt => self.open_tilt(),
+            Cmd::ImportFbx => self.open_fbx(ctx, None),
             Cmd::Pantographs => self.open_pantographs(Vec::new()),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
@@ -2337,7 +2358,8 @@ if theme::button(ui, "Rename…")
             let mut right = all;
             right.min.x = right.max.x - (all.width() / 2.0).min(340.0);
             tour::mark(ui.ctx(), "details", right);
-            if self.model.is_none() && self.unit.is_none() {
+            let importing = self.fbx.as_ref().is_some_and(|w| w.shows);
+            if self.model.is_none() && self.unit.is_none() && !importing {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
                     ui.heading("TPF3 Model Editor");
@@ -2351,7 +2373,8 @@ if theme::button(ui, "Rename…")
                 Selection::Mesh(p) => Highlight::Mesh(p.clone()),
                 Selection::Material(p) => Highlight::Material(p.clone()),
             };
-            self.viewport.plate = self.name_plate();
+            let own = self.fbx.as_ref().is_some_and(|w| w.shows_new_model());
+            self.viewport.plate = self.name_plate().filter(|_| !own);
             self.viewport.show(ui, &highlight);
             if let Some(n) = self.viewport.clicked_label.take() {
                 self.open_model_edit();
@@ -2421,7 +2444,8 @@ if theme::button(ui, "Rename…")
             || self.pan_well.is_some()
             || self.pantographs.is_some()
             || self.materials.is_some()
-            || self.tilt.is_some();
+            || self.tilt.is_some()
+            || self.fbx.is_some();
         if self.selection == Selection::None || self.model.is_none() || taken {
             return;
         }
@@ -2614,6 +2638,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_fbx();
         self.close_pantographs();
         self.materials = None;
         self.decals_gen = self.ws_gen;
@@ -2928,6 +2953,7 @@ if theme::button(ui, "Rename…")
             (parts, Cmd::Parts),
             (self.pan_well.is_some(), Cmd::PanWell),
             (self.tilt.is_some(), Cmd::Tilt),
+            (self.fbx.is_some(), Cmd::ImportFbx),
             (self.pantographs.is_some(), Cmd::Pantographs),
             (self.viewport.decal_tool.is_some(), Cmd::Decals),
             (self.model_edit.is_some(), Cmd::ModelDetails),
@@ -3127,6 +3153,7 @@ if theme::button(ui, "Rename…")
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
         // They all take the same place, and most the same clicks.
         self.close_tilt();
+        self.close_fbx();
         self.close_parts();
         self.close_pantographs();
         self.materials = None;
@@ -3200,11 +3227,96 @@ if theme::button(ui, "Rename…")
         }
         crashlog::action(format!("tilt panel: {}", m.file.display()));
         self.tilt = Some(TiltWindow::new(&self.ws, m.file.clone(), mdl));
+        self.close_fbx();
         self.close_parts();
         self.close_pan_well();
         self.close_pantographs();
         self.materials = None;
         self.viewport.decal_tool = None;
+    }
+
+    /// Open the Import FBX panel, on `file` if there is one.
+    fn open_fbx(&mut self, ctx: &egui::Context, file: Option<&Path>) {
+        if self.fbx.is_none() {
+            self.close_parts();
+            self.close_pan_well();
+            self.close_tilt();
+            self.close_pantographs();
+            self.materials = None;
+            self.viewport.decal_tool = None;
+        }
+        let w = self.fbx.get_or_insert_with(FbxWindow::new);
+        if let Some(f) = file {
+            w.open(ctx, &self.ws, f);
+        }
+    }
+
+    fn close_fbx(&mut self) {
+        let Some(w) = self.fbx.take().filter(|w| w.shows) else {
+            return;
+        };
+        drop(w);
+        // Back from the preview to what's open.
+        match &self.model {
+            Some(m) => self.viewport.set_model(
+                self.ws.clone(),
+                m.file.clone(),
+                m.mdl.as_ref().ok().cloned(),
+            ),
+            None if self.unit.is_some() => self.show_unit(false),
+            None => self.viewport.clear(),
+        }
+    }
+
+    fn fbx_panel(&mut self, ui: &mut egui::Ui) {
+        if self.fbx.is_none() {
+            return;
+        }
+        let protected = self.cfg.protected_dirs();
+        let has_mod = self.mod_root.as_deref().is_some_and(|r| {
+            r.join("mod.json").is_file()
+                && !self.is_hub_mod(r)
+                && !protected.iter().any(|d| r.starts_with(d))
+        });
+        let host = match &self.model {
+            Some(OpenModel {
+                file,
+                at: Some(at),
+                mdl: Ok(mdl),
+            }) if self.editable_model() => Some(Host { file, at, mdl }),
+            _ => None,
+        };
+        let around = Around {
+            ws: &self.ws,
+            has_mod,
+            gen: self.ws_gen,
+            host,
+            author: &self.cfg.author,
+            mods_dir: crate::wizard::mod_parents(&self.cfg)
+                .into_iter()
+                .next()
+                .map(|(_, d)| d),
+            protected,
+            backup: config::backup_dir(),
+        };
+        let Some(w) = self.fbx.as_mut() else { return };
+        match w.show(ui, &around, &mut self.viewport) {
+            FbxEvent::None => {}
+            FbxEvent::Close => self.close_fbx(),
+            FbxEvent::NewMod(root) => {
+                self.open_path(&root);
+                self.status = format!("Made the mod {}", root.display());
+            }
+            FbxEvent::Saved(done, file) => {
+                crashlog::action(format!("import fbx: {}", done.message));
+                self.fbx = None;
+                self.model_edit = None;
+                self.mod_models = None;
+                self.open_path(&file);
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+            }
+        }
     }
 
     fn close_tilt(&mut self) {
@@ -3271,6 +3383,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_fbx();
         self.materials = None;
         self.viewport.decal_tool = None;
         self.pantographs = Some(w);
@@ -3336,6 +3449,7 @@ if theme::button(ui, "Rename…")
             self.viewport.decal_tool = None;
             self.close_pan_well();
             self.close_tilt();
+            self.close_fbx();
             self.close_pantographs();
             self.materials = None;
         }
@@ -3438,6 +3552,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_fbx();
         self.close_pantographs();
     }
 
@@ -4173,6 +4288,7 @@ impl eframe::App for App {
         } else {
             self.pan_well_panel(ui);
             self.tilt_panel(ui);
+            self.fbx_panel(ui);
             self.pantograph_panel(ui);
             self.parts_panel(ui);
             self.materials_panel(ui);

@@ -482,6 +482,8 @@ needs its own tilt.
   unticked, so that they stay under the overhead line.
 - **Try it** leans the model in the 3D view before anything is saved.
 - **Remove the tilt** puts the parts back.
+- Pantographs that the Pantographs tool made rise go on moving, whichever of the two is
+  set up first.
 
 In the `.mdl`, the ticked parts go into two new nodes (`tilt_pivot` and `tilt_body`) that
 carry an animation called `tilt`, and the model's script becomes the game's

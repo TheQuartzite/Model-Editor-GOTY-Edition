@@ -145,6 +145,9 @@ pub fn validate(ws: &Workspace) -> Report {
     for f in files.iter().filter(|f| crate::soundset::is_sound_set(f)) {
         cx.check_sound_set(f);
     }
+    for f in &files {
+        cx.check_menu_entry(f);
+    }
     for f in files
         .iter()
         .filter(|f| f.to_ascii_lowercase().ends_with(".wav"))
@@ -591,6 +594,44 @@ impl Ctx<'_> {
         for t in crate::lua::string_tokens(&src).unwrap_or_default() {
             if !t.joined && !t.text.is_empty() && files.contains(&t.text.as_str()) {
                 self.check_ref(rel, &src, t.span, &t.text, "sound");
+            }
+        }
+    }
+
+    /// Things in the asset menus (`.con.lua`, and models that are listed themselves).
+    fn check_menu_entry(&mut self, rel: &str) {
+        use crate::asset_menu::{kind_of, problems, Entry};
+        let Some(kind) = kind_of(rel) else { return };
+        let Ok(src) = fs::read_to_string(self.ws.current.content_dir().join(rel)) else {
+            return;
+        };
+        if !src.contains("menuCategory") {
+            return;
+        }
+        let at = Resolved {
+            scope: Scope::Current,
+            content_path: rel.to_string(),
+        };
+        // Constructions may be written in ways only the game can follow.
+        let Ok(Some(entry)) = Entry::parse(&src, kind) else {
+            return;
+        };
+        for (_, text) in problems(self.ws, &at, &entry)
+            .into_iter()
+            .filter(|(model, _)| !model)
+        {
+            self.report.push(
+                Severity::Warning,
+                Some(&format!("content/{rel}")),
+                None,
+                text,
+                None,
+            );
+        }
+        let Ok(c) = &entry.choices else { return };
+        for t in crate::lua::string_tokens(&src).unwrap_or_default() {
+            if !t.joined && c.list.iter().any(|x| x.model == t.text) {
+                self.check_ref(rel, &src, t.span, &t.text, "model");
             }
         }
     }

@@ -7,6 +7,7 @@
 
 mod app;
 mod art_app;
+mod asset_menus;
 mod commands;
 mod config;
 mod decals;

@@ -1172,7 +1172,7 @@ fn light_texts(
 }
 
 /// `mod.json` with the mods in `ids` added, if any are missing from it.
-fn dependencies(
+pub(crate) fn dependencies(
     ws: &Workspace,
     ids: &BTreeSet<String>,
     notes: &mut BTreeSet<String>,

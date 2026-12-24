@@ -7,6 +7,12 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.5.45 (2026-12-24)
+
+- **New · Import FBX · Turn an .fbx into a new model.** File › Import FBX makes the meshes, LODs, materials, textures, animations, lights and seats from a file exported by Blender.
+- **New · Import FBX · Add an .fbx to the open model.** Attach its parts to any part of the model, or give parts of the same name a new shape. Both are shown in the 3D view first.
+- **New · Import FBX · Import again after a change.** Importing over a model replaces its shape and keeps its details, lights and materials. Imported models are not yet tried in the game.
+
 ## 0.5.44 (2026-12-24)
 
 - **New · Asset menus · Put vehicles and other models in the asset menus.** Make and change the entries of tabs such as Landscaping › Vehicles, with a button for each livery.

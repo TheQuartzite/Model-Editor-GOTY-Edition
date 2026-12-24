@@ -14,6 +14,7 @@ mod decals;
 mod deps_window;
 mod desktop;
 mod embellish;
+mod fbx_window;
 mod file_ops;
 mod hub;
 mod icons;

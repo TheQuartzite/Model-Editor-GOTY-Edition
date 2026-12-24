@@ -16,6 +16,7 @@ mod embellish;
 mod file_ops;
 mod hub;
 mod icons;
+mod label_marks;
 mod labels;
 mod material_window;
 mod mod_details;

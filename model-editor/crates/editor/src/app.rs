@@ -2261,6 +2261,12 @@ if theme::button(ui, "Rename…")
             };
             self.viewport.plate = self.name_plate();
             self.viewport.show(ui, &highlight);
+            if let Some(n) = self.viewport.clicked_label.take() {
+                self.open_model_edit();
+                if let Some(w) = self.model_edit.as_mut() {
+                    w.open_label(n);
+                }
+            }
         });
     }
 

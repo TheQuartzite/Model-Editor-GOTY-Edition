@@ -135,6 +135,34 @@ impl Lift {
         }
     }
 
+    /// Whether nothing else is on the layer.
+    fn is_all_of_layer(&self) -> bool {
+        self.selection.is_none() || self.base.pixels().all(|p| p.0[3] == 0)
+    }
+
+    /// The middle of what can be seen of the pixels, including parts outside
+    /// the image. `None` when they are all transparent.
+    fn visible_middle(&self) -> Option<(f32, f32)> {
+        let (w, h) = self.src.pixels.dimensions();
+        let mut seen = Mask::new(w, h);
+        for (i, k) in seen.data.iter_mut().enumerate() {
+            *k = self.src.px(i)[3].min(self.src.cover(i));
+        }
+        let (x0, y0, x1, y1) = seen.bounds()?;
+        // Its corners where they are now, which may be turned.
+        let at = |x: u32, y: u32| {
+            let u = (x as f32 / w as f32, y as f32 / h as f32);
+            self.bx.at((u.0 * 2.0 - 1.0, u.1 * 2.0 - 1.0))
+        };
+        let pts = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        let mid = |v: [f32; 4]| {
+            let lo = v.into_iter().fold(f32::MAX, f32::min);
+            let hi = v.into_iter().fold(f32::MIN, f32::max);
+            (lo + hi) / 2.0
+        };
+        Some((mid(pts.map(|p| p.0)), mid(pts.map(|p| p.1))))
+    }
+
     /// At its own size and upright, where sampling makes no difference.
     pub fn is_plain(&self) -> bool {
         let (w, h) = self.src.pixels.dimensions();
@@ -206,14 +234,18 @@ impl LiftEdit {
             Some(l) => (**l).clone(),
             None => Lift::take(&doc.state, sampling)?,
         };
-        Some(LiftEdit {
+        Some(LiftEdit::of(idx, doc, lift))
+    }
+
+    fn of(idx: usize, doc: &Doc, lift: Lift) -> Self {
+        LiftEdit {
             doc: idx,
             start: (lift.bx, lift.sampling),
             ratio: lift.ratio(),
             history_id: doc.history.current_id(),
             lift,
             drawn: None,
-        })
+        }
     }
 
     pub fn ratio(&self) -> f32 {
@@ -255,7 +287,12 @@ impl LiftEdit {
     }
 
     /// Keep the change, as one undo step.
-    pub fn finish(mut self, doc: &mut Doc) {
+    pub fn finish(self, doc: &mut Doc) {
+        self.finish_as(doc, None);
+    }
+
+    /// The same, with a name for the undo step.
+    fn finish_as(mut self, doc: &mut Doc, name: Option<&str>) {
         self.draw(doc);
         if self.is_stale(doc) {
             return;
@@ -284,7 +321,9 @@ impl LiftEdit {
         self.lift.pixels = st.active_layer().pixels.clone();
         let (a, b) = (self.start.0, now.0);
         st.lift = Some(Arc::new(self.lift));
-        doc.commit(if a.angle != b.angle {
+        doc.commit(if let Some(name) = name {
+            name
+        } else if a.angle != b.angle {
             "Rotate Pixels"
         } else if (a.hw, a.hh) != (b.hw, b.hh) {
             "Resize Pixels"
@@ -301,6 +340,41 @@ impl LiftEdit {
             doc.revert();
         }
     }
+}
+
+/// Move the selected pixels to the middle of the image. Without a selection,
+/// or with `whole_layer`, it is the middle of what can be seen on the layer.
+/// False when there is nothing to move, or it is there already.
+pub fn centre(idx: usize, doc: &mut Doc, whole_layer: bool) -> bool {
+    // A paste that is alone on its layer is the layer, and keeps its originals.
+    let alone = doc.state.live_lift().is_some_and(|l| l.is_all_of_layer());
+    let edit = if whole_layer && !alone && doc.state.selection.is_some() {
+        let mut st = doc.state.clone();
+        st.selection = None;
+        Lift::take(&st, Sampling::Smooth).map(|l| LiftEdit::of(idx, doc, l))
+    } else {
+        LiftEdit::new(idx, doc, Sampling::Smooth)
+    };
+    let Some(mut e) = edit else { return false };
+    let middle = if e.lift.selection.is_none() {
+        e.lift.visible_middle()
+    } else {
+        Some(e.lift.bx.c)
+    };
+    let Some(middle) = middle else { return false };
+    // Whole pixels only. Half a pixel off is as close as it gets.
+    let by = |size: u32, at: f32| {
+        let d = size as f32 / 2.0 - at;
+        (d.abs() - 0.501).ceil().max(0.0).copysign(d)
+    };
+    let d = (by(doc.state.width, middle.0), by(doc.state.height, middle.1));
+    if d.0 == 0.0 && d.1 == 0.0 {
+        return false;
+    }
+    e.lift.bx.c = (e.lift.bx.c.0 + d.0, e.lift.bx.c.1 + d.1);
+    let name = if whole_layer { "Centre Layer" } else { "Centre Pixels" };
+    e.finish_as(doc, Some(name));
+    true
 }
 
 /// Line a box up with the pixels again, so nothing blurs that needn't: whole
@@ -768,6 +842,59 @@ mod tests {
         // Never down to nothing.
         let t = tidy(b.drag_handle((1, 1), (2.0, 2.0), None), TOP_LEFT);
         assert_eq!((t.hw * 2.0, t.hh * 2.0), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_paste_centres_and_keeps_its_originals() {
+        let mut d = pasted(32, 32, logo(16, 8));
+        to(&mut d, (0.0, 0.0), (7.0, 4.0));
+        for whole_layer in [false, true] {
+            assert!(centre(0, &mut d, whole_layer));
+            let b = d.state.selection.as_ref().unwrap().bounds().unwrap();
+            assert_eq!((b.1, b.3), (14, 18));
+            assert!(b.0 == 12 || b.0 == 13, "{b:?}");
+            assert_eq!(b.2 - b.0, 7);
+            // Half a pixel off can't get better, so it stays.
+            assert!(!centre(0, &mut d, whole_layer));
+            change(&mut d, |b| b.c.0 += 9.0);
+        }
+        change(&mut d, |b| {
+            b.c.0 -= 9.0;
+            *b = b.resized(16.0, 8.0);
+        });
+        let b = d.state.selection.as_ref().unwrap().bounds().unwrap();
+        let px = &d.state.active_layer().pixels;
+        let back = image::imageops::crop_imm(&**px, b.0, b.1, 16, 8).to_image();
+        assert_eq!(back, *logo(16, 8));
+    }
+
+    #[test]
+    fn a_paste_bigger_than_the_image_centres() {
+        let mut d = pasted(16, 16, logo(64, 64));
+        assert!(centre(0, &mut d, false));
+        assert_eq!(px(&d, 7, 8), [255, 0, 0, 255]);
+        assert_eq!(px(&d, 8, 8), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_layer_centres_by_what_can_be_seen() {
+        let mut d = doc(20, 20);
+        assert!(!centre(0, &mut d, true), "an empty layer has no middle");
+        for (x, y) in [(1, 2), (2, 2), (1, 3), (2, 3)] {
+            d.state.active_pixels_mut().put_pixel(x, y, Rgba([5, 6, 7, 255]));
+        }
+        // Part of it selected: the layer still moves as one.
+        d.state.selection = Some(Arc::new(Mask::rect(20, 20, 1, 2, 2, 3)));
+        d.commit("Set up");
+        assert!(centre(0, &mut d, true));
+        for y in 0..20 {
+            for x in 0..20 {
+                let inside = (9..11).contains(&x) && (9..11).contains(&y);
+                assert_eq!(px(&d, x, y)[3] == 255, inside, "{x} {y}");
+            }
+        }
+        assert!(d.state.selection.is_none());
+        assert!(!centre(0, &mut d, true));
     }
 
     #[test]

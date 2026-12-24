@@ -15,6 +15,12 @@ image = { version = "0.25", default-features = false, features = ["tga", "png", 
 texpresso = { version = "2", default-features = false }
 ufbx = "0.11"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "adpcm", "aiff", "mp3", "flac", "ogg", "vorbis"] }
+# Runs the settings files of TPF1 and TPF2 mods, which are Lua programs (see src/port/script.rs).
+mlua = { version = "0.10", default-features = false, features = ["lua52", "vendored"], optional = true }
+
+[features]
+# Porting TPF1 and TPF2 mods. Only the editor has it, so that Malen doesn't carry Lua.
+port = ["dep:mlua"]
 
 [dev-dependencies]
 tempfile.workspace = true

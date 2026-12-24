@@ -256,7 +256,7 @@ fn existing(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn decode(actual: &Path, bytes: &[u8]) -> Result<Rgba, String> {
+pub fn decode(actual: &Path, bytes: &[u8]) -> Result<Rgba, String> {
     let ext = actual
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -304,6 +304,83 @@ pub fn encode_tga(img: &Rgba) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The compressions TPF3 asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DdsKind {
+    /// DXT1: colour without alpha.
+    Bc1,
+    /// DXT5: colour with smooth alpha.
+    Bc3,
+    /// Red and green only, for normal maps.
+    Bc5,
+}
+
+impl DdsKind {
+    pub fn four_cc(self) -> &'static [u8; 4] {
+        match self {
+            DdsKind::Bc1 => b"DXT1",
+            DdsKind::Bc3 => b"DXT5",
+            DdsKind::Bc5 => b"BC5U",
+        }
+    }
+
+    pub fn block_bytes(self) -> usize {
+        match self {
+            DdsKind::Bc1 => 8,
+            _ => 16,
+        }
+    }
+}
+
+/// A `.dds` of an image and its mip levels, largest first.
+pub fn encode_dds(levels: &[image::RgbaImage], kind: DdsKind) -> Vec<u8> {
+    let (w, h) = levels.first().map_or((0, 0), |l| l.dimensions());
+    let format = match kind {
+        DdsKind::Bc1 => texpresso::Format::Bc1,
+        DdsKind::Bc3 => texpresso::Format::Bc3,
+        DdsKind::Bc5 => texpresso::Format::Bc5,
+    };
+    // The best search takes many seconds for a very large picture.
+    let algorithm = if w * h > 2048 * 2048 {
+        texpresso::Algorithm::RangeFit
+    } else {
+        texpresso::Algorithm::ClusterFit
+    };
+    let params = texpresso::Params {
+        algorithm,
+        ..Default::default()
+    };
+    let mut data = Vec::new();
+    for level in levels {
+        let (w, h) = (level.width() as usize, level.height() as usize);
+        let at = data.len();
+        data.resize(at + format.compressed_size(w, h), 0);
+        format.compress(level.as_raw(), w, h, params, &mut data[at..]);
+    }
+    let mut out = dds_header(w, h, levels.len() as u32, kind);
+    out.extend(data);
+    out
+}
+
+/// The classic 128-byte header, with every field the game reads.
+pub fn dds_header(w: u32, h: u32, levels: u32, kind: DdsKind) -> Vec<u8> {
+    let mut head = [0u32; 32];
+    head[0] = u32::from_le_bytes(*b"DDS ");
+    head[1] = 124;
+    // Caps, height, width, pixel format, mip count and size are all given.
+    head[2] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x2_0000 | 0x8_0000;
+    head[3] = h;
+    head[4] = w;
+    head[5] = w.div_ceil(4) * h.div_ceil(4) * kind.block_bytes() as u32;
+    head[7] = levels;
+    head[19] = 32;
+    head[20] = 0x4;
+    head[21] = u32::from_le_bytes(*kind.four_cc());
+    // Texture, complex, mipmaps.
+    head[27] = 0x1000 | 0x8 | 0x40_0000;
+    head.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
 pub fn decode_tga(bytes: &[u8]) -> Result<Rgba, String> {

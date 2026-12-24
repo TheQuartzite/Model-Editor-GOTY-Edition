@@ -102,6 +102,10 @@ impl Mod {
         )
     }
 
+    fn remove(&self, mdl: &Mdl) -> Result<Change, String> {
+        tilt::remove(&self.ws, &ModelLocation::find(&self.ws, &self.file), mdl)
+    }
+
     fn save(&self, c: Change) -> fileops::Done {
         let before = self.mdl().file.src;
         c.commit(&self.file, &before, &self.dir.join("backup"), Vec::new())
@@ -245,7 +249,7 @@ fn seats_and_labels_follow_the_body() {
     );
     assert!(after.file.src.contains(r#"childId = "tilt_body""#));
     assert!(after.file.src.contains(r#"childId = "body""#));
-    let back = Mdl::parse(tilt::remove(&after).unwrap().text).unwrap();
+    let back = Mdl::parse(m.remove(&after).unwrap().text).unwrap();
     assert_eq!(seats(&back), before);
 }
 
@@ -291,7 +295,7 @@ fn another_angle_is_scaled_from_the_games_and_can_be_changed_undone_and_removed(
         }
     }
 
-    let gone = Mdl::parse(tilt::remove(&two).unwrap().text).unwrap();
+    let gone = Mdl::parse(m.remove(&two).unwrap().text).unwrap();
     assert_eq!(tilt::now(&gone), Now::Upright);
     for lod in 0..2 {
         same(&drawn(&before, lod, None), &drawn(&gone, lod, None));
@@ -375,7 +379,7 @@ fn says_what_it_cant_do_and_keeps_a_custom_script_to_put_back() {
         "{:?}",
         c.notes
     );
-    let gone = tilt::remove(&Mdl::parse(c.text).unwrap()).unwrap().text;
+    let gone = m.remove(&Mdl::parse(c.text).unwrap()).unwrap().text;
     assert!(gone.contains("name = \"steam.trf\"") && !gone.contains("scriptBeforeTilt"));
 
     // The pantograph tool's own script runs another: one that tilts can stay.
@@ -401,7 +405,7 @@ fn says_what_it_cant_do_and_keeps_a_custom_script_to_put_back() {
     .unwrap();
     assert_eq!(tilt::now(&m.mdl()), Now::Authored(vec!["roof".into()]));
     assert!(m.plan(&settings(None)).is_err());
-    let gone = Mdl::parse(tilt::remove(&m.mdl()).unwrap().text).unwrap();
+    let gone = Mdl::parse(m.remove(&m.mdl()).unwrap().text).unwrap();
     assert_eq!(tilt::now(&gone), Now::Upright);
     assert!(gone.file.src.contains("x.ani") && gone.file.src.contains("default_train"));
 

@@ -237,6 +237,11 @@ fn corners_of(raw: &RawMesh, world: &[f64; 16]) -> Vec<Vec<[f64; 3]>> {
 }
 
 impl NodeMesh {
+    /// Every sub-mesh's triangle corners in model space, three to a triangle.
+    pub fn corners(&self) -> &[Vec<[f64; 3]>] {
+        &self.corners
+    }
+
     pub fn new(
         node: usize,
         node_path: String,

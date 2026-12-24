@@ -25,9 +25,11 @@ use tpf3_formats::parts::{
     Target,
 };
 use tpf3_formats::path::{Resolved, Scope};
+use tpf3_formats::rise::{self, Wire};
 use tpf3_formats::workspace::{Location, ModFolder, Workspace};
 
 use crate::model_tree;
+use crate::pantographs::wire_extra;
 use crate::theme;
 use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
 use crate::viewport::{Extra, Pick, Viewport};
@@ -119,6 +121,10 @@ pub struct PartsWindow {
     up: Option<Vec<usize>>,
     /// Take those rather than all of it.
     stay_up: bool,
+    /// Open the Pantographs panel on it once it's added.
+    fit_next: bool,
+    /// Height of the game's overhead wire.
+    wire: Wire,
     /// Where the next pantograph stands, and the part to attach it to: the middle
     /// of a well's floor, or where the last one was put.
     stand: Option<([f64; 3], String)>,
@@ -147,7 +153,7 @@ pub struct PartsWindow {
 }
 
 impl PartsWindow {
-    pub fn new(file: &Path, at: Resolved, tab: Tab) -> Self {
+    pub fn new(ws: &Workspace, file: &Path, at: Resolved, tab: Tab) -> Self {
         PartsWindow {
             file: file.to_path_buf(),
             at,
@@ -175,6 +181,8 @@ impl PartsWindow {
             which: 0,
             up: None,
             stay_up: true,
+            fit_next: true,
+            wire: rise::wire(ws),
             stand: None,
             source: None,
             source_nodes: BTreeSet::new(),
@@ -340,7 +348,7 @@ impl PartsWindow {
     }
 
     /// The bottom of the panel: what was just done, and the button that adds.
-    fn foot(&self, ui: &mut egui::Ui, ws: &Workspace) -> Foot {
+    fn foot(&mut self, ui: &mut egui::Ui, ws: &Workspace) -> Foot {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         if let Some((ok, m)) = &self.message {
             ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
@@ -379,6 +387,10 @@ impl PartsWindow {
                     .small()
                     .color(theme::p().warn),
             );
+        }
+        if panto {
+            ui.checkbox(&mut self.fit_next, "Fit it to the wire next")
+                .on_hover_text("Once it's added, opens the Pantographs tool, which sets it to the height of the overhead wire and makes it rise and lower");
         }
         let label = match (panto, self.spots().len()) {
             (true, 1) => "Add the pantograph".to_string(),
@@ -850,6 +862,10 @@ impl PartsWindow {
 
     fn ghost(&self) -> Vec<Extra> {
         let lamps = self.lamps.ghost(&self.places());
+        let wire = (self.tab == Tab::Pantograph && !self.source_nodes.is_empty()).then(|| {
+            let x = self.pos[0];
+            wire_extra(self.wire, x - 6.0, x + 6.0)
+        });
         self.places()
             .into_iter()
             .map(|(_, _, m)| Extra {
@@ -863,6 +879,7 @@ impl PartsWindow {
                 alpha: 0.9,
             })
             .chain(lamps)
+            .chain(wire)
             .collect()
     }
 

@@ -28,6 +28,11 @@ impl PartsWindow {
         self.reach([0.0, 0.0, 1.0])
     }
 
+    /// The pantograph just added is to be fitted to the wire.
+    pub fn fits_next(&self) -> bool {
+        self.tab == Tab::Pantograph && self.fit_next
+    }
+
     /// Remember where the pantograph's foot is, for the next one tried.
     fn keep_spot(&mut self) {
         let foot = self.pos[2] - self.below();
@@ -247,6 +252,11 @@ impl PartsWindow {
         if foot != was {
             self.pos[2] = round(foot + self.below());
             moved = true;
+        }
+        let over = self.pos[2] + self.below() - self.wire.contact;
+        if over.abs() > 0.005 {
+            let way = if over > 0.0 { "above" } else { "below" };
+            wrapped(ui, &format!("As it was modelled, its head is {:.2} m {way} the overhead wire (the yellow line). The Pantographs tool sets that right once it's added.", over.abs()));
         }
         let turned = self.rot[2].abs() > 90.0;
         let turn = form_row(ui, "Direction", "Which way its arm points", |ui| {

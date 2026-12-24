@@ -18,7 +18,7 @@
 //! game's file, so that which end leans to which side never has to be guessed.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::anim::{parse_ani, AnimSource, MatrixKeys};
 use crate::lua::{quote, Edits, Node, Span, Table, Value};
@@ -28,6 +28,7 @@ use crate::mdl_edit::{
 };
 use crate::panto;
 use crate::parts::{checked, edited, leaf, subtree, without_lod, Change};
+use crate::rise::{self, script};
 use crate::scene::{find_ref, invert, ModelLocation};
 use crate::workspace::Workspace;
 
@@ -149,9 +150,26 @@ fn file_name(s: &str) -> &str {
     s.rsplit(['/', ':']).next().unwrap_or(s)
 }
 
-/// How the names of the scripts begin that the pantograph tool writes. Each runs
-/// another script and then moves the pantographs.
-const PANTOGRAPH_SCRIPT: &str = "pantograph_over_";
+/// The script to put in place of `mdl`'s, where `base` is the one wanted: one that
+/// also moves the model's pantographs if it has any that move.
+fn with_pantographs(
+    ws: &Workspace,
+    loc: &ModelLocation,
+    mdl: &Mdl,
+    base: &str,
+) -> Result<(String, Vec<NewFile>), String> {
+    let kept = match &loc.at {
+        Some(at) => rise::keep_moving(ws, at, mdl, base)?,
+        None => None,
+    };
+    Ok(match kept {
+        None => (base.to_string(), Vec::new()),
+        Some(s) => {
+            let files = s.new_files(loc.file.parent().unwrap_or(Path::new("")))?;
+            (s.name, files)
+        }
+    })
+}
 
 /// The model's script, if tilting would take its place and it isn't the game's
 /// default for trains. A pantograph script that runs the tilting one can stay.
@@ -161,7 +179,7 @@ pub fn other_script<'a>(loc: &ModelLocation, mdl: &'a Mdl) -> Option<&'a str> {
     if ["default_train.trf", "tilting_train.trf"].contains(&name) {
         return None;
     }
-    if name.starts_with(PANTOGRAPH_SCRIPT) {
+    if script::is_ours(name) {
         let beside = loc.file.with_file_name(format!("{name}.lua"));
         let runs = std::fs::read_to_string(beside).unwrap_or_default();
         if name.contains("tilting") || runs.contains("tilting_train.trf") {
@@ -601,11 +619,13 @@ fn reattach(
 
 /// The script and curve speed of a model that leans.
 fn metadata_edits(
+    ws: &Workspace,
     loc: &ModelLocation,
     mdl: &Mdl,
     s: &Settings,
-    notes: &mut Vec<String>,
+    change: &mut Change,
 ) -> Result<Edits, String> {
+    let notes = &mut change.notes;
     let src = &mdl.file.src;
     let mut e = Edits::new();
     let meta = mdl
@@ -613,7 +633,36 @@ fn metadata_edits(
         .get("metadata")
         .filter(|m| m.as_table().is_some())
         .ok_or("this model has no metadata, so it isn't a vehicle")?;
-    let fresh = format!("{{ name = {}, }}", quote(TILTING_SCRIPT));
+    let old = other_script(loc, mdl);
+    let mut lost = old.map(|old| {
+        format!(
+            "The game's tilting script took the place of {}, so whatever only that one animated stands still.",
+            file_name(old)
+        )
+    });
+    // The one to put back when the tilt is taken out.
+    let mut before = old.map(str::to_string);
+    let mut new = TILTING_SCRIPT.to_string();
+    if let Some(old) = old.filter(|o| script::is_ours(o)) {
+        let runs = loc.file.parent().and_then(|d| script::runs(d, old));
+        match with_pantographs(ws, loc, mdl, TILTING_SCRIPT) {
+            Ok((name, files)) if name != TILTING_SCRIPT => {
+                new = name;
+                change.files.extend(files);
+                lost = None;
+                // The pantographs are added to it again then.
+                before = runs.or(before);
+            }
+            Ok(_) => {
+                lost = Some("The tilting script took the place of the one that moves the pantographs. Set the pantographs up again for them to move.".into());
+            }
+            Err(why) => {
+                lost = Some(format!("The tilting script took the place of the one that moves the pantographs, so they stand still: {why}."));
+            }
+        }
+        before = before.filter(|b| file_name(b) != "default_train.trf");
+    }
+    let fresh = format!("{{ name = {}, }}", quote(&new));
     match meta
         .as_table()
         .and_then(|t| t.get("transformatorConfig"))
@@ -630,22 +679,12 @@ fn metadata_edits(
             let t = c.as_table().expect("checked above");
             match t.get("transformator").filter(|n| n.as_table().is_some()) {
                 // One that runs the tilting script itself stays.
-                Some(_)
-                    if other_script(loc, mdl).is_none()
-                        && script(mdl)
-                            .is_some_and(|s| file_name(s).starts_with(PANTOGRAPH_SCRIPT)) => {}
-                Some(n) => set_field(&mut e, src, n, "name", &quote(TILTING_SCRIPT)),
+                Some(_) if old.is_none() && script(mdl).is_some_and(script::is_ours) => {}
+                Some(n) => set_field(&mut e, src, n, "name", &quote(&new)),
                 None => set_field(&mut e, src, c, "transformator", &fresh),
             }
-            if let Some(old) = other_script(loc, mdl) {
-                notes.push(if file_name(old).starts_with(PANTOGRAPH_SCRIPT) {
-                    "The tilting script took the place of the one that moves the pantographs. Set the pantographs up again for them to move.".into()
-                } else {
-                    format!(
-                        "The game's tilting script took the place of {}, so whatever only that one animated stands still.",
-                        file_name(old)
-                    )
-                });
+            notes.extend(lost);
+            if let Some(old) = &before {
                 match t.get("params").filter(|n| n.as_table().is_some()) {
                     Some(p) => set_field(&mut e, src, p, SCRIPT_BEFORE, &quote(old)),
                     None => set_field(
@@ -838,7 +877,7 @@ pub fn plan(
     let text = checked(e, src)?;
     // The rest is read again, as the first edits moved it.
     let moved = Mdl::parse(text).map_err(|e| e.to_string())?;
-    let e = metadata_edits(loc, &moved, s, &mut change.notes)?;
+    let e = metadata_edits(ws, loc, &moved, s, &mut change)?;
     change.text = checked(e, &moved.file.src)?;
     let angle = s.angle.unwrap_or_else(|| {
         read_ani(ws, loc, GAME_ANI)
@@ -1000,7 +1039,7 @@ pub fn upright(mdl: &Mdl) -> Result<Upright, String> {
 
 /// Make the model stay upright again: ours come out whole; an author's own keep
 /// their nodes and lose the animation.
-pub fn remove(mdl: &Mdl) -> Result<Change, String> {
+pub fn remove(ws: &Workspace, loc: &ModelLocation, mdl: &Mdl) -> Result<Change, String> {
     let mut change = Change {
         what: "Removed the tilt".into(),
         ..Default::default()
@@ -1029,7 +1068,10 @@ pub fn remove(mdl: &Mdl) -> Result<Change, String> {
     let transf = conf
         .and_then(Node::as_table)
         .and_then(|c| c.get("transformator"));
-    if let (Some(n), Some("tilting_train.trf")) = (transf, script(&up).map(file_name)) {
+    let now = script(&up).unwrap_or_default();
+    let runs = loc.file.parent().and_then(|d| script::runs(d, now));
+    let tilting = file_name(runs.as_deref().unwrap_or(now)) == "tilting_train.trf";
+    if let Some(n) = transf.filter(|_| tilting) {
         let params = conf
             .and_then(Node::as_table)
             .and_then(|c| c.get("params"))
@@ -1037,15 +1079,24 @@ pub fn remove(mdl: &Mdl) -> Result<Change, String> {
         let before = params
             .and_then(Node::as_table)
             .and_then(|p| p.get_str(SCRIPT_BEFORE));
-        set_field(
-            &mut e,
-            src,
-            n,
-            "name",
-            &quote(before.unwrap_or(DEFAULT_SCRIPT)),
-        );
-        if let Some(p) = params {
-            remove_field(&mut e, src, p, SCRIPT_BEFORE);
+        let before = before.unwrap_or(DEFAULT_SCRIPT);
+        let back = if script::is_ours(before) {
+            Ok((before.to_string(), Vec::new()))
+        } else {
+            with_pantographs(ws, loc, &up, before)
+        };
+        match back {
+            Ok((name, files)) => {
+                set_field(&mut e, src, n, "name", &quote(&name));
+                change.files.extend(files);
+                if let Some(p) = params {
+                    remove_field(&mut e, src, p, SCRIPT_BEFORE);
+                }
+            }
+            // The tilting script has nothing left to tilt, and moves the pantographs.
+            Err(why) => change
+                .notes
+                .push(format!("The model still uses the tilting script: {why}.")),
         }
     }
     let land = up

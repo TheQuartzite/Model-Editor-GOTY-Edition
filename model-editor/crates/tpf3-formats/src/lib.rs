@@ -29,6 +29,7 @@
 //! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
+//! - [`rise`]: making a pantograph fold and rise to the overhead wire.
 //! - [`sync`]: keeping your staging area and the game's the same, file by file.
 //! - [`tilt`]: making a train body lean into curves, and taking that out again.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
@@ -66,6 +67,7 @@ pub mod panwell;
 pub mod particles;
 pub mod parts;
 pub mod path;
+pub mod rise;
 pub mod scene;
 pub mod soundset;
 pub mod sync;

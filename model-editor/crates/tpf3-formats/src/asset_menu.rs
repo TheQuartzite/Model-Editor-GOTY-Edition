@@ -399,8 +399,19 @@ fn spots(root: &Node) -> Result<Spots, String> {
     })
 }
 
+/// The field that says what a construction is. The documentation calls it `type`, the
+/// official example asset `constructionType`.
+fn type_field(root: &Table) -> &'static str {
+    if root.get("type").is_none() && root.get("constructionType").is_some() {
+        "constructionType"
+    } else {
+        "type"
+    }
+}
+
 fn is_asset(root: &Table) -> bool {
-    root.get_str("type").is_some_and(|t| t.starts_with("ASSET"))
+    root.get_str(type_field(root))
+        .is_some_and(|t| t.starts_with("ASSET"))
 }
 
 impl Entry {
@@ -466,7 +477,7 @@ impl Entry {
             icon: text("description", "icon"),
             places,
             on_track: (kind == Kind::Construction && is_asset(t))
-                .then(|| t.get_str("type") == Some("ASSET_TRACK")),
+                .then(|| t.get_str(type_field(t)) == Some("ASSET_TRACK")),
             year_from: year("yearFrom"),
             year_to: year("yearTo"),
             choices,
@@ -507,6 +518,7 @@ impl Entry {
             Kind::Model => keys(&format!("metadata.{path}")),
         };
         let mut out = src.to_string();
+        let kind_field = type_field(LuaFile::parse(src).map_err(|e| e.to_string())?.table());
         let mut set = |changed: bool, path: &str, value: String| -> Result<(), String> {
             if changed {
                 out = mdl_tree::set_at(&out, &at(path), Some(&value))?;
@@ -533,7 +545,7 @@ impl Entry {
         if let Some(track) = self.on_track {
             set(
                 old.on_track != self.on_track,
-                "type",
+                kind_field,
                 quote(asset_type(track)),
             )?;
         }
@@ -810,6 +822,10 @@ pub const SCRIPT: &str = r#"-- Places the model that is picked in the Settings p
 function data()
 return {
 	updateFn = function(captureParams, params)
+		-- Some scripts are written with these two the other way round.
+		if not captureParams.models then
+			captureParams, params = params, captureParams
+		end
 		local models = captureParams.models
 		local picked = params[captureParams.picker] or 1
 		return {
@@ -1303,6 +1319,13 @@ end
             "{out}"
         );
         assert!(out.contains("trains = { \"a.mdl\", \"b.mdl\" }"));
+        // The official example asset's name for the type.
+        let named = BY_HAND.replace("type = \"ASSET", "constructionType = \"ASSET");
+        let mut as_example = Entry::parse(&named, Kind::Construction).unwrap().unwrap();
+        let track = as_example.on_track.unwrap();
+        as_example.on_track = Some(!track);
+        let out = as_example.apply_to(&named).unwrap();
+        assert!(!out.contains("\ttype =") && out.contains("constructionType = \"ASSET"));
         // Its script may not cope with a lone model.
         e.choices.as_mut().unwrap().list.pop();
         assert!(e.apply_to(BY_HAND).is_err());

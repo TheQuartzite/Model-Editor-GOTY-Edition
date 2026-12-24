@@ -15,6 +15,8 @@ use wgpu::util::DeviceExt;
 pub const CUTOUT: u32 = 1;
 pub const GREY: u32 = 2;
 pub const CANVAS: u32 = 4;
+/// A see-through material (glass, or a body whose texture has the windows).
+pub const SEE_THROUGH: u32 = 8;
 
 const MSAA: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -183,12 +185,16 @@ fn shade(i: VOut, front: bool) -> vec4<f32> {
 @fragment fn fs_opaque(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let c = shade(i, front);
     if ((i.flags & 1u) != 0u && c.a < 0.5) { discard; }
+    // See-through parts draw their solid areas here, with depth, like the
+    // model editor; only the see-through areas are left for the blend pass.
+    if ((i.flags & 8u) != 0u && c.a < 0.98) { discard; }
     return vec4<f32>(c.rgb, 1.0);
 }
 
 @fragment fn fs_blend(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let c = shade(i, front);
-    return vec4<f32>(c.rgb, clamp(c.a, 0.15, 1.0));
+    if (c.a >= 0.98) { discard; }
+    return vec4<f32>(c.rgb, max(c.a, 0.15));
 }
 "#;
 
@@ -708,7 +714,12 @@ impl CallbackTrait for WrapCallback {
             pass.set_vertex_buffer(0, mesh.vbuf.slice(..));
             for transparent in [false, true] {
                 pass.set_pipeline(if transparent { &gpu.blend } else { &gpu.opaque });
-                for b in mesh.batches.iter().filter(|b| b.transparent == transparent) {
+                // See-through batches go in both passes: solid areas first, then glass.
+                for b in mesh
+                    .batches
+                    .iter()
+                    .filter(|b| b.transparent || !transparent)
+                {
                     let bind = match b.tex {
                         TexSlot::Canvas => gpu
                             .canvas

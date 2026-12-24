@@ -23,7 +23,8 @@ use tpf3_formats::mdl::Mdl;
 use tpf3_formats::scene::{self, ModelLocation, Scene};
 
 use gpu::{
-    Batch, CANVAS, CUTOUT, CanvasUpload, GREY, MeshData, TexSlot, Uniforms, Vertex, WrapCallback,
+    Batch, CANVAS, CUTOUT, CanvasUpload, GREY, MeshData, SEE_THROUGH, TexSlot, Uniforms, Vertex,
+    WrapCallback,
 };
 
 /// One drawable part of the model, kept for building the mesh and for picking.
@@ -295,6 +296,9 @@ impl WrapView {
         for ((transparent, kind, idx, cutout), parts) in groups {
             let start = vertices.len() as u32;
             let mut flags = if cutout { CUTOUT } else { 0 };
+            if transparent {
+                flags |= SEE_THROUGH;
+            }
             let tex = match kind {
                 2 => {
                     flags |= CANVAS;

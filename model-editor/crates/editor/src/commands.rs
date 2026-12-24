@@ -149,7 +149,7 @@ impl Cmd {
             Cmd::LiveryWizard => "repaint a vehicle",
             Cmd::Decals => "put images on the model",
             Cmd::OpenInArtApp => "paint selected texture malen",
-            Cmd::Parts => "add a pantograph",
+            Cmd::Parts => "add a pantograph headlights taillights",
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
             Cmd::MakeIcons => "in-game store list icons screenshot",

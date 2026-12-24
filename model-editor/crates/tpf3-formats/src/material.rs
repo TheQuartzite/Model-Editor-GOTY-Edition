@@ -670,7 +670,7 @@ pub enum Known {
 #[derive(Debug, Clone)]
 pub struct Catalog {
     pub types: Vec<TypeInfo>,
-    samplers: BTreeMap<String, String>,
+    pub(crate) samplers: BTreeMap<String, String>,
     /// How many types were read from the game's own files.
     pub from_game: usize,
 }

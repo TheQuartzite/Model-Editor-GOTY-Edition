@@ -142,6 +142,15 @@ pub fn validate(ws: &Workspace) -> Report {
     {
         cx.check_mu(f);
     }
+    for f in files.iter().filter(|f| crate::soundset::is_sound_set(f)) {
+        cx.check_sound_set(f);
+    }
+    for f in files
+        .iter()
+        .filter(|f| f.to_ascii_lowercase().ends_with(".wav"))
+    {
+        cx.check_wav(f);
+    }
 
     // Materials and meshes nothing points to.
     for f in files
@@ -518,6 +527,92 @@ impl Ctx<'_> {
         }
         self.check_mesh_attributes(rel, &src, &mdl);
         self.check_animations(rel, &src, &mdl);
+        self.check_sound_config(rel, &src, &mdl);
+    }
+
+    /// The sound set a model names, and the files it plays instead of the set's.
+    fn check_sound_config(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let Some(sound) = mdl
+            .table()
+            .get_table("metadata")
+            .and_then(|m| m.get_table("soundConfig"))
+        else {
+            return;
+        };
+        let set = sound.get_table("soundSet").and_then(|s| s.get("name"));
+        if let Some((n, name)) = set.and_then(|n| Some((n, n.as_str()?))) {
+            if name.ends_with(".snd") {
+                self.check_ref(rel, src, n.span, &format!("{name}.lua"), "sound set");
+            } else if !name.is_empty() {
+                self.report.push(
+                    Severity::Warning,
+                    Some(&format!("content/{rel}")),
+                    Some(line_col(src, n.span.start).0),
+                    format!("sound set \"{name}\" doesn't end in .snd"),
+                    Some("TPF3 names a sound set by its path without the .lua, e.g. \"::/vehicle/train/shared/sound/train_diesel.snd\"; choose one in Tools, Sound sets"),
+                );
+            }
+        }
+        let effects = sound.get_table("effects").map(|t| t.named());
+        for n in effects.into_iter().flatten().flat_map(|(_, n)| {
+            let one = std::iter::once(n);
+            one.chain(n.as_table().into_iter().flat_map(|t| t.array()))
+        }) {
+            if let Some(file) = n.as_str() {
+                self.check_ref(rel, src, n.span, file, "sound");
+            }
+        }
+    }
+
+    /// A sound set: every sound in it must be complete, and its files must exist.
+    fn check_sound_set(&mut self, rel: &str) {
+        use crate::soundset::{ReadError, SoundSet};
+        let Some(src) = self.read_lua(rel) else {
+            return;
+        };
+        let set = match SoundSet::parse(&src) {
+            Ok(s) => s,
+            Err(ReadError::Broken(e)) => return self.parse_failed(rel, &src, &e),
+            // Written by hand; the game may well read it.
+            Err(ReadError::NoHelper) => return,
+        };
+        for s in &set.sounds {
+            for p in s.problems() {
+                self.report.push(
+                    Severity::Warning,
+                    Some(&format!("content/{rel}")),
+                    None,
+                    format!("sound \"{}\": {p}", s.helper.label),
+                    None,
+                );
+            }
+        }
+        let files = set.files();
+        for t in crate::lua::string_tokens(&src).unwrap_or_default() {
+            if !t.joined && !t.text.is_empty() && files.contains(&t.text.as_str()) {
+                self.check_ref(rel, &src, t.span, &t.text, "sound");
+            }
+        }
+    }
+
+    /// The game wants mono, 16-bit, 48,000 Hz sounds.
+    fn check_wav(&mut self, rel: &str) {
+        let Ok(bytes) = fs::read(self.ws.current.content_dir().join(rel)) else {
+            return;
+        };
+        let problems = match crate::audio::WavInfo::read(&bytes) {
+            Some(i) => i.problems(),
+            None => vec!["isn't a readable .wav".into()],
+        };
+        if !problems.is_empty() {
+            self.report.push(
+                Severity::Warning,
+                Some(&format!("content/{rel}")),
+                None,
+                format!("this sound {}", problems.join(", ")),
+                Some("choose the file again in Tools, Sound sets, and the editor converts it"),
+            );
+        }
     }
 
     /// Find a file a reference points to without reporting anything.

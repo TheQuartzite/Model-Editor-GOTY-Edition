@@ -697,6 +697,33 @@ and taking a fused piece out of another model.
 ![Removing headlights](docs/screenshots/parts-remove.png)
 ![Adding a part from another model](docs/screenshots/parts-add.png)
 
+### Sound sets
+
+**Tools → Sound sets…** (Ctrl+Shift+S) edits what a vehicle sounds like. A sound set is
+a `.snd.lua` file that says which sounds play and when; a model names its set in
+`metadata.soundConfig.soundSet`. The list on the left has the sets of the open mod, of
+the other mods and of the game, and marks the one the open model uses.
+
+- **Copy into this mod…** copies a set of the game or of another mod, so that it can be
+  changed. It plays the original's sound files until you choose others.
+- **New sound set…** starts an empty one.
+- **Use on this model** writes the set's name into the open `.mdl`.
+- **Add a sound** adds a loop, an event (horn, doors and so on), brakes, wheel squeal,
+  rail joints, or one of the game's ready-made engines. Each sound opens to show its
+  sound files, reference distance, and what its volume and pitch follow. Volume and pitch
+  curves are edited by dragging their points or typing the numbers.
+- **Choose…** takes a WAV, OGG, MP3, FLAC or AIFF file into the mod, converted to what the
+  game needs: WAV, mono, 16 bit, 48,000 Hz.
+- **Play** plays one sound file. **Test drive** plays the loops together as the vehicle
+  pulls away, runs and slows down. It is the editor's own estimate, without brakes,
+  squeal, rail joints, ready-made engines or scripts.
+
+**Save** rewrites only the sounds that changed, and backs the old file up first. Sounds
+added by code the editor doesn't know, such as a loop, are kept but not listed. A set not
+built with the game's `soundsetutil.lua` can only be opened in a text editor.
+
+![The Sound sets window](docs/screenshots/sound-sets.png)
+
 ### Mod details (name, description, creators)
 
 **Mod details…** above the Models list (or right-click a mod in the Mods list,
@@ -728,6 +755,8 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - animations (`.ani` files and inline keyframes) have as many times as matrices,
   at least one keyframe, and start at 0;
 - the bounding box encloses the lights;
+- a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
+  48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);
 - `mod.json` doesn't set `severityRemove` to `"None"` for a mod that adds models,
   and a texture-only mod is told about `"cosmetic": true`.
@@ -750,6 +779,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
 | Recess Cutter | Ctrl+Shift+W |
+| Sound sets | Ctrl+Shift+S |
 | Validate | F5 |
 | Problems list | Ctrl+J |
 | Open texture in art app | Ctrl+E |
@@ -795,7 +825,8 @@ model-editor/
   crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs), pantographs (panto.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs), sound sets (soundset.rs)
+                        and sound files (audio.rs)
   crates/crashlog/      verbose crash logs
   crates/tpf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)

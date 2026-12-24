@@ -25,6 +25,7 @@ pub enum Cmd {
     Decals,
     Parts,
     ModelDetails,
+    SoundSets,
     ModDetails,
     ToggleProblems,
     OpenInArtApp,
@@ -51,6 +52,7 @@ impl Cmd {
         Cmd::MakeIcons,
         Cmd::PanWell,
         Cmd::ModelDetails,
+        Cmd::SoundSets,
         Cmd::Decals,
         Cmd::Parts,
         Cmd::ModDetails,
@@ -82,6 +84,7 @@ impl Cmd {
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::ModelDetails => "model_details",
+            Cmd::SoundSets => "sound_sets",
             Cmd::ModDetails => "mod_details",
             Cmd::ToggleProblems => "toggle_problems",
             Cmd::OpenInArtApp => "open_in_art_app",
@@ -111,6 +114,7 @@ impl Cmd {
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
             Cmd::ModelDetails => "Model details…",
+            Cmd::SoundSets => "Sound sets…",
             Cmd::ModDetails => "Mod details…",
             Cmd::ToggleProblems => "Problems list",
             Cmd::OpenInArtApp => "Open in art app",
@@ -133,6 +137,7 @@ impl Cmd {
             Cmd::PanWell => "cut a pan well into the roof",
             Cmd::MakeIcons => "in-game store list icons screenshot",
             Cmd::ModelDetails => "name years power capacity particles",
+            Cmd::SoundSets => "engine horn doors audio wav",
             Cmd::ModDetails => "edit name description creators",
             Cmd::Dependencies => "mods this mod needs",
             Cmd::Validate => "check the mod for problems",
@@ -179,6 +184,7 @@ impl Cmd {
             Cmd::ModelDetails => {
                 "Edit the model's name, years, particles and every other value in its file."
             }
+            Cmd::SoundSets => "Change what vehicles sound like, or make a sound set of your own.",
             Cmd::ModDetails => "Edit the mod's name, description and creators.",
             Cmd::ToggleProblems => "Show or hide the list of problems below the 3D view.",
             Cmd::OpenInArtApp => "Open the selected texture in your art app.",
@@ -200,6 +206,7 @@ impl Cmd {
             Cmd::PanWell => ToolIcon::Well,
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
+            Cmd::SoundSets => ToolIcon::Speaker,
             Cmd::ModDetails => ToolIcon::Page,
             Cmd::Dependencies => ToolIcon::Linked,
             Cmd::Validate => ToolIcon::Tick,
@@ -230,7 +237,7 @@ impl Cmd {
     /// editor itself.
     pub const TOOLS: &'static [&'static [Cmd]] = &[
         &[Cmd::LiveryWizard, Cmd::Decals, Cmd::OpenInArtApp],
-        &[Cmd::ModelDetails, Cmd::Parts, Cmd::PanWell],
+        &[Cmd::ModelDetails, Cmd::SoundSets, Cmd::Parts, Cmd::PanWell],
         &[
             Cmd::ModDetails,
             Cmd::MakeIcons,
@@ -259,6 +266,7 @@ impl Cmd {
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::ModelDetails => "Ctrl+M",
+            Cmd::SoundSets => "Ctrl+Shift+S",
             Cmd::ModDetails => "Ctrl+I",
             Cmd::ToggleProblems => "Ctrl+J",
             Cmd::OpenInArtApp => "Ctrl+E",

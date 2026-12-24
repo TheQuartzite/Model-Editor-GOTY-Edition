@@ -82,6 +82,13 @@ impl ModFolder {
         out.sort();
         out
     }
+
+    /// Every file below a `content/` folder, not looking into archives.
+    pub fn files_in(content: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        list_files(content, "", &mut out);
+        out
+    }
 }
 
 fn list_files(dir: &Path, prefix: &str, out: &mut Vec<String>) {

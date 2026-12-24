@@ -19,6 +19,8 @@
 //! - [`particles`]: a model's particle emitters (`metadata.particleSystem`).
 //! - [`moddetails`]: a mod's name, description and creators, edited in place.
 //! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
+//! - [`soundset`]: sound sets (`.snd.lua`), what a vehicle sounds like, edited in place.
+//! - [`audio`]: sound files: reading them, and making them the kind the game plays.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
 //! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
@@ -30,6 +32,7 @@
 
 pub mod anim;
 pub mod archive;
+pub mod audio;
 pub mod decal;
 pub mod deps;
 pub mod export;
@@ -54,6 +57,7 @@ pub mod particles;
 pub mod parts;
 pub mod path;
 pub mod scene;
+pub mod soundset;
 pub mod texture;
 pub mod validate;
 pub mod workspace;

@@ -25,6 +25,7 @@ use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
+use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::tool_icons::{menu_entry, ToolIcon};
@@ -108,6 +109,8 @@ pub struct App {
     parts_loads: u64,
     /// The Mod details window (name, description, creators).
     mod_details: Option<ModDetailsWindow>,
+    /// The Sound sets window, and the [`App::ws_gen`] it last looked at.
+    sound_sets: Option<(SoundSetsWindow, u64)>,
     /// The last copy or rename, for Undo.
     last_file_op: Option<fileops::Done>,
     report: Option<Report>,
@@ -214,6 +217,7 @@ impl App {
             parts: None,
             parts_loads: 0,
             mod_details: None,
+            sound_sets: None,
             last_file_op: None,
             report: None,
             validating: None,
@@ -303,6 +307,8 @@ impl App {
                 }
             } else if arg == "--mod-details" {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
+            } else if arg == "--sound-sets" {
+                app.open_sound_sets(None);
             } else if arg == "--hub" {
                 app.hub = Some(HubWindow::new(&app.cfg));
             } else if arg == "--deps" || arg == "--export" {
@@ -448,6 +454,7 @@ impl App {
                 }
             }
             Cmd::ModelDetails => self.open_model_edit(),
+            Cmd::SoundSets => self.open_sound_sets(None),
             Cmd::ModDetails => match self.mod_root.clone() {
                 Some(r) => self.open_mod_details(&r),
                 None => self.status = "Open a mod first to edit its name and description.".into(),
@@ -516,6 +523,19 @@ impl App {
             .and_then(Path::parent)
             .filter(|r| r.join("mod.json").is_file())
             .map(Path::to_path_buf);
+        if tpf3_formats::soundset::is_sound_set(&path.to_string_lossy()) {
+            match &mod_root {
+                Some(r) if self.mod_root.as_ref() != Some(r) => self.open_path(r),
+                Some(_) => {}
+                None => {
+                    self.status =
+                        "This sound set isn't inside a mod, so it can't be opened.".into();
+                    return;
+                }
+            }
+            self.open_sound_sets(Some(path));
+            return;
+        }
         self.mod_root = mod_root.clone();
         self.refresh_workspace();
         let at = mod_root
@@ -670,6 +690,7 @@ impl App {
             && self.wizard.is_none()
             && self.file_op.is_none()
             && self.mod_details.is_none()
+            && self.sound_sets.is_none()
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -2593,6 +2614,107 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Why sound sets can't be saved in the open mod, if they can't.
+    fn mod_locked(&self) -> Option<String> {
+        match &self.mod_root {
+            None => Some("Open a mod first; sound sets are saved in it.".into()),
+            Some(r)
+                if self.is_hub_mod(r)
+                    || tpf3_formats::write::is_protected(r, &self.cfg.protected_dirs()) =>
+            {
+                Some("This mod is in the game or Mod Hub folder, which the editor never writes to. Copy it somewhere editable first.".into())
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// The open model, as the Sound sets window sees it.
+    fn sound_model(&self) -> Option<sound_sets::OpenModel> {
+        let m = self.model.as_ref()?;
+        let set = m
+            .mdl
+            .as_ref()
+            .ok()?
+            .table()
+            .get_table("metadata")
+            .and_then(|t| t.get_table("soundConfig")?.get_table("soundSet"))
+            .and_then(|t| t.get_str("name"))
+            .map(String::from);
+        let locked = if !self.editable_model() {
+            Some("The open model isn't in a mod of your own. Copy it into one first (Livery Wizard, Ctrl+L, or Copy to edit).")
+        } else if self.model_edit.as_ref().is_some_and(|w| w.is_dirty()) {
+            Some("Save or undo your changes in the Model details window first.")
+        } else {
+            None
+        };
+        let mut at = m.at.clone()?;
+        // The open mod may also be known by its own id.
+        if self.ws.is_current(&at.scope) {
+            at.scope = Scope::Current;
+        }
+        Some(sound_sets::OpenModel {
+            file: m.file.clone(),
+            at,
+            set,
+            locked,
+        })
+    }
+
+    /// Open the Sound sets window on `file`, or on what the open model uses.
+    fn open_sound_sets(&mut self, file: Option<&Path>) {
+        let model = self.sound_model();
+        if self.sound_sets.is_none() {
+            let w = SoundSetsWindow::new(self.ws.clone(), self.mod_locked(), model.as_ref());
+            self.sound_sets = Some((w, self.ws_gen));
+        }
+        let at = file.and_then(|f| self.ws.resolve_file(f)).map(|mut at| {
+            if self.ws.is_current(&at.scope) {
+                at.scope = Scope::Current;
+            }
+            at
+        });
+        if let (Some((w, _)), Some(at)) = (self.sound_sets.as_mut(), at) {
+            w.ask_for(at);
+        }
+    }
+
+    fn sound_sets_window(&mut self, ctx: &egui::Context) {
+        let Some((mut w, seen)) = self.sound_sets.take() else {
+            return;
+        };
+        if seen != self.ws_gen {
+            w.refresh(self.ws.clone(), self.mod_locked());
+        }
+        let model = self.sound_model();
+        match w.show(ctx, model.as_ref()) {
+            SoundEvent::None => {}
+            SoundEvent::Close => return,
+            SoundEvent::Write(x) => {
+                crashlog::action(format!("{}: {} files", x.message, x.files.len()));
+                match fileops::write_files(
+                    x.message,
+                    x.files,
+                    &config::backup_dir(),
+                    self.cfg.protected_dirs(),
+                ) {
+                    Ok(done) => {
+                        self.status = done.message.clone();
+                        self.last_file_op = Some(done);
+                        if x.model {
+                            self.after_file_change(None);
+                        }
+                        self.validate();
+                        if let Some(at) = x.show {
+                            w.written(self.ws.clone(), self.mod_locked(), at);
+                        }
+                    }
+                    Err(e) => w.fail(format!("Couldn't save: {e}")),
+                }
+            }
+        }
+        self.sound_sets = Some((w, self.ws_gen));
+    }
+
     fn open_pan_well(&mut self) {
         // A train set opened earlier stays in memory, so only the lack of an open
         // model says that the set is what's on screen.
@@ -3389,6 +3511,7 @@ impl eframe::App for App {
             .map(|w| w.marks())
             .unwrap_or_default();
         self.mod_details_window(&ctx);
+        self.sound_sets_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {

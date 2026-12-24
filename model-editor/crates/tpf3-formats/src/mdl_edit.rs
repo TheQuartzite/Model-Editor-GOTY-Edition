@@ -65,7 +65,7 @@ fn skip_blank(src: &str, mut at: usize) -> usize {
 }
 
 /// Just past the `,` or `;` that follows a value ending at `end`, if there is one.
-fn after_separator(src: &str, end: usize) -> Option<usize> {
+pub(crate) fn after_separator(src: &str, end: usize) -> Option<usize> {
     let p = skip_blank(src, end);
     matches!(src.as_bytes().get(p), Some(b',' | b';')).then_some(p + 1)
 }

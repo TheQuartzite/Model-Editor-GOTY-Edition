@@ -94,7 +94,7 @@ fn plural(n: usize, one: &str) -> String {
 }
 
 /// A node name without its LOD number: `lamp_lod1` and `lamp_lod_0` are `lamp`.
-fn without_lod(name: &str) -> String {
+pub(crate) fn without_lod(name: &str) -> String {
     let l = name.to_ascii_lowercase();
     if let Some(i) = l.rfind("lod") {
         let rest = l[i + 3..].trim_start_matches(['_', '-']);
@@ -289,7 +289,7 @@ pub fn remove_parts(mdl: &Mdl, targets: &[Target], opts: RemoveOptions) -> Resul
 }
 
 /// Apply the edits and make sure the result can still be read.
-fn checked(e: Edits, src: &str) -> Result<String, String> {
+pub(crate) fn checked(e: Edits, src: &str) -> Result<String, String> {
     let text = e.apply(src).map_err(|e| e.to_string())?;
     Mdl::parse(text.clone()).map_err(|e| {
         format!("the edit would have broken the model file, so nothing was changed ({e})")
@@ -726,7 +726,7 @@ impl Repath<'_> {
 }
 
 /// The text of `n` with `e` (edits inside it) applied.
-fn edited(src: &str, n: Span, e: &Edits) -> Result<String, String> {
+pub(crate) fn edited(src: &str, n: Span, e: &Edits) -> Result<String, String> {
     let out = e.apply(src).map_err(|e| e.to_string())?;
     Ok(out[n.start..out.len() - (src.len() - n.end)].to_string())
 }

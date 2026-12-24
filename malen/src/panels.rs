@@ -5,16 +5,16 @@ use eframe::egui::{self, Color32, RichText, Sense, Vec2, vec2};
 
 use crate::adjust::{Adjustment, CHANNEL_NAMES, ChannelOp};
 use crate::app::{CHANGES, FIRST_START, MODS, MalenApp, REPORT, UPDATES, WRAPPED};
+use crate::canvas::Drag;
 use crate::desktop::MenuEntry;
 use crate::dialogs::Dialog;
 use crate::doc::ChannelView;
 use crate::document::BlendMode;
 use crate::icons;
+use crate::lift::{self, Sampling};
 use crate::paint::GradientShape;
 use crate::selection::SelectMode;
 use crate::settings::{GradientMode, PaintMode, SampleFrom, Tool};
-use crate::canvas::Drag;
-use crate::lift::{self, Sampling};
 use crate::shapes::{ShapeBox, ShapeKind, ShapeStyle};
 use crate::text::{self, Align, MAX_SIZE, MIN_SIZE};
 
@@ -439,7 +439,10 @@ impl MalenApp {
                 .on_hover_text("New image (Ctrl+N)")
                 .clicked()
             {
-                self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
+                self.dialog = Some(Dialog::new_image(
+                    &self.settings,
+                    self.clipboard.get().as_deref(),
+                ));
             }
             if theme::button(ui, "Open")
                 .on_hover_text("Open (Ctrl+O)")
@@ -494,8 +497,11 @@ impl MalenApp {
             } else {
                 theme::Kind::Normal
             };
-            let r = ui.scope(|ui| theme::button_ex(ui, "Mods", kind, true)).inner;
-            let tip = "Switch between mods and their textures without a file browser (Ctrl+Shift+M)";
+            let r = ui
+                .scope(|ui| theme::button_ex(ui, "Mods", kind, true))
+                .inner;
+            let tip =
+                "Switch between mods and their textures without a file browser (Ctrl+Shift+M)";
             if marked(&self.log, ui, r, MODS, tip).clicked() {
                 self.settings.mods_open ^= true;
             }
@@ -1058,6 +1064,8 @@ impl MalenApp {
     }
 
     pub fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let path = self.doc().and_then(|d| d.path.clone());
+        let target = path.map(|p| (self.mods.save_target(&p), p));
         ui.horizontal(|ui| {
             let key = self.status.as_ref().map_or(0, |(_, t)| t.to_bits());
             theme::tag(ui, "status", key, "STATUS", theme::p().ok);
@@ -1080,11 +1088,6 @@ impl MalenApp {
                     .on_hover_text("Game engines usually want sizes like 512, 1024, 2048 or 4096");
             }
             ui.separator();
-            if let Some((msg, t)) = &self.status {
-                if crate::app::now() - t < 8.0 {
-                    ui.label(RichText::new(msg).italics());
-                }
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut pct = doc.view.zoom * 100.0;
                 let r = ui.add(
@@ -1116,6 +1119,28 @@ impl MalenApp {
                     }
                 }
                 ui.label("View:");
+                ui.separator();
+                // What's left of the row: where Ctrl+S writes, or what just happened.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let news = self
+                        .status
+                        .as_ref()
+                        .filter(|(_, t)| crate::app::now() - t < 8.0);
+                    if let Some((msg, _)) = news {
+                        ui.add(egui::Label::new(RichText::new(msg).italics()).truncate())
+                            .on_hover_text(msg);
+                    } else if let Some((t, path)) = &target {
+                        let c = theme::p();
+                        let color = if t.read_only { c.warn } else { c.muted };
+                        let hover = if t.read_only {
+                            "In the game or Mod Hub folder. Save asks where to put a copy."
+                        } else {
+                            "Ctrl+S writes this file"
+                        };
+                        ui.add(egui::Label::new(RichText::new(&t.text).color(color)).truncate())
+                            .on_hover_text(format!("{hover}:\n{}", path.display()));
+                    }
+                });
             });
         });
     }
@@ -1375,11 +1400,21 @@ fn lift_options(
         }
     }
     ui.checkbox(&mut ts.keep_proportions, "Keep proportions")
-        .on_hover_text("Corners and the two numbers resize without stretching. Side handles always stretch.");
+        .on_hover_text(
+            "Corners and the two numbers resize without stretching. Side handles always stretch.",
+        );
     ui.separator();
     for (s, name, tip) in [
-        (Sampling::Smooth, "Smooth", "Blend pixels when resizing or rotating"),
-        (Sampling::Nearest, "Nearest (pixel art)", "Copy the closest pixel: hard edges, no new colours"),
+        (
+            Sampling::Smooth,
+            "Smooth",
+            "Blend pixels when resizing or rotating",
+        ),
+        (
+            Sampling::Nearest,
+            "Nearest (pixel art)",
+            "Copy the closest pixel: hard edges, no new colours",
+        ),
     ] {
         out.sampling |= ui
             .selectable_value(&mut ts.sampling, s, name)

@@ -88,7 +88,7 @@ impl EditorConfig {
     }
 
     pub fn is_protected(&self, p: &Path) -> bool {
-        self.protected_dirs().iter().any(|d| p.starts_with(d))
+        tpf3_formats::write::is_protected(p, &self.protected_dirs())
     }
 
     /// The staging area, worked out exactly as the editor does: the one set in
@@ -216,6 +216,15 @@ pub struct ModsPanel {
     tex_filter: String,
     /// The open image last frame, so the list can follow a switch of tabs.
     last_current: Option<PathBuf>,
+    /// The open image and where saving it goes, worked out once per file.
+    target: Option<(PathBuf, SaveTarget)>,
+}
+
+/// Where Save puts an open file, for the status bar.
+#[derive(Clone)]
+pub struct SaveTarget {
+    pub text: String,
+    pub read_only: bool,
 }
 
 /// Image files Malen opens. Layered `.ora` files are left out: mods don't ship them.
@@ -227,6 +236,7 @@ impl ModsPanel {
         self.cfg = None;
         self.rows = None;
         self.textures = None;
+        self.target = None;
     }
 
     pub fn cfg(&mut self) -> &EditorConfig {
@@ -256,6 +266,55 @@ impl ModsPanel {
             .filter(|r| file.starts_with(&r.path))
             .max_by_key(|r| r.path.components().count())
             .map(|r| r.path.clone())
+    }
+
+    /// Where Save puts this file: the mod it's in and the path inside it.
+    pub fn save_target(&mut self, file: &Path) -> SaveTarget {
+        if let Some((f, t)) = &self.target
+            && f == file
+        {
+            return t.clone();
+        }
+        let read_only = self.cfg().is_protected(file);
+        let place = match self.mod_of(file) {
+            Some(root) => {
+                let name = self
+                    .rows()
+                    .iter()
+                    .find(|r| r.path == root)
+                    .map(|r| r.name.clone())
+                    .unwrap_or_default();
+                let rel = file.strip_prefix(&root).unwrap_or(file);
+                format!("{name} › {}", rel.to_string_lossy().replace('\\', "/"))
+            }
+            None => file.display().to_string(),
+        };
+        let text = if read_only {
+            format!("Read only: {place}")
+        } else {
+            format!("Saves to: {place}")
+        };
+        let t = SaveTarget { text, read_only };
+        self.target = Some((file.to_path_buf(), t.clone()));
+        t
+    }
+
+    /// The same file in mods you can change: for a texture opened from the Mod Hub,
+    /// the copy in your staging area. Staging area first.
+    pub fn own_copies(&mut self, file: &Path) -> Vec<PathBuf> {
+        let Some(root) = self.mod_of(file) else {
+            return Vec::new();
+        };
+        let Ok(rel) = file.strip_prefix(&root).map(Path::to_path_buf) else {
+            return Vec::new();
+        };
+        let cfg = self.cfg().clone();
+        self.rows()
+            .iter()
+            .filter(|r| r.path != root)
+            .map(|r| r.path.join(&rel))
+            .filter(|f| f.is_file() && !cfg.is_protected(f))
+            .collect()
     }
 
     pub fn ui(
@@ -707,6 +766,45 @@ mod tests {
                 ("content/textures/vehicle", "body_10.dds"),
             ]
         );
+    }
+
+    #[test]
+    fn a_mod_hub_texture_finds_its_copy_in_the_staging_area() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let tex = "content/vehicle/train/class93/mat/tex/pb_93_alb.dds";
+        for (dir, id) in [
+            ("hub/1/pb", "pb_93"),
+            ("staging/397_at_home", "at_home"),
+            ("staging/unrelated", "unrelated"),
+        ] {
+            write(
+                &d.join(dir).join("mod.json"),
+                &format!(r#"{{"modId":"{id}","revision":1}}"#),
+            );
+        }
+        write(&d.join("hub/1/pb").join(tex), "");
+        write(&d.join("staging/397_at_home").join(tex), "");
+        let mut m = ModsPanel {
+            cfg: Some(EditorConfig {
+                hub_dirs: vec![d.join("hub")],
+                staging_dir: Some(d.join("staging")),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let hub = d.join("hub/1/pb").join(tex);
+        let own = d.join("staging/397_at_home").join(tex);
+        assert_eq!(m.own_copies(&hub), vec![own.clone()]);
+        assert!(m.save_target(&hub).read_only);
+        let to = m.save_target(&own);
+        assert!(!to.read_only);
+        assert_eq!(to.text, format!("Saves to: 397_at_home › {tex}"));
+        // Spelled another way, it's still the Mod Hub's.
+        let cfg = m.cfg().clone();
+        assert!(cfg.is_protected(&d.join("staging/../hub/1/pb/x.dds")));
+        #[cfg(windows)]
+        assert!(cfg.is_protected(&d.join("HUB/1/PB").join(tex)));
     }
 
     #[test]

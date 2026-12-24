@@ -967,15 +967,20 @@ impl AssetMenusWindow {
                 });
             }
         });
-        egui::Panel::bottom("asset-menu-foot")
-            .resizable(false)
-            .show(ui, |ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.add_space(6.0);
-                if let Some(e) = self.foot(ui, around, is_new) {
-                    event = e;
-                }
-            });
+        // The pickers have buttons of their own.
+        if self.picker.is_none() && self.light_picker.is_none() {
+            egui::Panel::bottom("asset-menu-foot")
+                .resizable(false)
+                .show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    ui.add_space(6.0);
+                    if let Some(e) = self.foot(ui, around, is_new) {
+                        event = e;
+                    }
+                });
+        } else {
+            self.messages(ui);
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if self.picker.is_some() {
                 self.pick_models(ui);
@@ -985,11 +990,11 @@ impl AssetMenusWindow {
                 self.pick_lights(ui);
                 return;
             }
+            crate::tool_icons::clear_of_scroll_bar(ui);
             egui::ScrollArea::vertical()
                 .id_salt("asset-menu-entry")
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    crate::tool_icons::clear_of_scroll_bar(ui);
                     let tab = self
                         .open
                         .as_ref()
@@ -1252,17 +1257,19 @@ impl AssetMenusWindow {
                         );
                     }
                 }
-                let buttons = 190.0;
+                let buttons = 220.0;
                 let room = (ui.available_width() - buttons).max(80.0);
                 if many {
                     ui.add(egui::TextEdit::singleline(&mut x.name).desired_width(room - 8.0))
                         .on_hover_text(&x.model);
                 } else {
-                    ui.add_sized(
-                        [room, 20.0],
-                        egui::Label::new(&x.model)
-                            .truncate()
-                            .halign(egui::Align::Min),
+                    ui.allocate_ui_with_layout(
+                        vec2(room, rect.height()),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(room);
+                            ui.add(egui::Label::new(&x.model).truncate())
+                        },
                     );
                 }
                 // Unsaved copies have their lights already.
@@ -1277,10 +1284,10 @@ impl AssetMenusWindow {
                     lights = Some(x.clone());
                 }
                 theme::button_group(ui, |ui| {
-                    if theme::small_button_ex(ui, "▲", i > 0).clicked() && i > 0 {
+                    if theme::small_button_ex(ui, "Up", i > 0).clicked() && i > 0 {
                         swap = Some((i, i - 1));
                     }
-                    if theme::small_button_ex(ui, "▼", i < last).clicked() && i < last {
+                    if theme::small_button_ex(ui, "Down", i < last).clicked() && i < last {
                         swap = Some((i, i + 1));
                     }
                     let can = c.any_number || last > 1;

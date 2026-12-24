@@ -16,6 +16,7 @@ pub enum Cmd {
     CopyFile,
     RenameFile,
     ModHub,
+    StagingAreas,
     LiveryWizard,
     Dependencies,
     ExportMod,
@@ -46,6 +47,7 @@ impl Cmd {
         Cmd::CopyFile,
         Cmd::RenameFile,
         Cmd::ModHub,
+        Cmd::StagingAreas,
         Cmd::LiveryWizard,
         Cmd::Dependencies,
         Cmd::ExportMod,
@@ -77,6 +79,7 @@ impl Cmd {
             Cmd::CopyFile => "copy_file",
             Cmd::RenameFile => "rename_file",
             Cmd::ModHub => "mod_hub",
+            Cmd::StagingAreas => "staging_areas",
             Cmd::LiveryWizard => "livery_wizard",
             Cmd::Dependencies => "dependencies",
             Cmd::ExportMod => "export_mod",
@@ -108,6 +111,7 @@ impl Cmd {
             Cmd::CopyFile => "Copy file…",
             Cmd::RenameFile => "Rename file…",
             Cmd::ModHub => "Mod Hub mods…",
+            Cmd::StagingAreas => "Staging areas…",
             Cmd::LiveryWizard => "Livery Wizard…",
             Cmd::Dependencies => "Dependencies…",
             Cmd::ExportMod => "Export mod…",
@@ -150,6 +154,7 @@ impl Cmd {
             Cmd::CopyFile => "duplicate model selected material",
             Cmd::RenameFile => "model selected material",
             Cmd::ModHub => "mod.io",
+            Cmd::StagingAreas => "sync update copy mods to the game",
             Cmd::ToggleProblems => "show hide problems",
             Cmd::OpenCrashLogs => "open crash logs folder",
             _ => "",
@@ -178,6 +183,9 @@ impl Cmd {
                 "Rename the selected material, or the open model, and correct every path to it."
             }
             Cmd::ModHub => "List the mods installed from mod.io, to open or copy.",
+            Cmd::StagingAreas => {
+                "Compare your staging area with the game's, and update either one."
+            }
             Cmd::LiveryWizard => "Repaint a vehicle, step by step, as a new mod.",
             Cmd::Dependencies => "List the other mods this mod needs.",
             Cmd::ExportMod => "Save a copy of the mod without other mods' files.",
@@ -226,6 +234,7 @@ impl Cmd {
             Cmd::CopyFile => ToolIcon::Copies,
             Cmd::RenameFile => ToolIcon::TextBox,
             Cmd::ModHub => ToolIcon::Download,
+            Cmd::StagingAreas => ToolIcon::Swap,
             Cmd::ToggleProblems => ToolIcon::Warning,
             Cmd::OpenCrashLogs => ToolIcon::Fault,
             Cmd::Welcome => ToolIcon::Flag,
@@ -256,6 +265,7 @@ impl Cmd {
             Cmd::MakeIcons,
             Cmd::Dependencies,
             Cmd::Validate,
+            Cmd::StagingAreas,
             Cmd::ExportMod,
         ],
         &[Cmd::Settings],
@@ -270,6 +280,7 @@ impl Cmd {
             Cmd::CopyFile => "Ctrl+D",
             Cmd::RenameFile => "F2",
             Cmd::ModHub => "Ctrl+Shift+M",
+            Cmd::StagingAreas => "Ctrl+Shift+G",
             Cmd::LiveryWizard => "Ctrl+L",
             Cmd::Dependencies => "Ctrl+Shift+D",
             Cmd::ExportMod => "Ctrl+Shift+E",

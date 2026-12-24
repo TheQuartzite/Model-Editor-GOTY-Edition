@@ -26,6 +26,7 @@
 //! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
+//! - [`sync`]: keeping your staging area and the game's the same, file by file.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
 //! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
@@ -60,6 +61,7 @@ pub mod parts;
 pub mod path;
 pub mod scene;
 pub mod soundset;
+pub mod sync;
 pub mod texture;
 pub mod validate;
 pub mod workspace;

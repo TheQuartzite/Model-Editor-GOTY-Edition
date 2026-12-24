@@ -27,6 +27,7 @@ use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
+use crate::staging_window::{StagingEvent, StagingWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::tool_icons::{menu_entry, ToolIcon};
@@ -69,6 +70,8 @@ enum Nav {
     AddModsFolder,
     /// Open the Mod Hub window on this Mod Hub mod, to copy it somewhere editable.
     CopyHubMod(PathBuf),
+    /// Open the Staging areas window on this mod.
+    Staging(PathBuf),
     /// Copy or rename this model or material.
     FileOp(Op, PathBuf),
     /// Edit this mod's name, description and creators.
@@ -113,6 +116,8 @@ pub struct App {
     mod_details: Option<ModDetailsWindow>,
     /// The Sound sets window, and the [`App::ws_gen`] it last looked at.
     sound_sets: Option<(SoundSetsWindow, u64)>,
+    /// The Staging areas window, and the [`App::ws_gen`] it last looked at.
+    staging: Option<(StagingWindow, u64)>,
     /// The last copy or rename, for Undo.
     last_file_op: Option<fileops::Done>,
     report: Option<Report>,
@@ -138,7 +143,7 @@ pub struct App {
     model_filter: String,
     mod_filter: String,
     /// Mods list groups folded shut, by [`ModGroup`] index.
-    mods_folded: [bool; 4],
+    mods_folded: [bool; 5],
     /// Mod folder → the name shown for it (modinfo.json name, else modId), read once.
     mod_names: std::cell::RefCell<std::collections::HashMap<PathBuf, String>>,
     view: PanelView,
@@ -185,6 +190,7 @@ struct SettingsForm {
     mods_dirs: String,
     hub_dirs: String,
     staging_dir: String,
+    game_staging_dir: String,
     author: String,
     art_app: String,
     keys: Vec<(Cmd, String)>,
@@ -221,6 +227,7 @@ impl App {
             parts_loads: 0,
             mod_details: None,
             sound_sets: None,
+            staging: None,
             last_file_op: None,
             report: None,
             validating: None,
@@ -235,7 +242,7 @@ impl App {
             material_detail: None,
             model_filter: String::new(),
             mod_filter: String::new(),
-            mods_folded: [false; 4],
+            mods_folded: [false; 5],
             mod_names: Default::default(),
             view: PanelView::Mods,
             validated_at: 0,
@@ -314,6 +321,8 @@ impl App {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--sound-sets" {
                 app.open_sound_sets(None);
+            } else if arg == "--staging" {
+                app.open_staging(None);
             } else if arg == "--hub" {
                 app.hub = Some(HubWindow::new(&app.cfg));
             } else if arg == "--deps" || arg == "--export" {
@@ -339,6 +348,10 @@ impl App {
             ws.add_mods_dir(m);
         }
         if let Some(s) = cfg.staging_area().filter(|s| !cfg.mods_dirs.contains(s)) {
+            ws.add_mods_dir(&s);
+        }
+        // Your own copy of a mod wins over the one the game has.
+        if let Some(s) = cfg.game_staging_area() {
             ws.add_mods_dir(&s);
         }
         // Mod Hub mods only fill gaps, so they go in before the folders you located
@@ -432,6 +445,10 @@ impl App {
                 if self.hub.is_none() {
                     self.hub = Some(HubWindow::new(&self.cfg));
                 }
+            }
+            Cmd::StagingAreas => {
+                let root = self.mod_root.clone();
+                self.open_staging(root.as_deref());
             }
             Cmd::Dependencies | Cmd::ExportMod => {
                 let tab = if cmd == Cmd::ExportMod {
@@ -697,6 +714,7 @@ impl App {
             && self.file_op.is_none()
             && self.mod_details.is_none()
             && self.sound_sets.is_none()
+            && self.staging.is_none()
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -1149,6 +1167,10 @@ if theme::button(ui, "Resume").clicked() {
                 self.hub = Some(HubWindow::for_mod(&self.cfg, &root));
                 None
             }
+            Nav::Staging(root) => {
+                self.open_staging(Some(&root));
+                None
+            }
             Nav::AddModsFolder => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     if !self.cfg.mods_dirs.contains(&d) {
@@ -1236,6 +1258,15 @@ if theme::button(ui, "Resume").clicked() {
                 }
             }
             let staging = self.cfg.staging_area();
+            // The workspace knows one folder per mod id, but here both copies count.
+            let game_staging = self.cfg.game_staging_area();
+            for e in game_staging.iter().flat_map(std::fs::read_dir).flatten() {
+                let Ok(e) = e else { continue };
+                let p = e.path();
+                if p.join("mod.json").is_file() && !mods.contains(&p) {
+                    mods.push(p);
+                }
+            }
             let game = self.cfg.game_dir.clone();
             let mut rows: Vec<ModRow> = mods
                 .into_iter()
@@ -1246,6 +1277,8 @@ if theme::button(ui, "Resume").clicked() {
                         ModGroup::Hub
                     } else if staging.as_ref().is_some_and(|s| p.starts_with(s)) {
                         ModGroup::Staging
+                    } else if game_staging.as_ref().is_some_and(|s| p.starts_with(s)) {
+                        ModGroup::GameStaging
                     } else if game.as_ref().is_some_and(|g| p.starts_with(g)) {
                         ModGroup::Game
                     } else {
@@ -1389,6 +1422,15 @@ if theme::button(ui, "Add mods folder…")
                             *nav = Nav::ModDetails(m.path.clone());
                             ui.close();
                         }
+                        let text = match m.group {
+                            ModGroup::Staging => "Compare with the game's staging area…",
+                            ModGroup::GameStaging => "Compare with your staging area…",
+                            _ => return,
+                        };
+                        if theme::menu_item(ui, text, "").clicked() {
+                            *nav = Nav::Staging(m.path.clone());
+                            ui.close();
+                        }
                     });
                 }
                 if r.clicked() {
@@ -1438,12 +1480,24 @@ if theme::button(ui, "Add mods folder…")
             ui.add_space(4.0);
         }
         if !read_only {
-            if theme::button(ui, "Mod details…")
-                .on_hover_text("Change this mod's name, description and creators")
-                .clicked()
-            {
-                *nav = Nav::ModDetails(root.clone());
-            }
+            let dirs = [self.cfg.staging_area(), self.cfg.game_staging_area()];
+            ui.horizontal(|ui| {
+                theme::button_group(ui, |ui| {
+                    if theme::button(ui, "Mod details…")
+                        .on_hover_text("Change this mod's name, description and creators")
+                        .clicked()
+                    {
+                        *nav = Nav::ModDetails(root.clone());
+                    }
+                    if dirs.iter().flatten().any(|d| root.starts_with(d))
+                        && theme::button(ui, "Staging areas…")
+                            .on_hover_text("Compare your copy of this mod with the game's, and update either one")
+                            .clicked()
+                    {
+                        *nav = Nav::Staging(root.clone());
+                    }
+                });
+            });
             ui.add_space(4.0);
         }
         let open_unit = self.unit.as_ref().map(|u| (u.file.clone(), u.is_dirty()));
@@ -2687,6 +2741,74 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Open the Staging areas window, on the mod in `root` if there is one.
+    fn open_staging(&mut self, root: Option<&Path>) {
+        match (self.staging.as_mut(), root) {
+            (Some((w, _)), Some(r)) => w.show_mod(r),
+            (Some(_), None) => {}
+            (None, _) => {
+                self.staging = Some((StagingWindow::new(&self.cfg, root), self.ws_gen));
+            }
+        }
+    }
+
+    /// What in the open mod isn't in its files yet.
+    fn unsaved(&self) -> Option<(PathBuf, &'static str)> {
+        let root = self.mod_root.clone()?;
+        let what = if self.model_edit.as_ref().is_some_and(|w| w.is_dirty()) {
+            "The Model details window"
+        } else if self.materials.as_ref().is_some_and(|w| w.is_dirty()) {
+            "The Materials panel"
+        } else if self.mod_details.as_ref().is_some_and(|w| w.is_dirty()) {
+            "The Mod details window"
+        } else if self.unit.as_ref().is_some_and(|u| u.is_dirty()) {
+            "The open multiple unit"
+        } else {
+            return None;
+        };
+        Some((root, what))
+    }
+
+    fn staging_window(&mut self, ctx: &egui::Context) {
+        let Some((mut w, seen)) = self.staging.take() else {
+            return;
+        };
+        if seen != self.ws_gen {
+            w.refresh(&self.cfg);
+        }
+        let mut seen = self.ws_gen;
+        let unsaved = self.unsaved();
+        match w.show(ctx, &self.cfg, unsaved.as_ref()) {
+            StagingEvent::None => {}
+            StagingEvent::Close => return,
+            StagingEvent::SetMine(d) => {
+                self.cfg.staging_dir = Some(d);
+                self.save_config();
+                self.refresh_workspace();
+            }
+            StagingEvent::SetGame(d) => {
+                self.cfg.game_staging_dir = Some(d);
+                self.save_config();
+                self.refresh_workspace();
+            }
+            StagingEvent::Open(root) => self.open_path(&root),
+            StagingEvent::Changed(roots, text) => {
+                self.status = text;
+                if self.mod_root.as_ref().is_some_and(|r| roots.contains(r)) {
+                    // Loads the model again, unless that would lose changes to it.
+                    if unsaved.is_none() {
+                        self.after_file_change(None);
+                    }
+                } else {
+                    self.refresh_workspace();
+                }
+                // The window compares again by itself.
+                seen = self.ws_gen;
+            }
+        }
+        self.staging = Some((w, seen));
+    }
+
     fn sound_sets_window(&mut self, ctx: &egui::Context) {
         let Some((mut w, seen)) = self.sound_sets.take() else {
             return;
@@ -3332,6 +3454,12 @@ if theme::button(ui, "Rename…")
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            game_staging_dir: self
+                .cfg
+                .game_staging_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             author: self.cfg.author.clone(),
             art_app: self.cfg.art_app.clone(),
             keys: Cmd::ALL
@@ -3345,6 +3473,13 @@ if theme::button(ui, "Rename…")
             c.staging_area()
                 .map(|p| format!("found: {}", p.display()))
                 .unwrap_or_else(|| "…/staging_area".into())
+        };
+        let game_staging_hint = {
+            let mut c = self.cfg.clone();
+            c.game_staging_dir = None;
+            c.game_staging_area()
+                .map(|p| format!("found: {}", p.display()))
+                .unwrap_or_else(|| "…/3493540/local/staging_area".into())
         };
         let mut open = true;
         let mut save = false;
@@ -3440,6 +3575,21 @@ if theme::button(ui, "Rename…")
                             }
                         });
                         ui.end_row();
+                        ui.label("Game's staging area")
+                            .on_hover_text("The staging area the game itself reads, if it isn't the one above. Tools › Staging areas compares the two.");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.game_staging_dir)
+                                    .desired_width(300.0)
+                                    .hint_text(&game_staging_hint),
+                            );
+                            if theme::button(ui, "Browse…").clicked() {
+                                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                    form.game_staging_dir = d.display().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
                         ui.label("Your name");
                         ui.text_edit_singleline(&mut form.author);
                         ui.end_row();
@@ -3516,6 +3666,9 @@ if theme::button(ui, "Rename…")
                 .map(PathBuf::from)
                 .collect();
             self.cfg.staging_dir = Some(f.staging_dir.trim())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            self.cfg.game_staging_dir = Some(f.game_staging_dir.trim())
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
             self.cfg.author = f.author.trim().to_string();
@@ -3624,6 +3777,7 @@ impl eframe::App for App {
             .unwrap_or_default();
         self.mod_details_window(&ctx);
         self.sound_sets_window(&ctx);
+        self.staging_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {
@@ -3764,17 +3918,25 @@ fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ModGroup {
     Staging = 0,
-    Folders = 1,
-    Hub = 2,
-    Game = 3,
+    GameStaging = 1,
+    Folders = 2,
+    Hub = 3,
+    Game = 4,
 }
 
 impl ModGroup {
-    const ALL: [ModGroup; 4] = [Self::Staging, Self::Folders, Self::Hub, Self::Game];
+    const ALL: [ModGroup; 5] = [
+        Self::Staging,
+        Self::GameStaging,
+        Self::Folders,
+        Self::Hub,
+        Self::Game,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Staging => "Staging area",
+            Self::GameStaging => "Game's staging area",
             Self::Folders => "Mods folders",
             Self::Hub => "Mod Hub",
             Self::Game => "Game & DLC",
@@ -3786,6 +3948,7 @@ impl ModGroup {
             Self::Staging => {
                 "Mods you're working on, in the staging area set in Settings. Click to fold."
             }
+            Self::GameStaging => "Mods in the staging area the game itself reads. Click to fold.",
             Self::Folders => "Mods in your other mods folders. Click to fold.",
             Self::Hub => {
                 "Downloaded from the Mod Hub. Read only: copy one to edit it. Click to fold."

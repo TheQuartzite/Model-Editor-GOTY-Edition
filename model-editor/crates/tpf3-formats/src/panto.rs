@@ -21,7 +21,7 @@ use crate::workspace::Workspace;
 pub const ANIMATION: &str = "pantograph";
 
 /// Trains' own script, for a model that names none.
-const TRAIN_SCRIPT: &str = "::/vehicle/train/shared/default_train.trf";
+pub(crate) const TRAIN_SCRIPT: &str = "::/vehicle/train/shared/default_train.trf";
 
 /// LOD 0's pantographs: the topmost parts that are named so or carry its
 /// animation.
@@ -128,7 +128,7 @@ pub(crate) fn moves(n: &NodeInfo) -> bool {
     n.animations.iter().any(|(e, _)| e == ANIMATION)
 }
 
-fn config(mdl: &Mdl) -> Option<&Node> {
+pub(crate) fn config(mdl: &Mdl) -> Option<&Node> {
     mdl.table()
         .get_table("metadata")?
         .get("transformatorConfig")
@@ -140,7 +140,7 @@ fn number(c: Option<&Node>, key: &str) -> Option<f64> {
 }
 
 /// The script a model's animations are played by.
-fn script(mdl: &Mdl) -> Option<&str> {
+pub(crate) fn script(mdl: &Mdl) -> Option<&str> {
     config(mdl)?
         .as_table()?
         .get_table("transformator")?

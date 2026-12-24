@@ -452,7 +452,7 @@ to be in a mod you can edit; copy it there first if it isn't.
 The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on) and the `.mdl`
 is pointed at them. The original meshes aren't changed, so liveries that share them
 keep their roof. **Undo** in the status bar takes it all back. A pantograph the
-vehicle already has isn't lowered into the recess by itself: use **Edit… › Nodes** for
+vehicle already has isn't moved down into the recess by itself: use **Edit… › Nodes** for
 that.
 
 With its own texture the floor is two triangles and each wall one flat piece, and the
@@ -464,7 +464,7 @@ TPF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Well
 before 0.5.29 on a roof whose material couldn't be copied show a checker pattern in
 game: open the tool on that model and press **Repair its texture**.
 
-## Pantographs
+## Adding a pantograph
 
 **Tools › Add or remove parts › Pantograph** (or `--pantograph`) puts a pantograph
 from another vehicle on the open one.
@@ -489,7 +489,43 @@ down, and swap them by the direction of travel and the place in the train. For t
 usual choice for a vehicle with a single pantograph) or *As on its
 vehicle*.
 
+The yellow line in the 3D view is the game's overhead wire, and the panel says how far
+the pantograph's head is from it as it was modelled. **Fit it to the wire next** opens the
+Pantographs tool (below) on it once it's added.
+
 ![The Pantograph tab](docs/screenshots/pantograph.png)
+
+## Pantographs
+
+**Tools › Pantographs** (Ctrl+Shift+U, or `--pantographs`) makes a stiff pantograph of the
+open vehicle rise to the overhead wire and fold where there is none, or sets it to the
+wire's height for good. It works on one that was just added and on one that was always
+part of the model.
+
+![The Pantographs panel](docs/screenshots/pantographs.png)
+
+1. **Choose the pantograph.** Parts named as one are listed. If yours isn't, click its arm
+   in the 3D view; it may be part of the body's mesh.
+2. **How it works in game.**
+   - *Rises and lowers* cuts the mesh at its joints into base, lower arm, upper arm and
+     head, and gives each an animation. A script beside the model plays them by the
+     height of the wire, and still runs the script the model had. The game folder has to
+     be set in Settings, because that script is read from it. A model can have four.
+   - *Stays up* writes one fixed shape at the height you choose, with no script.
+   - The heights are of the top of its head above the rails. **Match the wire** sets
+     them so that it touches the wire, whatever height the roof puts its base at. The
+     wire's height is read from the game's standard track (5.917 m above the rails).
+   - **Used** says which way the vehicle has to run for it to be raised.
+   - **Preview** plays the movement, or shows any height between.
+3. **Check its joints.** They are found from its shape, and marked red. If a part turns
+   on the wrong spot, move its joint. A diamond has two arms on each side of the head.
+
+The new meshes, animations and script are saved in your mod, and the original meshes stay
+as they are. **Undo** in the status bar takes it all back. A pantograph that has its own
+animation isn't cut: it only gets the script.
+
+The movement hasn't been tried in the game yet. *Stays up* uses nothing but a mesh, as the
+Recess Cutter does.
 
 ## The window
 
@@ -839,6 +875,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
 | Recess Cutter | Ctrl+Shift+W |
+| Pantographs | Ctrl+Shift+U |
 | Sound sets | Ctrl+Shift+S |
 | Validate | F5 |
 | Problems list | Ctrl+J |
@@ -924,7 +961,7 @@ model-editor/
   crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs), pantographs (panto.rs), sound sets (soundset.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), sound sets (soundset.rs)
                         and sound files (audio.rs)
   crates/tpf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)

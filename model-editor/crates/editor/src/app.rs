@@ -27,6 +27,7 @@ use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
+use crate::pantographs::{PantoEvent, PantographWindow};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
 use crate::staging_window::{StagingEvent, StagingWindow};
@@ -109,6 +110,7 @@ pub struct App {
     model_edit: Option<ModelEditWindow>,
     /// The Pan well panel (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
+    pantographs: Option<PantographWindow>,
     materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
@@ -188,12 +190,19 @@ const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 // Tools in the changelog that aren't a command of their own.
 const LABELS: &str = "Labels";
-const PANTOGRAPHS: &str = "Pantographs";
 const UPDATES: &str = "Updates";
 
 /// The command that opens a tool of the changelog.
 fn command_for(tool: &str) -> Option<Cmd> {
     Cmd::ALL.iter().copied().find(|c| c.tool() == tool)
+}
+
+/// The names of a model's parts, as its first LOD has them.
+fn node_names(mdl: &Mdl) -> Vec<String> {
+    mdl.nodes(0)
+        .iter()
+        .map(|n| tpf3_formats::parts::leaf(&n.node_path).to_string())
+        .collect()
 }
 
 /// Where the Changes by tool window says a tool is.
@@ -204,7 +213,6 @@ fn place_of(tool: &str) -> Place {
         // Both need a file picked first.
         "Copy and rename" => ("File › Copy file, Rename file".into(), false),
         "First start" => (Cmd::Tour.place(), true),
-        PANTOGRAPHS => ("Tools › Add or remove parts".into(), true),
         UPDATES => ("Help › Check for updates".into(), true),
         LABELS => ("The Labels row above the 3D preview".into(), false),
         "3D preview" => ("The middle of the window".into(), false),
@@ -275,6 +283,7 @@ impl App {
             file_op: None,
             model_edit: None,
             pan_well: None,
+            pantographs: None,
             materials: None,
             parts: None,
             parts_loads: 0,
@@ -352,6 +361,8 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--pantographs" {
+                app.run(Cmd::Pantographs, &cc.egui_ctx);
             } else if arg == "--materials" {
                 app.open_materials(None);
             } else if arg == "--parts" {
@@ -555,6 +566,7 @@ impl App {
             }
             Cmd::Materials => self.open_materials(None),
             Cmd::PanWell => self.open_pan_well(),
+            Cmd::Pantographs => self.open_pantographs(Vec::new()),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
                     self.viewport.decal_tool = None;
@@ -2392,7 +2404,10 @@ if theme::button(ui, "Rename…")
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         // The Parts, Pan well and Materials panels take its place.
-        let taken = self.parts.is_some() || self.pan_well.is_some() || self.materials.is_some();
+        let taken = self.parts.is_some()
+            || self.pan_well.is_some()
+            || self.pantographs.is_some()
+            || self.materials.is_some();
         if self.selection == Selection::None || self.model.is_none() || taken {
             return;
         }
@@ -2584,6 +2599,7 @@ if theme::button(ui, "Rename…")
         self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
         self.close_parts();
         self.close_pan_well();
+        self.close_pantographs();
         self.materials = None;
         self.decals_gen = self.ws_gen;
     }
@@ -2877,7 +2893,6 @@ if theme::button(ui, "Rename…")
             .show(ctx, "Changes by tool", &mut self.log, place_of);
         match show.as_deref() {
             None => {}
-            Some(PANTOGRAPHS) => self.open_parts(parts_window::Tab::Pantograph),
             Some(UPDATES) => self.updates.check_now(ctx),
             Some(tool) => {
                 if let Some(c) = command_for(tool) {
@@ -2896,6 +2911,7 @@ if theme::button(ui, "Rename…")
             (self.materials.is_some(), Cmd::Materials),
             (parts, Cmd::Parts),
             (self.pan_well.is_some(), Cmd::PanWell),
+            (self.pantographs.is_some(), Cmd::Pantographs),
             (self.viewport.decal_tool.is_some(), Cmd::Decals),
             (self.model_edit.is_some(), Cmd::ModelDetails),
             (self.mod_details.is_some(), Cmd::ModDetails),
@@ -3033,6 +3049,7 @@ if theme::button(ui, "Rename…")
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
         // They all take the same place, and most the same clicks.
         self.close_parts();
+        self.close_pantographs();
         self.materials = None;
         self.viewport.decal_tool = None;
     }
@@ -3083,6 +3100,78 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Open the Pantographs panel, on the one made of the parts named `choose` if any.
+    fn open_pantographs(&mut self, choose: Vec<String>) {
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle with the pantograph from it first."
+                    .into()
+            } else {
+                "Open a vehicle model first.".into()
+            };
+            return;
+        };
+        let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) else {
+            self.status = "This model can't be read, so its pantograph can't be changed.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then change the copy.".into();
+            return;
+        }
+        crashlog::action(format!("pantographs window: {}", m.file.display()));
+        let w = PantographWindow::new(&self.ws, m.file.clone(), at.clone(), mdl, choose);
+        self.close_parts();
+        self.close_pan_well();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        self.pantographs = Some(w);
+    }
+
+    fn close_pantographs(&mut self) {
+        if self.pantographs.take().is_some() {
+            self.viewport.set_well_preview(None);
+            self.viewport.set_extras(&[]);
+            self.viewport.picking = false;
+            self.viewport.picked = None;
+        }
+    }
+
+    fn pantograph_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.pantographs.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_pantographs();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            PantoEvent::None => {}
+            PantoEvent::Close => self.close_pantographs(),
+            PantoEvent::Add => self.open_parts(parts_window::Tab::Pantograph),
+            PantoEvent::Written(done) => {
+                self.viewport.set_well_preview(None);
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                self.model_edit = None;
+                self.validate();
+            }
+        }
+    }
+
     fn open_parts(&mut self, tab: parts_window::Tab) {
         let Some(m) = &self.model else {
             self.status = "Open a model first to change its parts.".into();
@@ -3094,10 +3183,11 @@ if theme::button(ui, "Rename…")
         }
         if let (Ok(_), Some(at)) = (&m.mdl, &m.at) {
             crashlog::action(format!("parts window: {}", m.file.display()));
-            self.parts = Some(PartsWindow::new(&m.file, at.clone(), tab));
+            self.parts = Some(PartsWindow::new(&self.ws, &m.file, at.clone(), tab));
             // Both take the same place and the same clicks.
             self.viewport.decal_tool = None;
             self.close_pan_well();
+            self.close_pantographs();
             self.materials = None;
         }
     }
@@ -3142,11 +3232,19 @@ if theme::button(ui, "Rename…")
             PartsEvent::Close => self.close_parts(),
             PartsEvent::Written(done) => {
                 crashlog::action(format!("parts: {}", done.message));
+                let fit = w.fits_next();
+                let before = node_names(mdl);
                 self.status = done.message.clone();
                 self.last_file_op = Some(done);
                 self.after_file_change(None);
                 // Its node numbers are out of date.
                 self.model_edit = None;
+                if fit {
+                    let now = self.model.as_ref().and_then(|m| m.mdl.as_ref().ok());
+                    let mut new = now.map(node_names).unwrap_or_default();
+                    new.retain(|n| !before.contains(n));
+                    self.open_pantographs(new);
+                }
             }
         }
     }
@@ -3190,6 +3288,7 @@ if theme::button(ui, "Rename…")
         self.viewport.decal_tool = None;
         self.close_parts();
         self.close_pan_well();
+        self.close_pantographs();
     }
 
     /// Read the Materials panel's material again after Undo changed the files, so that
@@ -3923,6 +4022,7 @@ impl eframe::App for App {
             self.decals_panel(ui);
         } else {
             self.pan_well_panel(ui);
+            self.pantograph_panel(ui);
             self.parts_panel(ui);
             self.materials_panel(ui);
             self.details_panel(ui);

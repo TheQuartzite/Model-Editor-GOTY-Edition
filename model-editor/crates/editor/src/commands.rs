@@ -23,6 +23,7 @@ pub enum Cmd {
     Validate,
     MakeIcons,
     PanWell,
+    Pantographs,
     Decals,
     Parts,
     Materials,
@@ -56,6 +57,7 @@ impl Cmd {
         Cmd::Validate,
         Cmd::MakeIcons,
         Cmd::PanWell,
+        Cmd::Pantographs,
         Cmd::ModelDetails,
         Cmd::SoundSets,
         Cmd::Decals,
@@ -90,6 +92,7 @@ impl Cmd {
             Cmd::Validate => "validate",
             Cmd::MakeIcons => "make_icons",
             Cmd::PanWell => "pan_well",
+            Cmd::Pantographs => "pantographs",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::Materials => "materials",
@@ -124,6 +127,7 @@ impl Cmd {
             Cmd::Validate => "Validate",
             Cmd::MakeIcons => "Icon Maker…",
             Cmd::PanWell => "Recess Cutter…",
+            Cmd::Pantographs => "Pantographs…",
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
             Cmd::Materials => "Materials…",
@@ -152,6 +156,7 @@ impl Cmd {
             Cmd::Parts => "add a pantograph",
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
+            Cmd::Pantographs => "raise lower fold overhead wire catenary animation",
             Cmd::MakeIcons => "in-game store list icons screenshot",
             Cmd::ModelDetails => "name years power capacity particles",
             Cmd::SoundSets => "engine horn doors audio wav",
@@ -203,6 +208,9 @@ impl Cmd {
             Cmd::MakeIcons => "Make the vehicle's store picture and list icons.",
             Cmd::Materials => "Change a material's type, textures and settings, or make a new one.",
             Cmd::PanWell => "Cut a box-shaped recess into the roof.",
+            Cmd::Pantographs => {
+                "Make a pantograph rise to the overhead wire and fold away without one."
+            }
             Cmd::Decals => "Put an image on the model's surface.",
             Cmd::Parts => "Take parts off, or add parts and pantographs from other models.",
             Cmd::ModelDetails => {
@@ -233,6 +241,7 @@ impl Cmd {
             Cmd::Parts => ToolIcon::Puzzle,
             Cmd::Materials => ToolIcon::Ball,
             Cmd::PanWell => ToolIcon::Well,
+            Cmd::Pantographs => ToolIcon::Pantograph,
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
             Cmd::SoundSets => ToolIcon::Speaker,
@@ -310,6 +319,7 @@ impl Cmd {
             Cmd::SoundSets,
             Cmd::Parts,
             Cmd::PanWell,
+            Cmd::Pantographs,
         ],
         &[
             Cmd::ModDetails,
@@ -338,6 +348,7 @@ impl Cmd {
             Cmd::Validate => "F5",
             Cmd::MakeIcons => "Ctrl+Shift+I",
             Cmd::PanWell => "Ctrl+Shift+W",
+            Cmd::Pantographs => "Ctrl+Shift+U",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::Materials => "Ctrl+Shift+T",

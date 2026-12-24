@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "malen"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "blueprint",
  "bytemuck",
@@ -2240,7 +2240,7 @@ dependencies = [
  "serde_json",
  "skrifa",
  "tempfile",
- "tf3-formats",
+ "tpf3-formats",
  "unicode-segmentation",
  "updater",
  "winresource",
@@ -3939,19 +3939,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tf3-formats"
-version = "0.5.35"
-dependencies = [
- "bcdec_rs",
- "image",
- "platform",
- "serde",
- "serde_json",
- "texpresso",
- "zip 2.6.1",
-]
-
-[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4110,6 +4097,19 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "tpf3-formats"
+version = "0.5.37"
+dependencies = [
+ "bcdec_rs",
+ "image",
+ "platform",
+ "serde",
+ "serde_json",
+ "texpresso",
+ "zip 2.6.1",
+]
 
 [[package]]
 name = "tracing"

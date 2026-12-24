@@ -1,4 +1,4 @@
-//! The Mod Hub window: every mod installed from TF3's in-game Mod Hub (mod.io),
+//! The Mod Hub window: every mod installed from TPF3's in-game Mod Hub (mod.io),
 //! with its vehicles. Open or repaint any of them straight from the Mod Hub folder,
 //! or copy a whole mod into your own mods folder to edit it. The Mod Hub folder is
 //! only ever read.
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, Color32, RichText};
-use tf3_formats::modio::{self, HubMod, PortOptions, PortPlan};
+use tpf3_formats::modio::{self, HubMod, PortOptions, PortPlan};
 
 use crate::commands::fuzzy_score;
 use crate::config::Config;
@@ -216,7 +216,7 @@ impl HubWindow {
     }
 
     fn no_folder(&mut self, ui: &mut egui::Ui) -> Option<HubEvent> {
-        ui.label("No Mod Hub folder was found. TF3 keeps Mod Hub downloads in one of these:");
+        ui.label("No Mod Hub folder was found. TPF3 keeps Mod Hub downloads in one of these:");
         let home = platform::home().unwrap_or_default();
         for c in modio::candidate_dirs(&home) {
             ui.monospace(c.display().to_string());
@@ -387,7 +387,7 @@ impl HubWindow {
         });
         if self.dest.trim().is_empty() {
             self.plan = None;
-            ui.label("Choose a folder to see exactly where the copy will go. TF3 only loads mods from its mods folder, e.g. …/Steam/userdata/<account>/3493540/local/mods.");
+            ui.label("Choose a folder to see exactly where the copy will go. TPF3 only loads mods from its mods folder, e.g. …/Steam/userdata/<account>/3493540/local/mods.");
         } else if changed || self.plan.is_none() {
             self.replan();
         }

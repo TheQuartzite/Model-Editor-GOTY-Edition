@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 case "$APP" in
   # Keep NAME in step with shared/updater's file_name().
   malen) BIN="malen"; NAME="Malen.org" ;;
-  model-editor) BIN="tf3-model-editor"; NAME="TF3-Model-Editor" ;;
+  model-editor) BIN="tpf3-model-editor"; NAME="TPF3-Model-Editor" ;;
   *) echo "unknown app: $APP (expected malen or model-editor)" >&2; exit 1 ;;
 esac
 

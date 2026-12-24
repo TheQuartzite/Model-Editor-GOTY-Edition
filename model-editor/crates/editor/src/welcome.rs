@@ -157,7 +157,7 @@ impl FirstStart {
     pub fn new(cfg: &Config) -> Self {
         FirstStart {
             welcome: Welcome::new(Brand {
-                name: "TF3 Model Editor",
+                name: "TPF3 Model Editor",
                 tagline: "Model editor for Transport Fever 3 mods",
                 version: env!("CARGO_PKG_VERSION"),
                 art: Drawing::train(),
@@ -473,7 +473,7 @@ fn start_page(
         ui.add_space(8.0);
         ui.checkbox(
             &mut form.add_to_menu,
-            "Add TF3 Model Editor to the app menu",
+            "Add TPF3 Model Editor to the app menu",
         );
     }
 }

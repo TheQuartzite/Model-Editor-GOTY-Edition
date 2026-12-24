@@ -215,8 +215,8 @@ mod tests {
     #[test]
     fn quotes_exec() {
         assert_eq!(
-            exec_quote("/home/q/Apps/TF3.AppImage"),
-            "\"/home/q/Apps/TF3.AppImage\""
+            exec_quote("/home/q/Apps/TPF3.AppImage"),
+            "\"/home/q/Apps/TPF3.AppImage\""
         );
         assert_eq!(exec_quote("/a b/$x\"y"), "\"/a b/\\\\$x\\\\\"y\"");
     }
@@ -224,13 +224,13 @@ mod tests {
     #[test]
     fn installs_and_detects() {
         let t = tempfile::tempdir().unwrap();
-        let img = t.path().join("TF3-Model-Editor-0.4.0-x86_64.AppImage");
+        let img = t.path().join("TPF3-Model-Editor-0.4.0-x86_64.AppImage");
         std::fs::write(&img, b"").unwrap();
         let data = t.path().join("share");
         assert_eq!(status_in(&APP, &data, &img), MenuEntry::Missing);
 
         // Gear Lever style entry under another name.
-        let other = data.join("applications/tf3-model-editor.desktop");
+        let other = data.join("applications/tpf3-model-editor.desktop");
         write(&other, format!("Exec={} %f\n", img.display()).as_bytes()).unwrap();
         assert_eq!(
             status_in(&APP, &data, &img),

@@ -1147,7 +1147,7 @@ impl MalenApp {
             WrapAction::Browse => {
                 let mut dlg = rfd::FileDialog::new()
                     .set_title("Choose the model to wrap this texture on")
-                    .add_filter("TF3 model", &["mdl"]);
+                    .add_filter("TPF3 model", &["mdl"]);
                 if let Some(dir) = tex.as_deref().and_then(|t| {
                     t.ancestors()
                         .find(|a| a.file_name().is_some_and(|n| n == "content"))

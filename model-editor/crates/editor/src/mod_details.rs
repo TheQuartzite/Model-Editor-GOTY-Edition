@@ -4,10 +4,10 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
-use tf3_formats::fileops::Done;
-use tf3_formats::moddetails::{self, Creator, Details, Texts};
-use tf3_formats::modjson::{MAX_NAME_LEN, MAX_SUMMARY_LEN};
-use tf3_formats::write::{CommitOptions, WritePlan};
+use tpf3_formats::fileops::Done;
+use tpf3_formats::moddetails::{self, Creator, Details, Texts};
+use tpf3_formats::modjson::{MAX_NAME_LEN, MAX_SUMMARY_LEN};
+use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
 
@@ -284,7 +284,7 @@ fn role_label(role: &str) -> &str {
     }
 }
 
-/// A one-line field with TF3's length limit shown. Going over is allowed, but said.
+/// A one-line field with TPF3's length limit shown. Going over is allowed, but said.
 fn limited(ui: &mut egui::Ui, label: &str, text: &mut String, max: usize) -> egui::Response {
     let n = text.chars().count();
     theme::section_label(ui, &format!("{label} ({n}/{max})"));
@@ -292,7 +292,7 @@ fn limited(ui: &mut egui::Ui, label: &str, text: &mut String, max: usize) -> egu
     if n > max {
         ui.colored_label(
             theme::p().warn,
-            format!("TF3's limit is {max} characters; Validate will list this as an error."),
+            format!("TPF3's limit is {max} characters; Validate will list this as an error."),
         );
     }
     ui.add_space(4.0);
@@ -322,7 +322,7 @@ mod tests {
         let done = w.save(backups.clone(), vec![]).unwrap();
         assert!(std::fs::read_to_string(&info).unwrap().contains("\"B\""));
         assert!(backups.is_dir());
-        tf3_formats::fileops::undo(&done, &backups, vec![]).unwrap();
+        tpf3_formats::fileops::undo(&done, &backups, vec![]).unwrap();
         assert_eq!(std::fs::read_to_string(&info).unwrap(), before);
     }
 }

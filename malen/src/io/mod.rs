@@ -277,4 +277,38 @@ mod tests {
         .unwrap();
         assert_eq!(load(&p).unwrap().state.flatten(), sample());
     }
+
+    /// Saving a texture changes that texture and nothing else in the mod.
+    #[test]
+    fn saving_leaves_the_rest_of_the_mod_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let mat = t.path().join("content/vehicle/train/class93/mat");
+        let tex = mat.join("tex");
+        std::fs::create_dir_all(&tex).unwrap();
+        let others = [
+            t.path().join("mod.json"),
+            mat.join("pb_93_pup_mat.mtl"),
+            tex.join("pb_93_pup_nrm.dds"),
+            // Same name as the saved files, other ending.
+            tex.join("pb_93_pup_alb.mtl"),
+        ];
+        for f in &others {
+            std::fs::write(f, b"keep me").unwrap();
+        }
+        let state = DocState::new(Layer::new("a", sample()));
+        let mut saved = Vec::new();
+        for kind in FileKind::ALL {
+            let f = tex.join(format!("pb_93_pup_alb.{}", kind.extensions()[0]));
+            // Twice: a new file, then over the old one.
+            for _ in 0..2 {
+                save(&f, kind, &state, &SaveOptions::default(), &Default::default()).unwrap();
+            }
+            saved.push(f);
+        }
+        for f in &others {
+            assert_eq!(std::fs::read(f).unwrap(), b"keep me", "{}", f.display());
+        }
+        let left = std::fs::read_dir(&tex).unwrap().count();
+        assert_eq!(left, saved.len() + 2, "no temporary files left behind");
+    }
 }

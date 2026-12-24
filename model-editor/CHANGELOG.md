@@ -7,6 +7,12 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.5.49 (2026-12-24)
+
+- **Changed · Tilt · Pantographs stay on the wire.** The pantograph keeps upright and the roof moves under it, as on a Pendolino. For a model that tilts already, open Tilt and save the changes.
+- **New · Tilt · The overhead wire in the 3D view.** Drawn in yellow, so you can see where the head runs as the body leans. Lean with the body puts the pantograph back on the roof.
+- **Changed · Pantographs · Works on a train that tilts.** A pantograph set up on a tilting model is placed clear of the leaning body, so it stays upright on the wire.
+
 ## 0.5.48 (2026-12-24)
 
 - **Changed · Pantographs · A shorter panel.** What it does in game, whether it touches the wire, and Try it at the bottom. The numbers are out of the way under Other heights.

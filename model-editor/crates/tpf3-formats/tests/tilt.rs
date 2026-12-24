@@ -525,3 +525,17 @@ fn pantographs_on_the_body_stay_under_the_wire() {
         same(&drawn(&before, lod, None), &drawn(&gone, lod, None));
     }
 }
+
+#[test]
+fn a_body_that_holds_a_pantographs_arms_still_leans() {
+    // As the Pantographs tool of 0.5.44 left one that was part of the body's mesh.
+    let m = Mod::new("oldrig", true);
+    let arm = format!(r#"{{ name = "pantograph1_head", mesh = "h.msh", {I} }}, "#);
+    let src = car().replace(r#"{ name = "door","#, &(arm + r#"{ name = "door","#));
+    fs::write(&m.file, src).unwrap();
+    let before = m.mdl();
+    assert!(tilt::pantograph_in_body(&before));
+    assert_eq!(tilt::pantographs(&before), ["panto_arm"]);
+    let after = Mdl::parse(m.plan(&settings(None)).unwrap().text).unwrap();
+    check_lean(&m, &before, &after, &["frame.msh", "w.msh", "p.msh"]);
+}

@@ -34,6 +34,8 @@ pub struct TiltWindow {
     /// The pantographs' names, and whether they lean in the model as saved.
     pantographs: Vec<String>,
     pantographs_lean: bool,
+    /// One is still partly in the body's mesh.
+    pantograph_in_body: bool,
     /// It has none the editor can tell, though it runs on electricity.
     pantograph_hidden: bool,
     wire: Wire,
@@ -73,6 +75,7 @@ impl TiltWindow {
             },
             pantographs: Vec::new(),
             pantographs_lean: false,
+            pantograph_in_body: false,
             pantograph_hidden: false,
             wire: rise::wire(ws),
             wire_drawn: None,
@@ -121,7 +124,10 @@ impl TiltWindow {
         };
         self.pantographs = tilt::pantographs(mdl);
         self.pantographs_lean = tilt::pantographs_lean(mdl);
-        self.pantograph_hidden = self.pantographs.is_empty() && mdl.file.src.contains("ELECTRIC");
+        self.pantograph_in_body = tilt::pantograph_in_body(mdl);
+        self.pantograph_hidden = !self.pantograph_in_body
+            && self.pantographs.is_empty()
+            && mdl.file.src.contains("ELECTRIC");
         self.settings.level_pantographs = true;
         self.wire_drawn = None;
         self.parts.clear();
@@ -323,15 +329,23 @@ impl TiltWindow {
         if !self.pantographs.is_empty() {
             step(ui, "2  Pantographs");
             self.pantograph_choice(ui);
-        } else if self.pantograph_hidden {
+        }
+        if self.pantograph_in_body {
+            if self.pantographs.is_empty() {
+                step(ui, "2  Pantographs");
+            }
+            ui.colored_label(theme::p().warn, "A pantograph is still partly in the body's mesh, so it leans with it. Set it up again with Tools › Pantographs, and then it can stay on the wire.");
+        }
+        if self.pantograph_hidden {
             step(ui, "2  Pantographs");
             ui.label(dim("None found as a part of its own. If this vehicle has one, it leans with the part it belongs to. Tools › Pantographs makes it a part, and then it can stay on the wire."));
         }
-        let nth = if self.pantographs.is_empty() && !self.pantograph_hidden {
-            2
-        } else {
-            3
-        };
+        let nth =
+            if self.pantographs.is_empty() && !self.pantograph_hidden && !self.pantograph_in_body {
+                2
+            } else {
+                3
+            };
         step(ui, &format!("{nth}  Tick the parts that lean"));
         ui.label(dim("Wheels and bogies aren't listed. They stay level."));
         if self.parts.is_empty() {

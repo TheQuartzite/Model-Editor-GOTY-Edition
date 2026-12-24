@@ -200,6 +200,10 @@ pub struct Viewport {
     pub loads: u64,
     /// Emitters of the open Particles tab, drawn over the model.
     pub emitters: Vec<view::EmitterMark>,
+    /// What is new about the Labels row, while it is marked, and whether the row
+    /// has been used since.
+    pub labels_news: Option<theme::News>,
+    pub labels_used: bool,
 }
 
 /// What the Pan well window shows in the 3D view.
@@ -449,6 +453,8 @@ impl Viewport {
             picked: None,
             loads: 0,
             emitters: Vec::new(),
+            labels_news: None,
+            labels_used: false,
         }
     }
 
@@ -1658,6 +1664,12 @@ if theme::button(ui, "Frame")
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label("Labels");
+            if let Some(n) = &self.labels_news {
+                theme::new_tag(ui).on_hover_ui(|ui| {
+                    ui.set_max_width(320.0);
+                    theme::news_note(ui, n);
+                });
+            }
             changed |= ui
                 .checkbox(&mut self.view.labels, format!("Show ({count})"))
                 .changed();
@@ -1686,6 +1698,7 @@ if theme::button(ui, "Frame")
             "Demo text to see how the model's labels fit (all types are in Options › Config). Nothing here is saved to the model.",
         );
         if changed {
+            self.labels_used = true;
             self.view.save();
         }
     }

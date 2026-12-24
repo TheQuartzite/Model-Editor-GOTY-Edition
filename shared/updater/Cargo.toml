@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 platform = { path = "../platform" }
+changelog = { path = "../changelog" }
 # TLS through rustls with the pure-Rust "ring" backend: no cmake or OpenSSL
 # needed to build, and certificates come from the bundled webpki roots.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
@@ -23,4 +24,4 @@ tempfile = "3"
 
 [features]
 # The banner and Updates window both apps show.
-ui = ["dep:egui", "dep:blueprint"]
+ui = ["dep:egui", "dep:blueprint", "changelog/ui"]

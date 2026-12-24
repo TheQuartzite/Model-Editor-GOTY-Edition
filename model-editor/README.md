@@ -806,6 +806,33 @@ built with the game's `soundsetutil.lua` can only be opened in a text editor.
 
 ![The Sound sets window](docs/screenshots/sound-sets.png)
 
+### Asset menus
+
+**Tools → Asset menus…** (Ctrl+Shift+A, or `--asset-menus` on the command line) edits what
+the open mod has in the game's asset menus: the tabs of things to place by hand, such as
+Landscaping › Vehicles. The list on the left has the mod's entries by tab.
+
+- **New entry…** starts with the model that is open. **Add models…** adds others from this
+  mod or another. With more than one, the game's Settings panel has a button for each, with
+  the model's side icon on it. If one has no side icon, the panel lists their names.
+- **Shown in** sets the tab, the filters and the order. An entry can be in several tabs.
+- **From the side icons** makes the entry's picture out of its first three models.
+- **Snaps to nearby tracks** is on for trains, and makes the entry an `ASSET_TRACK`.
+- **Lights…** adds a variant with other lights: only the tail lights lit (dead), the head
+  lights and bodyside indicator lights lit (live), or any you tick. The variant is a copy of
+  the `.mdl` beside the entry. It shares the original's meshes and textures and isn't for
+  sale in the Vehicle Store. Changes to the original later on don't reach it.
+- **New tab…** makes a tab or a filter of your own.
+
+An entry is a `.con.lua` file and a `.script.lua` file that places the picked model. Entries
+written by hand can be edited too. If their models are chosen by code, only the name,
+picture, tabs and filters can be changed here. Trees, rocks and other models that carry
+`menuCategory` in their own `.mdl` are listed as well.
+
+Neither the entries nor the tabs have been tried in the game yet.
+
+![The Asset menus window](docs/screenshots/asset-menus.png)
+
 ### Mod details (name, description, creators)
 
 **Mod details…** above the Models list (or right-click a mod in the Mods list,
@@ -865,6 +892,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Recess Cutter | Ctrl+Shift+W |
 | Tilt | Ctrl+Shift+K |
 | Sound sets | Ctrl+Shift+S |
+| Asset menus | Ctrl+Shift+A |
 | Validate | F5 |
 | Problems list | Ctrl+J |
 | Open texture in art app | Ctrl+E |
@@ -950,7 +978,8 @@ model-editor/
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
                         adding model parts (parts.rs), pantographs (panto.rs), sound sets (soundset.rs)
-                        and sound files (audio.rs)
+                        and sound files (audio.rs), asset menus (asset_menu.rs) and
+                        copies with other lights (asset_lights.rs)
   crates/tpf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
   flatpak/              Flatpak manifest, desktop entry, icon, build script

@@ -467,7 +467,7 @@ impl AssetMenusWindow {
             }
         });
         ui.add_space(6.0);
-        let room = (ui.available_height() - 90.0).max(80.0);
+        let room = (ui.available_height() - 120.0).max(80.0);
         egui::ScrollArea::vertical()
             .id_salt("asset-menu-lights")
             .max_height(room)
@@ -487,6 +487,9 @@ impl AssetMenusWindow {
                     });
                 }
             });
+        if let Some(none) = p.lacks() {
+            ui.weak(format!("No {none} that can be switched were found in it."));
+        }
         if !p.own_name {
             p.name = format!("{}, {}", p.from.name, p.words());
         }
@@ -1584,6 +1587,26 @@ impl LightPicker {
         self.lit.extend(lamps::of_kinds(&self.lights, &[Doors]));
     }
 
+    /// The kinds of light that the model doesn't have, in words.
+    fn lacks(&self) -> Option<String> {
+        use lamps::Kind::*;
+        let missing: Vec<&str> = [
+            (&[HeadFront, HeadRear][..], "head lights"),
+            (&[TailFront, TailRear], "tail lights"),
+            (&[Doors], "BIL lights"),
+        ]
+        .into_iter()
+        .filter(|(k, _)| lamps::of_kinds(&self.lights, k).is_empty())
+        .map(|(_, word)| word)
+        .collect();
+        let (last, first) = missing.split_last()?;
+        Some(if first.is_empty() {
+            last.to_string()
+        } else {
+            format!("{} or {last}", first.join(", "))
+        })
+    }
+
     /// What is lit, in words.
     fn words(&self) -> String {
         use lamps::Kind::*;
@@ -1837,6 +1860,7 @@ mod tests {
         w.open_lights(&x);
         let p = w.light_picker.as_mut().unwrap();
         assert_eq!((p.words().as_str(), p.word()), ("tail lights", "tail"));
+        assert_eq!(p.lacks().as_deref(), Some("BIL lights"));
         p.live();
         assert_eq!(p.words(), "head lights");
         p.dead();

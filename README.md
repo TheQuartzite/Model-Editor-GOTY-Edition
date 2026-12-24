@@ -36,6 +36,7 @@ TPF3's official Model Editor is still needed alongside them.
 | Decals | Puts a picture on the model, cut to the shape of the surface under it. |
 | Add or remove parts | Takes parts off a model, or adds parts and pantographs from other models. |
 | Recess Cutter | Cuts a recess into a roof, for a pantograph to stand in. |
+| Tilt | Makes a train's body lean into curves. |
 | Model details | Edits the values in the `.mdl` file: name, years, price, speed, weight, engines, particle emitters and the rest. |
 | Multiple units | Shows a fixed train set as a whole, and changes its cars and their order. |
 | Icon Maker | Renders the vehicle's in-game icons from the 3D preview. |

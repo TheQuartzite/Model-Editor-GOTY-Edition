@@ -13,6 +13,7 @@ pub enum ToolIcon {
     Puzzle,
     Vehicle,
     Well,
+    Tilt,
     Pantograph,
     Camera,
     Page,
@@ -140,6 +141,12 @@ impl ToolIcon {
                 solid(&[(6.5, 9.0), (13.0, 3.5), (13.0, 20.5), (6.5, 15.0)]);
                 line(&[(16.0, 8.5), (17.6, 12.0), (16.0, 15.5)]);
                 line(&[(19.0, 5.5), (22.0, 12.0), (19.0, 18.5)]);
+            }
+            ToolIcon::Tilt => {
+                // A coach end-on, leaning over level rails.
+                outline(&[(8.5, 2.0), (20.0, 4.5), (17.0, 18.0), (5.5, 15.5)]);
+                line(&[(9.4, 6.6), (17.0, 8.3)]);
+                line(&[(3.0, 21.5), (21.0, 21.5)]);
             }
             ToolIcon::Well => {
                 // The roof from the side, with a recess, and an arrow into it.

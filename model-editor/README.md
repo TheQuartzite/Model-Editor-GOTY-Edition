@@ -739,10 +739,19 @@ puts bits of other models on it. Click things in the 3D view; hold Shift for sev
 1. Choose any model of your mods, the Mod Hub or the game, or **Use this model** to
    duplicate something.
 2. Tick the parts, e.g. headlights or shoe gear.
-3. Click the spot. A blue ghost shows where it lands; the numbers fine-tune it.
-   **Other side too** and **Other end too** add turned copies, with front/back light events
-   swapped to match. The part attaches to what you clicked, so shoe gear on a bogie
+3. For a light cluster, set up its lights. A window shows the part head on, with a light
+   on every round lens it could find; drag them into place, or add headlights, marker
+   lights and taillights yourself. It opens by itself for a part named like a lamp.
+4. Click the spot. A blue ghost shows where it lands; the numbers fine-tune it.
+   **Other side too** and **Other end too** add turned copies, with the light events
+   changed to match the end they face. The part attaches to what you clicked, so shoe gear on a bogie
    turns with it.
+
+Each light becomes a glowing disc on its lens (`msh/lamp_*.msh`, `mat/lamp_*.mtl`), and a
+headlight also gets a beam in `lightSourceList`. On trains, headlights and marker lights
+are lit at the leading end and taillights at the last end, whichever way the train runs.
+
+![Setting up the lights of a light cluster](docs/screenshots/parts-lights.png)
 
 Materials, animations and light sources come along. Parts are pointed at, not copied:
 a part from another mod makes that mod a dependency (added to `mod.json`), so ask its

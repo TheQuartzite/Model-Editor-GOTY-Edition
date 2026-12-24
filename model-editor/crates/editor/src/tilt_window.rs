@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, RichText};
 use tpf3_formats::fileops::Done;
 use tpf3_formats::mdl::Mdl;
+use tpf3_formats::rise::script;
 use tpf3_formats::scene::ModelLocation;
 use tpf3_formats::tilt::{self, Candidate, Now, Settings, Upright};
 use tpf3_formats::workspace::Workspace;
@@ -81,7 +82,10 @@ impl TiltWindow {
         self.unsuitable = tilt::unsuitable(mdl);
         self.now = tilt::now(mdl);
         let loc = ModelLocation::find(ws, &self.file);
-        self.other_script = tilt::other_script(&loc, mdl).map(str::to_string);
+        // The pantograph tool's scripts are made anew over the tilting one.
+        self.other_script = tilt::other_script(&loc, mdl)
+            .filter(|s| !script::is_ours(s))
+            .map(str::to_string);
         let lean = |ani: &str| tilt::read_ani(ws, &loc, ani).map(|k| tilt::furthest(&k));
         self.game_angle = lean(tilt::GAME_ANI).filter(|a| *a > 0.1);
         self.angle = self.game_angle.unwrap_or(tilt::GAME_ANGLE);
@@ -168,10 +172,10 @@ impl TiltWindow {
         backup: PathBuf,
         take_out: bool,
     ) -> TiltEvent {
+        let loc = ModelLocation::find(ws, &self.file);
         let r = if take_out {
-            tilt::remove(mdl)
+            tilt::remove(ws, &loc, mdl)
         } else {
-            let loc = ModelLocation::find(ws, &self.file);
             tilt::plan(ws, &loc, mdl, &self.chosen())
         };
         let r = r.and_then(|c| {

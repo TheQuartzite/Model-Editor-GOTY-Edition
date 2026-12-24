@@ -24,6 +24,7 @@ pub enum Cmd {
     MakeIcons,
     PanWell,
     Tilt,
+    Pantographs,
     Decals,
     Parts,
     Materials,
@@ -59,6 +60,7 @@ impl Cmd {
         Cmd::MakeIcons,
         Cmd::PanWell,
         Cmd::Tilt,
+        Cmd::Pantographs,
         Cmd::ModelDetails,
         Cmd::SoundSets,
         Cmd::AssetMenus,
@@ -95,6 +97,7 @@ impl Cmd {
             Cmd::MakeIcons => "make_icons",
             Cmd::PanWell => "pan_well",
             Cmd::Tilt => "tilt",
+            Cmd::Pantographs => "pantographs",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::Materials => "materials",
@@ -131,6 +134,7 @@ impl Cmd {
             Cmd::MakeIcons => "Icon Maker…",
             Cmd::PanWell => "Recess Cutter…",
             Cmd::Tilt => "Tilt…",
+            Cmd::Pantographs => "Pantographs…",
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
             Cmd::Materials => "Materials…",
@@ -161,6 +165,7 @@ impl Cmd {
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
             Cmd::Tilt => "tilting train lean into curves",
+            Cmd::Pantographs => "raise lower fold overhead wire catenary animation",
             Cmd::MakeIcons => "in-game store list icons screenshot",
             Cmd::ModelDetails => "name years power capacity particles",
             Cmd::SoundSets => "engine horn doors audio wav",
@@ -216,6 +221,9 @@ impl Cmd {
             Cmd::Materials => "Change a material's type, textures and settings, or make a new one.",
             Cmd::PanWell => "Cut a box-shaped recess into the roof.",
             Cmd::Tilt => "Make a train's body lean into curves.",
+            Cmd::Pantographs => {
+                "Make a pantograph rise to the overhead wire and fold away without one."
+            }
             Cmd::Decals => "Put an image on the model's surface.",
             Cmd::Parts => "Take parts off, or add parts and pantographs from other models.",
             Cmd::ModelDetails => {
@@ -250,6 +258,7 @@ impl Cmd {
             Cmd::Materials => ToolIcon::Ball,
             Cmd::PanWell => ToolIcon::Well,
             Cmd::Tilt => ToolIcon::Tilt,
+            Cmd::Pantographs => ToolIcon::Pantograph,
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
             Cmd::SoundSets => ToolIcon::Speaker,
@@ -329,6 +338,7 @@ impl Cmd {
             Cmd::Parts,
             Cmd::PanWell,
             Cmd::Tilt,
+            Cmd::Pantographs,
         ],
         &[
             Cmd::ModDetails,
@@ -359,6 +369,7 @@ impl Cmd {
             Cmd::MakeIcons => "Ctrl+Shift+I",
             Cmd::PanWell => "Ctrl+Shift+W",
             Cmd::Tilt => "Ctrl+Shift+K",
+            Cmd::Pantographs => "Ctrl+Shift+U",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::Materials => "Ctrl+Shift+T",

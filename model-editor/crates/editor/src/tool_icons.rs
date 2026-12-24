@@ -41,6 +41,7 @@ pub enum ToolIcon {
     Speaker,
     Swap,
     Timeline,
+    Shelf,
 }
 
 impl ToolIcon {
@@ -72,6 +73,22 @@ impl ToolIcon {
                 for y in [5.0, 12.0, 19.0] {
                     dot((5.0, y), 2.6);
                     line(&[(10.5, y), (22.0, y)]);
+                }
+            }
+            ToolIcon::Shelf => {
+                // A menu with a tab on top and things in it.
+                outline(&[
+                    (2.0, 9.0),
+                    (4.0, 9.0),
+                    (4.0, 3.5),
+                    (11.0, 3.5),
+                    (11.0, 9.0),
+                    (22.0, 9.0),
+                    (22.0, 20.5),
+                    (2.0, 20.5),
+                ]);
+                for x in [7.0, 12.0, 17.0] {
+                    dot((x, 14.8), 1.9);
                 }
             }
             ToolIcon::Roller => {

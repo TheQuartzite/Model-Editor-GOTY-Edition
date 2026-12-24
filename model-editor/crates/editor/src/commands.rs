@@ -28,6 +28,7 @@ pub enum Cmd {
     Materials,
     ModelDetails,
     SoundSets,
+    AssetMenus,
     ModDetails,
     ToggleProblems,
     OpenInArtApp,
@@ -58,6 +59,7 @@ impl Cmd {
         Cmd::PanWell,
         Cmd::ModelDetails,
         Cmd::SoundSets,
+        Cmd::AssetMenus,
         Cmd::Decals,
         Cmd::Parts,
         Cmd::Materials,
@@ -95,6 +97,7 @@ impl Cmd {
             Cmd::Materials => "materials",
             Cmd::ModelDetails => "model_details",
             Cmd::SoundSets => "sound_sets",
+            Cmd::AssetMenus => "asset_menus",
             Cmd::ModDetails => "mod_details",
             Cmd::ToggleProblems => "toggle_problems",
             Cmd::OpenInArtApp => "open_in_art_app",
@@ -129,6 +132,7 @@ impl Cmd {
             Cmd::Materials => "Materials…",
             Cmd::ModelDetails => "Model details…",
             Cmd::SoundSets => "Sound sets…",
+            Cmd::AssetMenus => "Asset menus…",
             Cmd::ModDetails => "Mod details…",
             Cmd::ToggleProblems => "Problems list",
             Cmd::OpenInArtApp => "Open in art app",
@@ -155,6 +159,9 @@ impl Cmd {
             Cmd::MakeIcons => "in-game store list icons screenshot",
             Cmd::ModelDetails => "name years power capacity particles",
             Cmd::SoundSets => "engine horn doors audio wav",
+            Cmd::AssetMenus => {
+                "placeable vehicles lamps landscaping build menu tab category con.lua"
+            }
             Cmd::ModDetails => "edit name description creators",
             Cmd::Dependencies => "mods this mod needs",
             Cmd::Validate => "check the mod for problems",
@@ -209,6 +216,9 @@ impl Cmd {
                 "Edit the model's name, years, particles and every other value in its file."
             }
             Cmd::SoundSets => "Change what vehicles sound like, or make a sound set of your own.",
+            Cmd::AssetMenus => {
+                "Put vehicles, lamps and other models in the menus of things to place."
+            }
             Cmd::ModDetails => "Edit the mod's name, description and creators.",
             Cmd::ToggleProblems => "Show or hide the list of problems below the 3D view.",
             Cmd::OpenInArtApp => "Open the selected texture in your art app.",
@@ -236,6 +246,7 @@ impl Cmd {
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
             Cmd::SoundSets => ToolIcon::Speaker,
+            Cmd::AssetMenus => ToolIcon::Shelf,
             Cmd::ModDetails => ToolIcon::Page,
             Cmd::Dependencies => ToolIcon::Linked,
             Cmd::Validate => ToolIcon::Tick,
@@ -314,6 +325,7 @@ impl Cmd {
         &[
             Cmd::ModDetails,
             Cmd::MakeIcons,
+            Cmd::AssetMenus,
             Cmd::Dependencies,
             Cmd::Validate,
             Cmd::StagingAreas,
@@ -343,6 +355,7 @@ impl Cmd {
             Cmd::Materials => "Ctrl+Shift+T",
             Cmd::ModelDetails => "Ctrl+M",
             Cmd::SoundSets => "Ctrl+Shift+S",
+            Cmd::AssetMenus => "Ctrl+Shift+A",
             Cmd::ModDetails => "Ctrl+I",
             Cmd::ToggleProblems => "Ctrl+J",
             Cmd::OpenInArtApp => "Ctrl+E",

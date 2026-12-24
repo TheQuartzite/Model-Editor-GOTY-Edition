@@ -14,6 +14,7 @@ use tpf3_formats::path::{ResPath, Resolved, Scope};
 use tpf3_formats::validate::{validate, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
+use crate::asset_menus::{self, AssetMenusWindow, MenuEvent};
 use crate::commands::Cmd;
 use crate::config::{self, Config};
 use crate::decals::{DecalEvent, DecalTool};
@@ -118,6 +119,7 @@ pub struct App {
     mod_details: Option<ModDetailsWindow>,
     /// The Sound sets window, and the [`App::ws_gen`] it last looked at.
     sound_sets: Option<(SoundSetsWindow, u64)>,
+    asset_menus: Option<(AssetMenusWindow, u64)>,
     /// The Staging areas window, and the [`App::ws_gen`] it last looked at.
     staging: Option<(StagingWindow, u64)>,
     /// The last copy or rename, for Undo.
@@ -280,6 +282,7 @@ impl App {
             parts_loads: 0,
             mod_details: None,
             sound_sets: None,
+            asset_menus: None,
             staging: None,
             last_file_op: None,
             report: None,
@@ -377,6 +380,8 @@ impl App {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--sound-sets" {
                 app.open_sound_sets(None);
+            } else if arg == "--asset-menus" {
+                app.open_asset_menus();
             } else if arg == "--report-bug" {
                 app.open_bug_report(false);
             } else if arg == "--changes" {
@@ -538,6 +543,7 @@ impl App {
             }
             Cmd::ModelDetails => self.open_model_edit(),
             Cmd::SoundSets => self.open_sound_sets(None),
+            Cmd::AssetMenus => self.open_asset_menus(),
             Cmd::ModDetails => match self.mod_root.clone() {
                 Some(r) => self.open_mod_details(&r),
                 None => self.status = "Open a mod first to edit its name and description.".into(),
@@ -777,6 +783,7 @@ impl App {
             && self.file_op.is_none()
             && self.mod_details.is_none()
             && self.sound_sets.is_none()
+            && self.asset_menus.is_none()
             && self.staging.is_none()
             && !self.changes.open
             && !self.bug_report.as_ref().is_some_and(|(_, open)| *open)
@@ -2765,7 +2772,7 @@ if theme::button(ui, "Rename…")
     /// Why sound sets can't be saved in the open mod, if they can't.
     fn mod_locked(&self) -> Option<String> {
         match &self.mod_root {
-            None => Some("Open a mod first; sound sets are saved in it.".into()),
+            None => Some("Open one of your mods first; this is saved in it.".into()),
             Some(r)
                 if self.is_hub_mod(r)
                     || tpf3_formats::write::is_protected(r, &self.cfg.protected_dirs()) =>
@@ -2893,6 +2900,7 @@ if theme::button(ui, "Rename…")
         let open = [
             (self.staging.is_some(), Cmd::StagingAreas),
             (self.sound_sets.is_some(), Cmd::SoundSets),
+            (self.asset_menus.is_some(), Cmd::AssetMenus),
             (self.materials.is_some(), Cmd::Materials),
             (parts, Cmd::Parts),
             (self.pan_well.is_some(), Cmd::PanWell),
@@ -2925,6 +2933,8 @@ if theme::button(ui, "Rename…")
             "The Materials panel"
         } else if self.mod_details.as_ref().is_some_and(|w| w.is_dirty()) {
             "The Mod details window"
+        } else if self.asset_menus.as_ref().is_some_and(|(w, _)| w.is_dirty()) {
+            "The Asset menus window"
         } else if self.unit.as_ref().is_some_and(|u| u.is_dirty()) {
             "The open multiple unit"
         } else {
@@ -2971,6 +2981,65 @@ if theme::button(ui, "Rename…")
             }
         }
         self.staging = Some((w, seen));
+    }
+
+    fn open_asset_menus(&mut self) {
+        if self.asset_menus.is_none() {
+            let w = AssetMenusWindow::new(self.ws.clone(), self.mod_locked());
+            self.asset_menus = Some((w, self.ws_gen));
+        }
+    }
+
+    fn asset_menus_window(&mut self, ctx: &egui::Context) {
+        let Some((mut w, seen)) = self.asset_menus.take() else {
+            return;
+        };
+        if seen != self.ws_gen {
+            w.refresh(self.ws.clone(), self.mod_locked());
+        }
+        let file = self.model.as_ref().map(|m| m.file.clone());
+        let around = asset_menus::Around {
+            model: self
+                .model
+                .as_ref()
+                .and_then(|m| m.at.clone())
+                .map(|mut at| {
+                    // The open mod may also be known by its own id.
+                    if self.ws.is_current(&at.scope) {
+                        at.scope = Scope::Current;
+                    }
+                    at
+                }),
+            busy: file
+                .clone()
+                .filter(|_| self.model_edit.as_ref().is_some_and(|w| w.is_dirty())),
+        };
+        match w.show(ctx, &around) {
+            MenuEvent::None => {}
+            MenuEvent::Close => return,
+            MenuEvent::Write(x) => {
+                crashlog::action(format!("{}: {} files", x.message, x.files.len()));
+                let model = x.files.iter().any(|(p, _)| Some(p) == file.as_ref());
+                match fileops::write_files(
+                    x.message,
+                    x.files,
+                    &config::backup_dir(),
+                    self.cfg.protected_dirs(),
+                ) {
+                    Ok(done) => {
+                        self.status = done.message.clone();
+                        self.last_file_op = Some(done);
+                        if model {
+                            self.after_file_change(None);
+                        }
+                        self.validate();
+                        w.written(self.ws.clone(), self.mod_locked(), x.show);
+                    }
+                    Err(e) => w.fail(format!("Couldn't save: {e}")),
+                }
+            }
+        }
+        self.asset_menus = Some((w, self.ws_gen));
     }
 
     fn sound_sets_window(&mut self, ctx: &egui::Context) {
@@ -3944,6 +4013,7 @@ impl eframe::App for App {
             .unwrap_or_default();
         self.mod_details_window(&ctx);
         self.sound_sets_window(&ctx);
+        self.asset_menus_window(&ctx);
         self.staging_window(&ctx);
         self.bug_report_window(&ctx);
         self.changes_window(&ctx);

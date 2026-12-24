@@ -10,6 +10,8 @@
 //!   into your own mods folder to edit.
 //! - [`workspace`]: finding files in this mod, the base game and other mods.
 //! - [`anim`]: node animations and `.ani` files, sampled for the preview.
+//! - [`asset_lights`]: parked copies of a vehicle with chosen lights lit.
+//! - [`asset_menu`]: the build bar's asset menus: entries, tabs and filters.
 //! - [`archive`]: files packed in the `.zip` archives the game ships `content/` in.
 //! - [`deps`]: the mods a mod needs, found on this machine (and what they need).
 //! - [`export`]: a clean copy of a mod without the files it borrowed from them.
@@ -34,6 +36,8 @@
 
 pub mod anim;
 pub mod archive;
+pub mod asset_lights;
+pub mod asset_menu;
 pub mod audio;
 pub mod decal;
 pub mod deps;

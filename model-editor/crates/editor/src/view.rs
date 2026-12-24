@@ -107,6 +107,8 @@ pub struct ViewSettings {
     /// Markers and rectangles where the labels sit (the official editor's
     /// "Render Label Outlines").
     pub label_outlines: bool,
+    /// Highlight every label and show its number in the `labelList`.
+    pub label_numbers: bool,
     /// Demo text for each label type.
     pub label_texts: crate::labels::LabelTexts,
     /// Let `lightSourceList` lights shine on the model and the ground.
@@ -215,6 +217,7 @@ impl Default for ViewSettings {
             normals: false,
             labels: true,
             label_outlines: false,
+            label_numbers: false,
             label_texts: Default::default(),
             light_projection: true,
             load_animation: true,
@@ -344,6 +347,8 @@ pub fn options_window(
                     .on_hover_text("labelList text such as destination boards and line numbers, drawn on the model the way the game does, with the demo texts from the Config tab");
                 ui.checkbox(&mut v.label_outlines, "Label outlines")
                     .on_hover_text("A marker at each label's lower-left corner and a rectangle round the space it has");
+                ui.checkbox(&mut v.label_numbers, "Label numbers")
+                    .on_hover_text(crate::viewport::NUMBERS_HINT);
                 ui.checkbox(&mut v.light_projection, "Light projection").on_hover_text(
                     "lightSourceList lights shine on the model and the ground, so you can judge how strong headlights and tail lights are. Best with Night on.",
                 );

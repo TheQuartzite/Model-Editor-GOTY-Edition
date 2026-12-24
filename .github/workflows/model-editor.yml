@@ -28,6 +28,8 @@ jobs:
       - run: cargo test --manifest-path ../shared/blueprint/Cargo.toml
       - run: cargo test --manifest-path ../shared/updater/Cargo.toml
       - run: cargo test --manifest-path ../shared/platform/Cargo.toml
+      - run: cargo test --manifest-path ../shared/crashlog/Cargo.toml
+      - run: cargo test --manifest-path ../shared/bug-report/Cargo.toml
 
   windows:
     runs-on: windows-latest
@@ -43,3 +45,5 @@ jobs:
       - run: cargo test --no-fail-fast
       - run: cargo test --manifest-path ../shared/updater/Cargo.toml
       - run: cargo test --manifest-path ../shared/platform/Cargo.toml
+      - run: cargo test --manifest-path ../shared/crashlog/Cargo.toml
+      - run: cargo test --manifest-path ../shared/bug-report/Cargo.toml

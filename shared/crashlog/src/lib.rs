@@ -31,7 +31,7 @@ struct State {
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
-/// Default folder for crash logs.
+/// The model editor's folder for crash logs.
 pub fn default_dir() -> PathBuf {
     let state = platform::state_dir().unwrap_or_else(std::env::temp_dir);
     platform::model_editor_dir(&state).join("crashes")
@@ -49,6 +49,7 @@ pub fn install(app: &str, version: &str, dir: Option<PathBuf>) {
     if STATE.set(Mutex::new(state)).is_err() {
         return; // already installed
     }
+    let name = app.to_string();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
@@ -59,7 +60,7 @@ pub fn install(app: &str, version: &str, dir: Option<PathBuf>) {
             .unwrap_or_default();
         match write_log(&message, &location, &backtrace.to_string()) {
             Some(path) => eprintln!(
-                "\nThe editor crashed. A detailed log was saved to:\n  {}\n",
+                "\n{name} crashed. A detailed log was saved to:\n  {}\n",
                 path.display()
             ),
             None => previous(info),

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bug_report::{BugReport, ReportEvent};
 use eframe::egui::{self, Color32, RichText};
 use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
@@ -12,7 +13,6 @@ use tpf3_formats::path::{ResPath, Resolved, Scope};
 use tpf3_formats::validate::{validate, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
-use crate::bug_report::{BugReport, ReportEvent};
 use crate::commands::Cmd;
 use crate::config::{self, Config};
 use crate::decals::{DecalEvent, DecalTool};
@@ -2770,7 +2770,15 @@ if theme::button(ui, "Rename…")
                 r.reopen(about_crash);
                 *open = true;
             }
-            None => self.bug_report = Some((BugReport::new(about_crash), true)),
+            None => {
+                let app = bug_report::App {
+                    name: "Model editor",
+                    version: env!("CARGO_PKG_VERSION"),
+                    crashes: crashlog::default_dir(),
+                    sent_by: "command: report_bug",
+                };
+                self.bug_report = Some((BugReport::new(app, about_crash), true));
+            }
         }
     }
 

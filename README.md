@@ -68,8 +68,8 @@ TPF3's official Model Editor is still needed alongside them.
 
 ## Reporting a bug
 
-In the model editor, choose **Help → Report a bug**: it fills in the details for you. For
-Malen.org, or if the editor doesn't start, write an
+In either app, choose **Help → Report a bug**: it fills in the details for you. If the app
+doesn't start, write an
 [issue](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/issues/new) yourself.
 
 ## About

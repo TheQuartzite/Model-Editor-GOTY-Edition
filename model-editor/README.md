@@ -894,7 +894,6 @@ model-editor/
                         dependencies (deps.rs), clean export (export.rs), removing and
                         adding model parts (parts.rs), pantographs (panto.rs), sound sets (soundset.rs)
                         and sound files (audio.rs)
-  crates/crashlog/      verbose crash logs
   crates/tpf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
   flatpak/              Flatpak manifest, desktop entry, icon, build script

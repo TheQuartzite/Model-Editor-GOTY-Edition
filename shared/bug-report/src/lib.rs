@@ -1,5 +1,5 @@
-//! The Report a bug window. It writes a report and opens GitHub's "new issue" page
-//! with it filled in, so the editor needs no server, account or key of its own, and
+//! The Report a bug window of both apps. It writes a report and opens GitHub's "new issue" page
+//! with it filled in, so the apps need no server, account or key of its own, and
 //! nothing is posted until the person presses the button on GitHub.
 //!
 //! Issues are public. The window shows the whole text first, and [`Scrubber`] takes
@@ -7,11 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, RichText};
+use blueprint as theme;
+use egui::RichText;
 use regex_lite::{Captures, Regex};
-
-use crate::theme;
-use crate::tool_icons;
 
 /// No `labels=` in the address: GitHub shows a 404 page to people who may not set them.
 const NEW_ISSUE: &str = "https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/issues/new";
@@ -20,6 +18,16 @@ const PASTE_HERE: &str = "(Click here, select all with Ctrl+A and paste the repo
 /// fits in a web address.
 const MAX_ACTIONS: usize = 20;
 const MAX_FRAMES: usize = 12;
+
+/// Which app the report is about.
+pub struct App {
+    pub name: &'static str,
+    pub version: &'static str,
+    /// The folder of its crash logs.
+    pub crashes: PathBuf,
+    /// How the action list ends when this window was asked for, to leave that out.
+    pub sent_by: &'static str,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -37,6 +45,7 @@ struct Form {
 }
 
 pub struct BugReport {
+    app: App,
     form: Form,
     /// The newest crash log: its file, when it was, and the part that goes in.
     crash: Option<(PathBuf, String, String)>,
@@ -60,8 +69,9 @@ pub enum ReportEvent {
 
 impl BugReport {
     /// `about_crash`: opened from the banner about a crash, so the log goes in.
-    pub fn new(about_crash: bool) -> Self {
+    pub fn new(app: App, about_crash: bool) -> Self {
         let mut r = BugReport {
+            app,
             form: Form {
                 kind: Kind::Bug,
                 title: String::new(),
@@ -89,9 +99,9 @@ impl BugReport {
         self.actions = crashlog::recent_actions(MAX_ACTIONS + 1)
             .iter()
             .map(|a| without_date(a).to_string())
-            .filter(|a| !a.ends_with("command: report_bug"))
+            .filter(|a| !a.ends_with(self.app.sent_by))
             .collect();
-        self.crash = crashlog::latest_crash_log(None).and_then(|p| {
+        self.crash = crashlog::latest_crash_log(Some(&self.app.crashes)).and_then(|p| {
             let log = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned();
             Some((p.clone(), log_time(&p), log))
         });
@@ -117,17 +127,19 @@ impl BugReport {
         }
         let f = &self.form;
         let kind = match f.kind {
-            Kind::Bug => "[Bug]",
-            Kind::Idea => "[Idea]",
+            Kind::Bug => "Bug",
+            Kind::Idea => "Idea",
         };
-        self.title = self
-            .scrub
-            .clean(&format!("{kind} {}", f.title.trim().replace('\n', " ")));
+        self.title = self.scrub.clean(&format!(
+            "[{}] {kind}: {}",
+            self.app.name,
+            f.title.trim().replace('\n', " ")
+        ));
         let mut b = String::new();
         if !f.text.trim().is_empty() {
             b += &format!("{}\n\n", f.text.trim());
         }
-        b += &format!("**Editor version:** {}\n", env!("CARGO_PKG_VERSION"));
+        b += &format!("**App:** {} {}\n", self.app.name, self.app.version);
         if f.kind == Kind::Bug {
             b += &format!("\n**System**\n{}", fenced(&self.system));
             if f.with_actions && !self.actions.is_empty() {
@@ -238,7 +250,7 @@ impl BugReport {
                 if let Some(i) = theme::segments(ui, "report_kind", &["A bug", "An idea"], now) {
                     f.kind = [Kind::Bug, Kind::Idea][i];
                 }
-                tool_icons::step(ui, "Title");
+                step(ui, "Title");
                 ui.add(
                     egui::TextEdit::singleline(&mut f.title)
                         .desired_width(f32::INFINITY)
@@ -251,7 +263,7 @@ impl BugReport {
                     ),
                     Kind::Idea => ("What you would like", "What it should do, and what for"),
                 };
-                tool_icons::step(ui, name);
+                step(ui, name);
                 ui.add(
                     egui::TextEdit::multiline(&mut f.text)
                         .desired_rows(5)
@@ -261,9 +273,11 @@ impl BugReport {
                 if f.kind == Kind::Idea {
                     return;
                 }
-                tool_icons::step(ui, "Send along");
+                step(ui, "Send along");
                 theme::switch(ui, &mut f.with_actions, "The last things you did").on_hover_text(
-                    format!("The last {MAX_ACTIONS} commands and files opened in the editor."),
+                    format!(
+                    "The last {MAX_ACTIONS} things done in the app, with the names of the files."
+                ),
                 );
                 if let Some((_, when, _)) = &self.crash {
                     let name = format!("The crash log of {when} UTC");
@@ -292,6 +306,18 @@ impl BugReport {
                 ui.label(RichText::new(&self.body).monospace().size(12.0));
             });
     }
+}
+
+/// The heading of one part of the form, with a line above it.
+fn step(ui: &mut egui::Ui, name: &str) {
+    ui.add_space(6.0);
+    let y = ui.cursor().top();
+    let x = ui.max_rect().x_range();
+    let line = egui::Stroke::new(1.0, theme::p().line);
+    ui.painter().hline(x, y, line);
+    ui.add_space(8.0);
+    theme::section_label(ui, name);
+    ui.add_space(2.0);
 }
 
 /// The longest address to open. GitHub's servers take about 8,000 characters;
@@ -455,8 +481,12 @@ fn crash_title(log: &str) -> String {
 }
 
 /// The parts of a crash log that say what went wrong: the version, the message, the
-/// open files, the last actions, and where in the editor's own code it was.
+/// open files, the last actions, and where in the app's own code it was.
 fn short_log(log: &str) -> String {
+    if section(log, "what happened").is_empty() {
+        // Not laid out like the logs of today's versions.
+        return log.lines().take(30).collect::<Vec<_>>().join("\n");
+    }
     let mut o: Vec<String> = Vec::new();
     o.extend(log.lines().next().map(str::to_string));
     // A message can run to pages, such as a shader's.
@@ -478,7 +508,14 @@ fn short_log(log: &str) -> String {
             _ => steps.push((l.trim().to_string(), String::new())),
         }
     }
-    const OURS: &[&str] = &["tpf3", "blueprint", "updater", "platform", "desktop_entry"];
+    const OURS: &[&str] = &[
+        "tpf3",
+        "malen",
+        "blueprint",
+        "updater",
+        "platform",
+        "desktop_entry",
+    ];
     let ours = |s: &&(String, String)| OURS.iter().any(|n| s.0.contains(n));
     let mut keep: Vec<_> = steps.iter().filter(ours).collect();
     if keep.is_empty() {
@@ -561,18 +598,27 @@ working folder: /home/sam/secret
         assert!(!s.contains("std::panicking") && !s.contains("secret"));
         assert_eq!(crash_title(LOG), "Crash: index out of bounds: the len is 3");
         assert_eq!(crash_title(""), "Crash");
+        assert_eq!(short_log("an old log\nboom"), "an old log\nboom");
         let at = Path::new("crash-20261224-135446-123.log");
         assert_eq!(log_time(at), "2026-12-24 13:54");
     }
 
     #[test]
     fn a_report_holds_only_what_is_switched_on() {
-        let mut r = BugReport::new(false);
+        let mut r = BugReport::new(
+            App {
+                name: "Model editor",
+                version: "1.2.3",
+                crashes: "/nowhere".into(),
+                sent_by: "report_bug",
+            },
+            false,
+        );
         r.crash = Some((PathBuf::new(), "then".into(), short_log(LOG)));
         r.actions = vec!["13:00:00 open /home/sam/b.mdl".into()];
         r.form.title = "Wheels /home/sam/x".into();
         r.write();
-        assert_eq!(r.title, "[Bug] Wheels ~/x");
+        assert_eq!(r.title, "[Model editor] Bug: Wheels ~/x");
         assert!(r.body.contains("open ~/b.mdl") && !r.body.contains("Crash log"));
         r.form.with_crash = true;
         r.form.with_actions = false;
@@ -582,8 +628,7 @@ working folder: /home/sam/secret
         assert!(link(&r.title, &r.body, 7_800).1);
         r.form.kind = Kind::Idea;
         r.write();
-        let version = format!("**Editor version:** {}\n", env!("CARGO_PKG_VERSION"));
-        assert_eq!(r.body, version);
+        assert_eq!(r.body, "**App:** Model editor 1.2.3\n");
     }
 
     #[test]

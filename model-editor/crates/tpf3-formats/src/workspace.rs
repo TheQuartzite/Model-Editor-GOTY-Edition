@@ -337,13 +337,28 @@ impl Workspace {
     /// Which mod (or the base game) a file on disk belongs to, and its content
     /// path. Files unpacked from an archive count as their original location.
     pub fn resolve_file(&self, file: &Path) -> Option<Resolved> {
+        let found = |scope: Scope, rel: &Path| Resolved {
+            scope,
+            content_path: rel.to_string_lossy().replace('\\', "/"),
+        };
+        // Most files are the open mod's own. This is asked often, so the other
+        // mods, of which there can be hundreds, are only gone through if needed.
+        let own = self.current.content_dir();
+        if own != Path::new("content") {
+            if let Ok(rel) = file.strip_prefix(&own) {
+                return Some(found(Scope::Current, rel));
+            }
+        }
+        let cache = crate::archive::cache_dir();
+        let unpacked = file.starts_with(&cache);
         for (scope, root) in self.roots() {
-            for r in [root.clone(), crate::archive::shadow_root(&root)] {
-                if let Ok(rel) = file.strip_prefix(&r) {
-                    return Some(Resolved {
-                        scope,
-                        content_path: rel.to_string_lossy().replace('\\', "/"),
-                    });
+            if let Ok(rel) = file.strip_prefix(&root) {
+                return Some(found(scope, rel));
+            }
+            if unpacked {
+                let shadow = crate::archive::shadow_root_in(&cache, &root);
+                if let Ok(rel) = file.strip_prefix(&shadow) {
+                    return Some(found(scope, rel));
                 }
             }
         }

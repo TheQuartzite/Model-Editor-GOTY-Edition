@@ -233,7 +233,13 @@ impl MalenApp {
         }
         let blocked = self.dialog.is_some();
         let my_layer = ui.layer_id();
-        for ev in events {
+        // Strokes need every point. The other tools only care where the mouse
+        // ended up, and going through a big image for each point on the way there
+        // is what makes them lag.
+        let last_move = |i: usize| {
+            !matches!(events.get(i + 1), Some(egui::Event::PointerMoved(_)))
+        };
+        for (i, ev) in events.iter().cloned().enumerate() {
             match ev {
                 egui::Event::PointerButton {
                     pos,
@@ -279,7 +285,11 @@ impl MalenApp {
                     }
                 }
                 egui::Event::PointerMoved(pos) => {
-                    if self.drag.is_some() {
+                    let every = matches!(
+                        self.drag,
+                        Some(Drag::Stroke { .. } | Drag::Lasso { .. } | Drag::Pan { .. })
+                    );
+                    if self.drag.is_some() && (every || last_move(i)) {
                         self.continue_drag(pos, rect);
                     }
                 }
@@ -1180,26 +1190,56 @@ fn draw_pixel_grid(painter: &egui::Painter, clip: Rect, img: Rect, zoom: f32) {
     }
 }
 
+/// What the selection's lines on the screen were worked out for.
+pub struct OutlineAt {
+    segs: Arc<Vec<[(f32, f32); 2]>>,
+    rect: Rect,
+    zoom: f32,
+    offset: Vec2,
+}
+
 fn draw_selection(painter: &egui::Painter, doc: &mut Doc, rect: Rect) {
     let segs = doc.outline();
     if segs.is_empty() {
         return;
     }
-    let dark = Stroke::new(2.0, Color32::from_black_alpha(200));
-    let light = Stroke::new(1.0, Color32::WHITE);
-    let mut shapes_dark = Vec::new();
-    let mut shapes_light = Vec::new();
-    for s in segs.iter() {
-        let a = doc.image_to_screen(rect.min, s[0]);
-        let b = doc.image_to_screen(rect.min, s[1]);
-        if !rect.expand(2.0).intersects(Rect::from_two_pos(a, b)) {
-            continue;
+    // A magic wand selection can have hundreds of thousands of edges, so the
+    // lines are only worked out again when they move on the screen.
+    let (zoom, offset) = (doc.view.zoom, doc.view.offset);
+    let still = |a: &OutlineAt| {
+        Arc::ptr_eq(&a.segs, &segs) && a.rect == rect && a.zoom == zoom && a.offset == offset
+    };
+    if !doc.outline_mesh.as_ref().is_some_and(|(a, _)| still(a)) {
+        let lines: Vec<[Pos2; 2]> = segs
+            .iter()
+            .map(|s| s.map(|p| doc.image_to_screen(rect.min, p)))
+            .filter(|[a, b]| rect.expand(2.0).intersects(Rect::from_two_pos(*a, *b)))
+            .collect();
+        let mut mesh = egui::Mesh::default();
+        mesh.reserve_vertices(lines.len() * 8);
+        mesh.reserve_triangles(lines.len() * 4);
+        for (width, colour) in [(2.0, Color32::from_black_alpha(200)), (1.0, Color32::WHITE)] {
+            for [a, b] in &lines {
+                // Every edge runs straight across or straight down.
+                let half = if a.y == b.y {
+                    vec2(0.0, width / 2.0)
+                } else {
+                    vec2(width / 2.0, 0.0)
+                };
+                mesh.add_colored_rect(Rect::from_two_pos(*a - half, *b + half), colour);
+            }
         }
-        shapes_dark.push(Shape::line_segment([a, b], dark));
-        shapes_light.push(Shape::line_segment([a, b], light));
+        let at = OutlineAt {
+            segs,
+            rect,
+            zoom,
+            offset,
+        };
+        doc.outline_mesh = Some((at, Arc::new(mesh)));
     }
-    painter.extend(shapes_dark);
-    painter.extend(shapes_light);
+    if let Some((_, mesh)) = &doc.outline_mesh {
+        painter.add(Shape::Mesh(mesh.clone()));
+    }
 }
 
 fn draw_drag_preview(painter: &egui::Painter, doc: &Doc, rect: Rect, d: &Drag) {

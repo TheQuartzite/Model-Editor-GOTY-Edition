@@ -18,57 +18,6 @@ pub struct TextureRef {
     pub span: Span,
 }
 
-/// Material types listed in the official TPF3 docs (Models and assets → material
-/// types). The game knows more than these, so an unknown type is only worth a
-/// note, not an error.
-pub const KNOWN_TYPES: &[&str] = &[
-    "PHYSICAL",
-    "PHYSICAL_OP",
-    "PHYSICAL_NRML_MAP",
-    "PHYSICAL_NRML_MAP_CBLEND",
-    "PHYSICAL_NRML_MAP_CBLEND_DIRT",
-    "PHYSICAL_NRML_MAP_OP",
-    "PHYSICAL_NRML_MAP_CBLEND_OP",
-    "PHYSICAL_NRML_MAP_UV1_AO",
-    "PHYSICAL_NRML_MAP_OP_UV1_AO",
-    "PHYSICAL_NRML_MAP_OP_UV1_AO_MASK",
-    "PHYSICAL_NRML_MAP_OP_DIRT_UV1_AO_MASK_DIRT_MASK",
-    "PHYS_TRANSPARENT",
-    "PHYS_TRANSPARENT_OP",
-    "PHYS_TRANSPARENT_UV1_OP",
-    "PHYS_TRANSPARENT_NRML_MAP",
-    "PHYS_TRANSPARENT_NRML_MAP_OP",
-    "PHYS_TRANSPARENT_NRML_MAP_SMOOTH_LOD",
-    "PHYS_TRANSPARENT_NRML_MAP_UV1_OP",
-    "PHYS_TRANSPARENT_NRML_MAP_UV1_OP_SMOOTH_LOD",
-    "PHYS_TRANSPARENT_NRML_MAP_CBLEND",
-    "PHYS_TRANSPARENT_NRML_MAP_CBLEND_DIRT",
-    "PHYSICAL_NRML_MAP_LIGHT",
-    "PHYSICAL_NRML_MAP_OP_LIGHT",
-    "PHYSICAL_NRML_MAP_OP_UV1_AO_LIGHT",
-    "PHYSICAL_NRML_MAP_OP_UV1_AO_MASK_LIGHT",
-    "PHYSICAL_NRML_MAP_OP_UV1_LIGHT",
-    "PHYS_TRANSPARENT_NRML_MAP_LIGHT",
-    "PHYS_TRANSPARENT_NRML_MAP_OP_UV1_AO_MASK_LIGHT",
-    "SKINNING_TEXTURED",
-    "SKINNING_EMISSIVE",
-    "SKINNING_PHYS_CBLEND4",
-    "SKINNING_PHYS_NRML_MAP",
-    "SKINNING_PHYS_NRML_MAP_OP",
-    "SKINNING_PHYS_NRML_MAP_CBLEND4",
-    "SKINNING_PHYS_NRML_MAP_CBLEND_DIRT",
-    "SKINNING_PHYS_TRANSPARENT_NRML_MAP",
-    "SKINNING_PHYS_TRANSPARENT_NRML_MAP_OP",
-    "SKINNING_PHYS_TRANSPARENT_NRML_MAP_CBLEND4",
-    "SKINNING_PHYS_TRANSPARENT_NRML_MAP_CBLEND_DIRT",
-    "EMISSIVE",
-    "BILLBOARD",
-    "BILLBOARD_MULTI",
-    "LEAF_CARD",
-    "PHYSICAL_GLOSS_ONLY",
-    "PHYSICAL_OP_GLOSS_ONLY",
-];
-
 /// Skinned material types (`SKINNING_*`) need a mesh with joint weights.
 pub fn type_is_skinned(t: &str) -> bool {
     t.starts_with("SKINNING")
@@ -102,9 +51,12 @@ pub fn friendly_map_name(map: &str) -> &str {
         "map_ao" => "Ambient occlusion",
         "map_emissive" => "Glow (emissive)",
         "map_color_alpha" => "Colour + alpha",
-        "map_op_1" | "map_op_2" => "Overlay",
-        "map_id" => "ID map",
-        "map_lgt" => "Light map",
+        "map_op_1" => "Overlay 1",
+        "map_op_2" => "Overlay 2",
+        "map_dirt_normal" => "Dirt normal",
+        "map_rust_normal" => "Rust normal",
+        "map_id" => "Window groups",
+        "map_lgt" => "Window light",
         other => other,
     }
 }
@@ -125,8 +77,7 @@ impl Mtl {
     }
 
     pub fn is_known_type(&self) -> bool {
-        self.material_type()
-            .is_some_and(|t| KNOWN_TYPES.contains(&t))
+        self.material_type().is_some_and(crate::material::is_known)
     }
 
     /// Every `fileName` under `params.<map>.fragmentSamplers.<sampler>`.

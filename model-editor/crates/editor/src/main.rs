@@ -17,6 +17,7 @@ mod file_ops;
 mod hub;
 mod icons;
 mod labels;
+mod material_window;
 mod mod_details;
 mod model_details;
 mod model_edit;

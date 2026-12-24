@@ -20,6 +20,7 @@ pub enum ToolIcon {
     Tick,
     Export,
     Sliders,
+    Ball,
     Cube,
     Folder,
     Magnifier,
@@ -188,6 +189,19 @@ impl ToolIcon {
                     line(&[(2.0, y), (22.0, y)]);
                     dot((x, y), 3.2);
                 }
+            }
+            ToolIcon::Ball => {
+                // A material's sample ball, half in shade.
+                ring((12.0, 12.0), 9.5);
+                solid(&[
+                    (12.0, 2.5),
+                    (16.8, 3.8),
+                    (20.2, 7.2),
+                    (21.5, 12.0),
+                    (20.2, 16.8),
+                    (16.8, 20.2),
+                    (12.0, 21.5),
+                ]);
             }
             ToolIcon::Cube => {
                 outline(&[

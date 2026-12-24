@@ -20,6 +20,7 @@ use crate::desktop;
 use crate::embellish::Embellishments;
 use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::hub::{HubEvent, HubWindow};
+use crate::material_window::{MaterialEvent, MaterialWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
@@ -103,6 +104,7 @@ pub struct App {
     model_edit: Option<ModelEditWindow>,
     /// The Pan well panel (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
+    materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
     /// The preview load the Parts panel last checked the file against.
@@ -214,6 +216,7 @@ impl App {
             file_op: None,
             model_edit: None,
             pan_well: None,
+            materials: None,
             parts: None,
             parts_loads: 0,
             mod_details: None,
@@ -286,6 +289,8 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--materials" {
+                app.open_materials(None);
             } else if arg == "--parts" {
                 app.open_parts(parts_window::Tab::Remove);
             } else if arg == "--add-parts" {
@@ -470,6 +475,7 @@ impl App {
                             .into();
                 }
             }
+            Cmd::Materials => self.open_materials(None),
             Cmd::PanWell => self.open_pan_well(),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
@@ -1875,25 +1881,12 @@ if theme::button(ui, "Add mods folder…")
 
     fn model_summary_inner(&mut self, ui: &mut egui::Ui, pending: &mut Option<(Op, PathBuf)>) {
         let editable = self.editable_model();
-        let mut open_edit = false;
-        let mut open_parts = false;
-        let mut open_decals = false;
-        self.model_summary_head(
-            ui,
-            pending,
-            editable,
-            &mut open_edit,
-            &mut open_parts,
-            &mut open_decals,
-        );
-        if open_parts {
-            self.open_parts(parts_window::Tab::Remove);
-        }
-        if open_decals {
-            self.open_decals();
-        }
-        if open_edit {
-            self.open_model_edit();
+        match self.model_summary_head(ui, pending, editable) {
+            Some(Cmd::Parts) => self.open_parts(parts_window::Tab::Remove),
+            Some(Cmd::Decals) => self.open_decals(),
+            Some(Cmd::Materials) => self.open_materials(None),
+            Some(Cmd::ModelDetails) => self.open_model_edit(),
+            _ => {}
         }
         self.model_summary_body(ui, pending, editable);
     }
@@ -1903,11 +1896,9 @@ if theme::button(ui, "Add mods folder…")
         ui: &mut egui::Ui,
         pending: &mut Option<(Op, PathBuf)>,
         editable: bool,
-        open_edit: &mut bool,
-        open_parts: &mut bool,
-        open_decals: &mut bool,
-    ) {
-        let Some(m) = &self.model else { return };
+    ) -> Option<Cmd> {
+        let m = self.model.as_ref()?;
+        let mut open = None;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(
@@ -1941,7 +1932,7 @@ if theme::button(ui, "Rename…")
                         .on_hover_text("Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+M)")
                         .clicked()
                     {
-                        *open_edit = true;
+                        open = Some(Cmd::ModelDetails);
                     }
 });
                 });
@@ -1951,7 +1942,7 @@ if theme::button(ui, "Rename…")
                         .on_hover_text("Look at this model's name, years, power, capacity, particles and every other value (Ctrl+M). It can't be changed here.")
                         .clicked()
                     {
-                        *open_edit = true;
+                        open = Some(Cmd::ModelDetails);
                     }
                 });
             }
@@ -1968,17 +1959,24 @@ if theme::button(ui, "Rename…")
                         .on_hover_text("Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)")
                         .clicked()
                     {
-                        *open_decals = true;
+                        open = Some(Cmd::Decals);
                     }
                     if theme::button(ui, "Parts…")
                         .on_hover_text("Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)")
                         .clicked()
                     {
-                        *open_parts = true;
+                        open = Some(Cmd::Parts);
+                    }
+                    if theme::button(ui, "Materials…")
+                        .on_hover_text("Change a material's type, textures and settings, or make a new material (Ctrl+Shift+T)")
+                        .clicked()
+                    {
+                        open = Some(Cmd::Materials);
                     }
                 });
             });
         }
+        open
     }
 
     fn model_summary_body(
@@ -2254,8 +2252,8 @@ if theme::button(ui, "Rename…")
 
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
-        // The Parts and Pan well panels take its place.
-        let taken = self.parts.is_some() || self.pan_well.is_some();
+        // The Parts, Pan well and Materials panels take its place.
+        let taken = self.parts.is_some() || self.pan_well.is_some() || self.materials.is_some();
         if self.selection == Selection::None || self.model.is_none() || taken {
             return;
         }
@@ -2271,6 +2269,7 @@ if theme::button(ui, "Rename…")
             let from = m.at.clone();
             let mut browser_event = BrowserEvent::None;
             let mut undo = false;
+            let mut to_materials = None;
             egui::ScrollArea::vertical().id_salt("details-scroll").show(ui, |ui| {
             match self.selection.clone() {
                 Selection::None => {}
@@ -2307,6 +2306,12 @@ if theme::button(ui, "Rename…")
                         MaterialDetail::Read { kind, file, at, textures } => {
                             land.line(ui, 2);
                             ui.label(format!("Type: {kind}"));
+                            if theme::button(ui, "Change type and settings…")
+                                .on_hover_text("Open this material in the Materials panel, to change its type, textures and settings, or make a new one from it")
+                                .clicked()
+                            {
+                                to_materials = Some(p.clone());
+                            }
                             ui.weak("Click a texture to swap it for another file.");
                             ui.add_space(4.0);
                             let mut toggle = None;
@@ -2415,6 +2420,9 @@ if theme::button(ui, "Rename…")
             if undo {
                 self.undo_swap();
             }
+            if let Some(p) = to_materials {
+                self.open_materials(Some(p));
+            }
         });
     }
 
@@ -2437,6 +2445,7 @@ if theme::button(ui, "Rename…")
         self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
         self.close_parts();
         self.close_pan_well();
+        self.materials = None;
         self.decals_gen = self.ws_gen;
     }
 
@@ -2736,8 +2745,9 @@ if theme::button(ui, "Rename…")
         }
         crashlog::action(format!("pan well window: {}", m.file.display()));
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
-        // All three take the same place and the same clicks.
+        // They all take the same place, and most the same clicks.
         self.close_parts();
+        self.materials = None;
         self.viewport.decal_tool = None;
     }
 
@@ -2802,6 +2812,7 @@ if theme::button(ui, "Rename…")
             // Both take the same place and the same clicks.
             self.viewport.decal_tool = None;
             self.close_pan_well();
+            self.materials = None;
         }
     }
 
@@ -2850,6 +2861,104 @@ if theme::button(ui, "Rename…")
                 self.after_file_change(None);
                 // Its node numbers are out of date.
                 self.model_edit = None;
+            }
+        }
+    }
+
+    /// Open the Materials panel on `pick` (a material as the model names it), or on
+    /// the one selected.
+    fn open_materials(&mut self, pick: Option<String>) {
+        let Some(m) = &self.model else {
+            self.status = "Open a model first to change its materials.".into();
+            return;
+        };
+        if self
+            .materials
+            .as_ref()
+            .is_some_and(|w| w.file == m.file && w.is_dirty())
+        {
+            return;
+        }
+        if !self.editable_model() {
+            self.status = "Materials can only be changed in a mod of your own. Copy this one somewhere editable first (Copy to edit, or the Livery Wizard).".into();
+            return;
+        }
+        let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) else {
+            self.status = "This model can't be read, so its materials can't be changed.".into();
+            return;
+        };
+        crashlog::action(format!("materials panel: {}", m.file.display()));
+        let pick = pick.or_else(|| match &self.selection {
+            Selection::Material(p) => Some(p.clone()),
+            _ => None,
+        });
+        self.materials = Some(MaterialWindow::new(
+            &self.ws,
+            &m.file,
+            at.clone(),
+            mdl,
+            pick,
+            &self.cfg.protected_dirs(),
+        ));
+        self.tex_browser = None;
+        self.viewport.decal_tool = None;
+        self.close_parts();
+        self.close_pan_well();
+    }
+
+    /// Read the Materials panel's material again after Undo changed the files, so that
+    /// it doesn't show what was undone. Unsaved changes in it are kept.
+    fn reread_materials(&mut self) {
+        let Some(w) = self.materials.take_if(|w| !w.is_dirty()) else {
+            return;
+        };
+        let Some(OpenModel { mdl: Ok(mdl), .. }) = self.model.as_ref() else {
+            return;
+        };
+        // A material made just now is gone from the model, so show its first one.
+        let pick = mdl
+            .material_refs()
+            .into_iter()
+            .map(|r| r.path)
+            .find(|p| w.picked() == Some(p));
+        self.open_materials(pick);
+    }
+
+    fn materials_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.materials.as_mut() else {
+            return;
+        };
+        let Some(OpenModel { mdl: Ok(mdl), .. }) = self.model.as_ref().filter(|m| m.file == w.file)
+        else {
+            self.materials = None;
+            return;
+        };
+        let selected = match &self.selection {
+            Selection::Material(p) => Some(p.as_str()),
+            _ => None,
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            selected,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            MaterialEvent::None => {}
+            MaterialEvent::Close => self.materials = None,
+            MaterialEvent::Picked(p) => self.selection = Selection::Material(p),
+            MaterialEvent::Saved(done, select) => {
+                self.materials = None;
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                // Carry on with the same material, read again from disk.
+                if let Some(p) = select {
+                    self.selection = Selection::Material(p.clone());
+                    self.open_materials(Some(p));
+                }
+                self.validate();
             }
         }
     }
@@ -2981,6 +3090,7 @@ if theme::button(ui, "Rename…")
             Ok(_) => {
                 self.status = format!("Undone: {}", done.message);
                 self.after_file_change(None);
+                self.reread_materials();
                 self.status = format!("Undone: {}", done.message);
             }
             Err(e) => self.status = format!("Couldn't undo: {e}"),
@@ -3074,6 +3184,7 @@ if theme::button(ui, "Rename…")
                 self.tex_browser = None;
                 self.material_detail = None;
                 self.viewport.refresh();
+                self.reread_materials();
             }
             Err(e) => self.status = format!("Couldn't undo: {e}"),
         }
@@ -3493,6 +3604,7 @@ impl eframe::App for App {
         } else {
             self.pan_well_panel(ui);
             self.parts_panel(ui);
+            self.materials_panel(ui);
             self.details_panel(ui);
         }
         self.preview_panel(ui);

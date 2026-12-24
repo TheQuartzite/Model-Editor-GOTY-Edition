@@ -547,6 +547,35 @@ upside down, tick **Store the texture upside down**.
 
 ![Placing a decal](docs/screenshots/decals.png)
 
+### Material types
+
+**Materials…** by the model's name, **Tools › Materials…** (Ctrl+Shift+T) or
+**Change type and settings…** on a selected material opens the Materials panel.
+
+![The Materials panel](docs/screenshots/materials.png)
+
+- **Change a material** picks any type the docs list, grouped as solid, glass, lit,
+  skinned and other, with a sentence on what each is. The colour texture moves to the
+  slot the new type reads (`map_albedo` for solid types, `map_albedo_opacity` for
+  see-through ones), what the new type doesn't use is taken out, and trying one type
+  after another brings it back. The panel says when a type needs something the meshes
+  don't have, such as a second UV set, and how many other models share the material.
+- **New material** starts from one of the model's materials or from nothing, and goes on
+  the parts you tick, in every LOD. This is also how to change a material that belongs to
+  the game or another mod: make a copy.
+- **Textures** lists the slots of the type. **Choose…** opens the texture browser;
+  **Plain one** makes a new texture in a neutral colour.
+- **Settings** covers the parameters in the docs: transparency, lighting, two-sided,
+  recolouring, dirt and rust, overlays, window light, glow, tint, layering, fading and
+  moving textures. Anything else in the file is kept as it is.
+
+Nothing is written until you save, and Undo is in the status bar.
+
+Which textures a type takes comes from the wiki's tables. With the game folder set, the
+editor reads the game's own list instead (`base/content/rendering/*.mat.lua`), and the
+names of the samplers inside each map, which the docs give for only five of them. A name
+it finds nowhere is made up after the pattern of the others, and the panel says so.
+
 ### Copying and renaming models and materials
 
 Right-click a model in the Models list, or a material of the open model, and pick
@@ -645,8 +674,7 @@ and save at once:
 - **Bounding box**: the `boundingInfo` numbers, and **Recalculate**, which measures
   every mesh of every LOD (and, ticked by default, the lights);
 - **Nodes**: a node's transform as move / rotate / scale;
-- **Materials**: draw `order` and the material type (listing the maps the new
-  type probably won't use);
+- Materials have a panel of their own, see [Material types](#material-types).
 - **Store group**: `groupFileName`, and **Make a menu model for a new group**, which
   copies the model to `<name>_group.mdl`, sets the copy to never be sold
   (`multipleUnitOnly = true`, no `groupFileName`) and points this model at it.
@@ -774,6 +802,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Command menu | Ctrl+K |
 | Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
 | Copy / rename model or material | Ctrl+D / F2 |
+| Materials | Ctrl+Shift+T |
 | Mod Hub mods | Ctrl+Shift+M |
 | Livery Wizard | Ctrl+L |
 | Mod details | Ctrl+I |

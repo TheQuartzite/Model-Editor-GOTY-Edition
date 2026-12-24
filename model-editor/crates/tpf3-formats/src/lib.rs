@@ -22,6 +22,7 @@
 //! - [`soundset`]: sound sets (`.snd.lua`), what a vehicle sounds like, edited in place.
 //! - [`audio`]: sound files: reading them, and making them the kind the game plays.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
+//! - [`material`]: the material types, changing a material's type, and new materials.
 //! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
@@ -39,6 +40,7 @@ pub mod export;
 pub mod fileops;
 pub mod livery;
 pub mod lua;
+pub mod material;
 pub mod mdl;
 pub mod mdl_details;
 pub mod mdl_edit;

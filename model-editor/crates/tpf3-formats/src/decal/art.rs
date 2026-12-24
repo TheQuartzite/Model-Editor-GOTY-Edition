@@ -209,44 +209,16 @@ fn cover(img: &RgbaImage) -> Vec<Rect> {
 
 /// BC3 (DXT5) `.dds` with every mip level, as the TPF3 docs ask for smooth alpha.
 pub fn to_dds(img: &RgbaImage) -> Vec<u8> {
-    let (w, h) = img.dimensions();
-    let levels = 32 - w.max(h).leading_zeros();
-    let format = texpresso::Format::Bc3;
-    let mut data = Vec::new();
-    let mut first = 0;
-    let mut level = img.clone();
-    for i in 0..levels {
-        if i > 0 {
-            let (w, h) = level.dimensions();
-            // A sharp filter: soft mip levels are what blurs a decal at a distance.
-            level = resized(&level, (w / 2).max(1), (h / 2).max(1));
+    let mut levels = vec![img.clone()];
+    while let Some((w, h)) = levels.last().map(|l| l.dimensions()) {
+        if w.max(h) == 1 {
+            break;
         }
-        let (w, h) = (level.width() as usize, level.height() as usize);
-        let at = data.len();
-        data.resize(at + format.compressed_size(w, h), 0);
-        format.compress(level.as_raw(), w, h, Default::default(), &mut data[at..]);
-        if i == 0 {
-            first = data.len();
-        }
+        // A sharp filter: soft mip levels are what blurs a decal at a distance.
+        let next = resized(&levels[levels.len() - 1], (w / 2).max(1), (h / 2).max(1));
+        levels.push(next);
     }
-    // The classic 128-byte header.
-    let mut head = [0u32; 32];
-    head[0] = u32::from_le_bytes(*b"DDS ");
-    head[1] = 124;
-    // Caps, height, width, pixel format, mip count and size are all given.
-    head[2] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x2_0000 | 0x8_0000;
-    head[3] = h;
-    head[4] = w;
-    head[5] = first as u32;
-    head[7] = levels;
-    head[19] = 32;
-    head[20] = 0x4;
-    head[21] = u32::from_le_bytes(*b"DXT5");
-    // Texture, complex, mipmaps.
-    head[27] = 0x1000 | 0x8 | 0x40_0000;
-    let mut out: Vec<u8> = head.iter().flat_map(|v| v.to_le_bytes()).collect();
-    out.extend(data);
-    out
+    crate::texture::encode_dds(&levels, crate::texture::DdsKind::Bc3)
 }
 
 /// A plain metal / gloss / AO texture: not metal, `gloss`, no darkening.

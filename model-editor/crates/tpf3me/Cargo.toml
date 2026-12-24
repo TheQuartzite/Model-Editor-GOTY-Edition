@@ -1,0 +1,16 @@
+[package]
+name = "tpf3me"
+description = "TPF3 model editor command line: validate and inspect mods"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tpf3me"
+path = "src/main.rs"
+
+[dependencies]
+platform = { path = "../../../shared/platform" }
+tpf3-formats = { path = "../tpf3-formats" }
+crashlog = { path = "../crashlog" }
+clap.workspace = true

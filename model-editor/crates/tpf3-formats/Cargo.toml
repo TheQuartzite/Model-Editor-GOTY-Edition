@@ -1,0 +1,18 @@
+[package]
+name = "tpf3-formats"
+description = "Read, edit and validate Transport Fever 3 mod files (.mdl, .mtl, mod.json)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+platform = { path = "../../../shared/platform" }
+serde.workspace = true
+serde_json.workspace = true
+bcdec_rs = "0.2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["tga", "png", "jpeg", "webp", "bmp"] }
+texpresso = { version = "2", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true

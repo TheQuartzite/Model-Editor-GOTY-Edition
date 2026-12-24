@@ -5,11 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText};
-use tf3_formats::mdl::Mdl;
-use tf3_formats::mu::{self, CarFlags, MultipleUnit, UnitPart};
-use tf3_formats::scene::{ConsistCar, ModelLocation};
-use tf3_formats::workspace::Workspace;
-use tf3_formats::write::{CommitOptions, WritePlan};
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::mu::{self, CarFlags, MultipleUnit, UnitPart};
+use tpf3_formats::scene::{ConsistCar, ModelLocation};
+use tpf3_formats::workspace::Workspace;
+use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
 
@@ -406,7 +406,7 @@ if theme::small_button_ex(ui, "Up", i > 0)
         }
         if n > 1 {
             // Reversible trains: the first and last car and every powered car need
-            // reversible = true (TF3 docs, "Reversible trains").
+            // reversible = true (TPF3 docs, "Reversible trains").
             let ends_reversible = [0, n - 1].iter().all(|&i| {
                 self.cars
                     .get(i)
@@ -499,7 +499,7 @@ if theme::small_button_ex(ui, "Up", i > 0)
                 .clicked()
             {
                 add = rfd::FileDialog::new()
-                    .add_filter("TF3 model", &["mdl"])
+                    .add_filter("TPF3 model", &["mdl"])
                     .set_directory(&here)
                     .pick_file();
             }
@@ -507,7 +507,7 @@ if theme::small_button_ex(ui, "Up", i > 0)
                 let name = mu::part_name_for(ws, &self.file, &p);
                 if !mu::is_plain_relative(&name) {
                     ev = UnitEvent::Status(format!(
-                        "Added {name}. It isn't in this unit's folder; the TF3 docs only show cars named relative to the .mu.lua, so keep cars beside it if the game doesn't find this one."
+                        "Added {name}. It isn't in this unit's folder; the TPF3 docs only show cars named relative to the .mu.lua, so keep cars beside it if the game doesn't find this one."
                     ));
                 }
                 self.unit.parts.push(UnitPart::new(name));

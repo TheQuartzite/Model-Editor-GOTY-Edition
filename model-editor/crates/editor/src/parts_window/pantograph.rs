@@ -5,11 +5,11 @@ use std::collections::HashSet;
 use std::sync::mpsc;
 
 use eframe::egui;
-use tf3_formats::mdl::Mdl;
-use tf3_formats::panto;
-use tf3_formats::parts::{self, SourceModel};
-use tf3_formats::path::Resolved;
-use tf3_formats::workspace::Workspace;
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::panto;
+use tpf3_formats::parts::{self, SourceModel};
+use tpf3_formats::path::Resolved;
+use tpf3_formats::workspace::Workspace;
 
 use super::{round, wrapped, PartsWindow, Tab};
 use crate::model_tree;

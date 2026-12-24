@@ -1,7 +1,7 @@
 //! The 3D preview's view settings (view mode, graphics options, overlays), the
 //! Options window that edits them, and the guide lines the overlays draw.
 //!
-//! Settings are saved to `~/.config/tf3-model-editor/view.json`, apart from the
+//! Settings are saved to `~/.config/tpf3-model-editor/view.json`, apart from the
 //! main settings. Anti-aliasing is read from there at start-up (the window
 //! always waits for the screen's refresh, so there's no VSync switch).
 
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
-use tf3_formats::scene::Scene;
+use tpf3_formats::scene::Scene;
 
 use crate::theme;
 
@@ -245,10 +245,8 @@ impl Default for ViewSettings {
 }
 
 fn path() -> PathBuf {
-    platform::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("tf3-model-editor")
-        .join("view.json")
+    let base = platform::config_dir().unwrap_or_else(std::env::temp_dir);
+    platform::model_editor_dir(&base).join("view.json")
 }
 
 impl ViewSettings {
@@ -375,7 +373,7 @@ pub fn options_window(
                     ui.label("Rust");
                     ui.add(egui::Slider::new(&mut v.rust, 0.0..=1.0));
                 });
-                ui.weak("Masks are read as R colour blend, G dirt, B rust (the TF2 layout); not confirmed for TF3.");
+                ui.weak("Masks are read as R colour blend, G dirt, B rust (the TPF2 layout); not confirmed for TPF3.");
                 ui.add_space(6.0);
                 ui.strong("Load");
                 ui.horizontal(|ui| {

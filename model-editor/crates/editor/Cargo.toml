@@ -1,16 +1,16 @@
 [package]
-name = "tf3-model-editor"
-description = "TF3 model editor window: Livery Wizard, model tree, problems list"
+name = "tpf3-model-editor"
+description = "TPF3 model editor window: Livery Wizard, model tree, problems list"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "tf3-model-editor"
+name = "tpf3-model-editor"
 path = "src/main.rs"
 
 [dependencies]
-tf3-formats = { path = "../tf3-formats" }
+tpf3-formats = { path = "../tpf3-formats" }
 crashlog = { path = "../crashlog" }
 blueprint = { path = "../../../shared/blueprint" }
 platform = { path = "../../../shared/platform" }

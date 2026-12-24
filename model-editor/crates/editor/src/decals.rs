@@ -12,14 +12,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
-use tf3_formats::decal::art::Art;
-use tf3_formats::decal::files::{self, Saved};
-use tf3_formats::decal::geom::{self, Frame, Tri, V3};
-use tf3_formats::decal::{test_sheet, Decal, Fit};
-use tf3_formats::mdl::Mdl;
-use tf3_formats::scene::{self, ModelLocation};
-use tf3_formats::texture::Rgba;
-use tf3_formats::workspace::Workspace;
+use tpf3_formats::decal::art::Art;
+use tpf3_formats::decal::files::{self, Saved};
+use tpf3_formats::decal::geom::{self, Frame, Tri, V3};
+use tpf3_formats::decal::{test_sheet, Decal, Fit};
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::scene::{self, ModelLocation};
+use tpf3_formats::texture::Rgba;
+use tpf3_formats::workspace::Workspace;
 
 use crate::theme;
 

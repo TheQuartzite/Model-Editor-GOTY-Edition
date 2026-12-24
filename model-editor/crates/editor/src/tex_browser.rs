@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use eframe::egui::{self, RichText};
-use tf3_formats::mtl::Mtl;
-use tf3_formats::path::{reference_to, Resolved, Scope};
-use tf3_formats::workspace::Workspace;
-use tf3_formats::write::{CommitOptions, WritePlan};
+use tpf3_formats::mtl::Mtl;
+use tpf3_formats::path::{reference_to, Resolved, Scope};
+use tpf3_formats::workspace::Workspace;
+use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
 
-/// The file endings TF3 reads textures from.
+/// The file endings TPF3 reads textures from.
 const TEXTURE_EXTS: &[&str] = &["dds", "tga"];
 /// Longest side of the preview image, in pixels.
 const PREVIEW_MAX: u32 = 256;
@@ -427,14 +427,14 @@ if theme::button_ex(ui, "‹ Up", theme::Kind::Normal, up.is_some())
         std::thread::spawn(move || {
             let on_disk = if packed {
                 ws.resolve_file(&path).and_then(|r| match ws.locate(&r) {
-                    tf3_formats::workspace::Location::Found(f) => Some(f),
+                    tpf3_formats::workspace::Location::Found(f) => Some(f),
                     _ => None,
                 })
             } else {
                 Some(path.clone())
             };
             let r = match on_disk {
-                Some(f) => tf3_formats::texture::load(&f).map(|(img, _)| thumbnail(&img)),
+                Some(f) => tpf3_formats::texture::load(&f).map(|(img, _)| thumbnail(&img)),
                 None => Err("couldn't unpack it from the game's archives".into()),
             };
             let _ = tx.send(r);
@@ -615,7 +615,7 @@ fn human_size(b: u64) -> String {
     }
 }
 
-fn thumbnail(img: &tf3_formats::texture::Rgba) -> (egui::ColorImage, u32, u32) {
+fn thumbnail(img: &tpf3_formats::texture::Rgba) -> (egui::ColorImage, u32, u32) {
     let (w, h) = (img.width, img.height);
     let step = w.max(h).div_ceil(PREVIEW_MAX).max(1);
     let (tw, th) = (w.div_ceil(step), h.div_ceil(step));
@@ -743,7 +743,7 @@ fn list_packed(ws: &Workspace, dir: &Path) -> Vec<Entry> {
         format!("{rel}/")
     };
     let mut out: Vec<Entry> = Vec::new();
-    for f in tf3_formats::archive::packed_files(&root, &prefix) {
+    for f in tpf3_formats::archive::packed_files(&root, &prefix) {
         let rest = &f[prefix.len()..];
         let (name, folder) = match rest.split_once('/') {
             Some((d, _)) => (d, true),

@@ -1,11 +1,11 @@
-//! `labelList` labels as TF3 shows them: text laid out on the label's own
+//! `labelList` labels as TPF3 shows them: text laid out on the label's own
 //! rectangle in the model, so it sits on the board in 3D, in perspective, behind
 //! whatever is in front of it, lit by the sun (or glowing when `EMISSIVE`).
 //!
 //! Each label is turned into a small texture (white text, coverage in alpha) and
 //! a quad in the label's plane. The preview tints it with the label's colour.
 //!
-//! Rules, from the TF2 and TF3 wikis (`mdl` resource type, Model Editor pages):
+//! Rules, from the TPF2 and TPF3 wikis (`mdl` resource type, Model Editor pages):
 //! - `transf` is the lower-left corner; text runs along local +X, up is +Y.
 //! - `size = { w, h }`; the height also sets the font size. `nLines` > 1 splits
 //!   the height into that many lines.
@@ -18,8 +18,8 @@
 
 use ab_glyph::{Font, FontRef, PxScale, PxScaleFont, ScaleFont};
 use serde::{Deserialize, Serialize};
-use tf3_formats::scene::Label;
-use tf3_formats::texture::Rgba;
+use tpf3_formats::scene::Label;
+use tpf3_formats::texture::Rgba;
 
 static LATO: &[u8] = include_bytes!("../assets/fonts/Lato-Regular.ttf");
 

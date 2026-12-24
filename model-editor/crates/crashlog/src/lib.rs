@@ -1,7 +1,7 @@
 //! Verbose crash logs.
 //!
 //! Call [`install`] once at startup. If the program panics, a log is written to
-//! `$XDG_STATE_HOME/tf3-model-editor/crashes/` (usually `~/.local/state/...`) with:
+//! `$XDG_STATE_HOME/tpf3-model-editor/crashes/` (usually `~/.local/state/...`) with:
 //!
 //! - the panic message, where it happened and the full backtrace,
 //! - the last 200 actions recorded with [`action`],
@@ -34,7 +34,7 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 /// Default folder for crash logs.
 pub fn default_dir() -> PathBuf {
     let state = platform::state_dir().unwrap_or_else(std::env::temp_dir);
-    state.join("tf3-model-editor").join("crashes")
+    platform::model_editor_dir(&state).join("crashes")
 }
 
 /// Install the panic hook. `dir` defaults to [`default_dir`].
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn writes_a_full_log_on_panic() {
         let dir = tempfile::tempdir().unwrap();
-        install("tf3me-test", "0.0.0", Some(dir.path().to_path_buf()));
+        install("tpf3me-test", "0.0.0", Some(dir.path().to_path_buf()));
         for i in 0..(MAX_ACTIONS + 5) {
             action(format!("step {i}"));
         }

@@ -11,6 +11,8 @@ use crate::document::{DocState, composite_region};
 use crate::history::History;
 use crate::io::FileKind;
 use crate::io::dds::DdsOptions;
+use crate::selection::Mask;
+use crate::shapes::{Area, ShapeBox};
 
 /// Which part of the image the canvas shows. Painting in a single-channel
 /// view writes only that channel.
@@ -79,6 +81,9 @@ pub struct View {
     /// Fit the image to the window for this many more frames. More than one
     /// because panel sizes settle over the first frames after opening.
     pub needs_fit: u8,
+    /// Fit this much, from the top left corner, instead of the image: a paste
+    /// that is bigger than it.
+    pub fit_size: Option<(u32, u32)>,
 }
 
 pub struct Doc {
@@ -99,6 +104,8 @@ pub struct Doc {
     /// Region of the display that needs recompositing; exclusive end.
     dirty: Option<(u32, u32, u32, u32)>,
     outline: (usize, Arc<Vec<[(f32, f32); 2]>>),
+    /// The bounds of the selection they were last worked out for.
+    bounds: Option<(Arc<Mask>, Option<Area>)>,
     pub thumbs_dirty: bool,
     pub thumb: Option<TextureHandle>,
     pub layer_thumbs: Vec<TextureHandle>,
@@ -126,12 +133,14 @@ impl Doc {
                 zoom: 1.0,
                 offset: Vec2::ZERO,
                 needs_fit: 3,
+                fit_size: None,
             },
             channel_view: ChannelView::All,
             composite: RgbaImage::new(w, h),
             texture: None,
             dirty: Some((0, 0, w, h)),
             outline: (0, Arc::new(Vec::new())),
+            bounds: None,
             thumbs_dirty: true,
             thumb: None,
             layer_thumbs: Vec::new(),
@@ -163,6 +172,10 @@ impl Doc {
 
     /// Record the current state as a history step.
     pub fn commit(&mut self, name: &str) {
+        // Something else changed those pixels, so the originals can go.
+        if self.state.live_lift().is_none() {
+            self.state.lift = None;
+        }
         self.history.push(name, self.state.clone());
         self.thumbs_dirty = true;
     }
@@ -321,6 +334,28 @@ impl Doc {
         }
     }
 
+    /// The box around what the Move Selected Pixels tool would move.
+    pub fn lift_box(&mut self) -> Option<ShapeBox> {
+        if let Some(l) = self.state.live_lift() {
+            return Some(l.bx);
+        }
+        let (x0, y0, x1, y1) = match &self.state.selection {
+            None => (0, 0, self.state.width, self.state.height),
+            Some(m) => match &self.bounds {
+                Some((of, b)) if Arc::ptr_eq(of, m) => (*b)?,
+                _ => {
+                    let b = m.bounds();
+                    self.bounds = Some((m.clone(), b));
+                    b?
+                }
+            },
+        };
+        Some(ShapeBox::from_corners(
+            (x0 as f32, y0 as f32),
+            (x1 as f32, y1 as f32),
+        ))
+    }
+
     /// Refresh tab and layer thumbnails (after a change has been committed).
     pub fn update_thumbs(&mut self, ctx: &egui::Context) {
         if !self.thumbs_dirty {
@@ -361,14 +396,20 @@ impl Doc {
     }
 
     pub fn fit(&mut self, area: Vec2) {
-        let (w, h) = (self.state.width as f32, self.state.height as f32);
-        let z = ((area.x - 20.0) / w)
-            .min((area.y - 20.0) / h)
+        let (w, h) = self.view.fit_size.unwrap_or((self.state.width, self.state.height));
+        let (w, h) = (w as f32, h as f32);
+        // Room for the handles around it.
+        let edge = if self.view.fit_size.is_some() { 90.0 } else { 20.0 };
+        let z = ((area.x - edge) / w)
+            .min((area.y - edge) / h)
             .min(1.0)
             .max(0.01);
         self.view.zoom = z;
         self.view.offset = (area - Vec2::new(w, h) * z) / 2.0;
         self.view.needs_fit = self.view.needs_fit.saturating_sub(1);
+        if self.view.needs_fit == 0 {
+            self.view.fit_size = None;
+        }
     }
 
     /// Zoom to `z`, keeping the image point under `anchor` (canvas-relative) still.

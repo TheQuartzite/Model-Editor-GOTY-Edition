@@ -11,6 +11,7 @@ use image::RgbaImage;
 use crate::adjust;
 use crate::app::MalenApp;
 use crate::doc::Doc;
+use crate::lift::{self, LiftEdit};
 use crate::paint::{self, BrushShape, GradientInk, Ink, Stroke as PaintStroke};
 use crate::selection::{self, Mask, SelectMode};
 use crate::settings::{GradientMode, PaintMode, SampleFrom, Tool};
@@ -41,12 +42,12 @@ pub enum Drag {
         cur: (f32, f32),
         ink: GradientInk,
     },
-    MovePixels {
+    /// Moving, resizing or turning pixels (`app.lift_edit`).
+    Lift {
         doc: usize,
-        before: Arc<RgbaImage>,
-        sel: Option<Arc<Mask>>,
+        grab: Grab,
         start: (f32, f32),
-        last: (i64, i64),
+        orig: ShapeBox,
     },
     MoveSelection {
         doc: usize,
@@ -81,7 +82,7 @@ impl Drag {
             | Drag::Shape { doc, .. }
             | Drag::Lasso { doc, .. }
             | Drag::Gradient { doc, .. }
-            | Drag::MovePixels { doc, .. }
+            | Drag::Lift { doc, .. }
             | Drag::MoveSelection { doc, .. }
             | Drag::ShapeEdit { doc, .. }
             | Drag::TextEdit { doc, .. } => Some(*doc),
@@ -298,18 +299,31 @@ impl MalenApp {
 
         self.draw_pending_shape();
         self.draw_pending_text();
+        self.draw_lift();
         self.focus_text(ui, resp.id);
 
         // ---- overlays
         let Some(doc) = self.docs.get_mut(idx) else {
             return;
         };
-        draw_selection(&painter, doc, rect);
+        // While pixels move, the box around them shows where they are.
+        let lifting = self.lift_edit.as_ref().filter(|e| e.doc == idx);
+        if lifting.is_none_or(|e| e.lift.bx == e.start_box()) {
+            draw_selection(&painter, doc, rect);
+        }
+        let lift_box = match lifting {
+            Some(e) => Some(e.lift.bx),
+            None if tool == Tool::MoveSelected => doc.lift_box(),
+            None => None,
+        };
+        if let Some(b) = &lift_box {
+            draw_shape_handles(&painter, doc, rect, b, false);
+        }
         if let Some(d) = &self.drag {
             draw_drag_preview(&painter, doc, rect, d);
         }
         if let Some(ps) = self.shape.as_ref().filter(|s| s.preview.doc == idx) {
-            draw_shape_handles(&painter, doc, rect, ps, self.settings.tools.shape.is_line());
+            draw_shape_handles(&painter, doc, rect, &ps.bx, self.settings.tools.shape.is_line());
         }
         self.draw_text_overlay(ui, &painter, rect);
         let doc = &self.docs[idx];
@@ -343,9 +357,21 @@ impl MalenApp {
                     egui::CursorIcon::Grab
                 }),
                 Tool::Zoom => ctx.set_cursor_icon(egui::CursorIcon::ZoomIn),
-                Tool::MoveSelected | Tool::MoveSelection => {
-                    ctx.set_cursor_icon(egui::CursorIcon::Move)
+                Tool::MoveSelected => {
+                    let grab = match (&self.drag, &lift_box) {
+                        (Some(Drag::Lift { grab, .. }), _) => Some(*grab),
+                        (_, Some(b)) => lift_hit(doc, rect, b, p),
+                        _ => None,
+                    };
+                    ctx.set_cursor_icon(match (grab, &lift_box) {
+                        (Some(Grab::Rotate), _) => egui::CursorIcon::Alias,
+                        (Some(Grab::Handle(hx, hy)), Some(b)) => {
+                            resize_cursor(doc, rect, b, (hx, hy))
+                        }
+                        _ => egui::CursorIcon::Move,
+                    });
                 }
+                Tool::MoveSelection => ctx.set_cursor_icon(egui::CursorIcon::Move),
                 _ => ctx.set_cursor_icon(egui::CursorIcon::Crosshair),
             }
         }
@@ -526,17 +552,17 @@ impl MalenApp {
                 }
             }
             Tool::MoveSelected => {
-                let before = doc.history.current().layers[doc.state.active]
-                    .pixels
-                    .clone();
-                let sel = doc.state.selection.clone();
-                self.drag = Some(Drag::MovePixels {
-                    doc: idx,
-                    before,
-                    sel,
-                    start: ip,
-                    last: (0, 0),
-                });
+                let Some(b) = doc.lift_box() else { return };
+                // Anywhere but on a handle moves.
+                let grab = lift_hit(doc, rect, &b, p).unwrap_or(Grab::Move);
+                if self.begin_lift(idx) {
+                    self.drag = Some(Drag::Lift {
+                        doc: idx,
+                        grab,
+                        start: ip,
+                        orig: b,
+                    });
+                }
             }
             Tool::MoveSelection => {
                 if let Some(sel) = doc.state.selection.clone() {
@@ -659,23 +685,27 @@ impl MalenApp {
                     doc.redraw_all();
                 }
             }
-            Drag::MovePixels {
-                before,
-                sel,
-                start,
-                last,
-                ..
+            Drag::Lift {
+                grab, start, orig, ..
             } => {
-                let off = (
-                    (ip.0 - start.0).round() as i64,
-                    (ip.1 - start.1).round() as i64,
-                );
-                if off != *last {
-                    *last = off;
-                    let moved = paint::move_pixels(before, sel.as_deref(), off.0, off.1);
-                    doc.state.layers[doc.state.active].pixels = Arc::new(moved);
-                    doc.state.selection = sel.as_ref().map(|m| Arc::new(m.offset(off.0, off.1)));
-                    doc.redraw_all();
+                if let Some(e) = &mut self.lift_edit {
+                    let keep = self.settings.tools.keep_proportions != self.shift;
+                    let corner = (-1.0, -1.0);
+                    let b = match *grab {
+                        Grab::Handle(hx, hy) => {
+                            let r = keep.then_some(e.ratio());
+                            let opposite = (-hx as f32, -hy as f32);
+                            lift::tidy(orig.drag_handle((hx, hy), ip, r), opposite)
+                        }
+                        g @ Grab::Rotate => {
+                            lift::tidy(reshape(*orig, g, *start, ip, self.shift, false), corner)
+                        }
+                        g @ Grab::Move => reshape(*orig, g, *start, ip, false, false),
+                    };
+                    if b != e.start_box() {
+                        e.lift.sampling = self.settings.tools.sampling;
+                    }
+                    e.lift.bx = b;
                 }
             }
             Drag::MoveSelection {
@@ -762,11 +792,7 @@ impl MalenApp {
                     doc.revert();
                 }
             }
-            Drag::MovePixels { last, .. } => {
-                if last != (0, 0) {
-                    doc.commit("Move Selected Pixels");
-                }
-            }
+            Drag::Lift { .. } => self.finish_lift(),
             Drag::MoveSelection { last, .. } => {
                 if last != (0, 0) {
                     doc.commit("Move Selection");
@@ -778,6 +804,51 @@ impl MalenApp {
                 }
             }
             Drag::TextEdit { .. } | Drag::Pan { .. } => {}
+        }
+    }
+
+    /// Start changing the pixels the Move Selected Pixels tool works on.
+    /// False when there are none.
+    pub fn begin_lift(&mut self, idx: usize) -> bool {
+        self.finish_lift();
+        let Some(doc) = self.docs.get(idx) else {
+            return false;
+        };
+        self.lift_edit = LiftEdit::new(idx, doc, self.settings.tools.sampling);
+        self.lift_edit.is_some()
+    }
+
+    fn draw_lift(&mut self) {
+        if let Some(e) = &mut self.lift_edit
+            && let Some(doc) = self.docs.get_mut(e.doc)
+        {
+            e.draw(doc);
+        }
+    }
+
+    /// Keep the change to the lifted pixels (one undo step, if any).
+    pub fn finish_lift(&mut self) {
+        let Some(e) = self.lift_edit.take() else {
+            return;
+        };
+        if matches!(self.drag, Some(Drag::Lift { .. })) {
+            self.drag = None;
+        }
+        if let Some(doc) = self.docs.get_mut(e.doc) {
+            e.finish(doc);
+        }
+    }
+
+    /// Put the lifted pixels back how they were before this change.
+    pub fn cancel_lift(&mut self) {
+        let Some(e) = self.lift_edit.take() else {
+            return;
+        };
+        if matches!(self.drag, Some(Drag::Lift { .. })) {
+            self.drag = None;
+        }
+        if let Some(doc) = self.docs.get_mut(e.doc) {
+            e.cancel(doc);
         }
     }
 
@@ -883,6 +954,14 @@ impl MalenApp {
     }
 }
 
+/// The handle a press at screen point `p` would grab around pixels to move.
+fn lift_hit(doc: &Doc, rect: Rect, b: &ShapeBox, p: Pos2) -> Option<Grab> {
+    handle_points(doc, rect, b, false)
+        .into_iter()
+        .find(|(_, hp)| hp.distance(p) <= 8.0)
+        .map(|(g, _)| g)
+}
+
 /// Snap a point to whole pixels (boxes) or pixel centres (lines), so
 /// shapes come out crisp.
 fn snap(p: (f32, f32), line: bool) -> (f32, f32) {
@@ -940,7 +1019,7 @@ fn reshape(
         }
         Grab::Handle(hx, hy) => {
             let q = if orig.angle == 0.0 { snap(p, false) } else { p };
-            orig.drag_handle((hx, hy), q, shift)
+            orig.drag_handle((hx, hy), q, shift.then_some(1.0))
         }
     }
 }
@@ -1068,13 +1147,13 @@ fn draw_shape_handles(
     painter: &egui::Painter,
     doc: &Doc,
     rect: Rect,
-    ps: &PendingShape,
+    b: &ShapeBox,
     line: bool,
 ) {
     if !line {
-        draw_frame(painter, doc, rect, &ps.bx);
+        draw_frame(painter, doc, rect, b);
     }
-    for (g, hp) in handle_points(doc, rect, &ps.bx, line) {
+    for (g, hp) in handle_points(doc, rect, b, line) {
         match g {
             Grab::Rotate => {} // Drawn with the frame.
             _ => {

@@ -13,7 +13,9 @@ use crate::icons;
 use crate::paint::GradientShape;
 use crate::selection::SelectMode;
 use crate::settings::{GradientMode, PaintMode, SampleFrom, Tool};
-use crate::shapes::{ShapeKind, ShapeStyle};
+use crate::canvas::Drag;
+use crate::lift::{self, Sampling};
+use crate::shapes::{ShapeBox, ShapeKind, ShapeStyle};
 use crate::text::{self, Align, MAX_SIZE, MIN_SIZE};
 
 impl MalenApp {
@@ -215,6 +217,13 @@ impl MalenApp {
                         self.import_layer();
                     }
                     ui.separator();
+                    if ui
+                        .button("Centre Layer")
+                        .on_hover_text(CENTRE_LAYER)
+                        .clicked()
+                    {
+                        self.centre(true);
+                    }
                     if ui.button("Flip Layer Horizontal").clicked() {
                         self.flip_layer(true);
                     }
@@ -467,6 +476,12 @@ impl MalenApp {
         let mut shape_action = None;
         let typing = self.text.is_some();
         let mut text_action = None;
+        let mut lift_change = LiftChange::default();
+        let lift_box = match &self.lift_edit {
+            Some(e) => Some(e.lift.bx),
+            None if tool == Tool::MoveSelected => self.doc_mut().and_then(|d| d.lift_box()),
+            None => None,
+        };
         let ts = &mut self.settings.tools;
         ui.horizontal(|ui| {
             theme::section_label(ui, tool.name());
@@ -523,7 +538,9 @@ impl MalenApp {
                     ui.label(RichText::new("Left click sets primary, right click secondary").weak().small());
                 }
                 Tool::MoveSelected => {
-                    ui.label("Drag to move the selected pixels (the whole layer if nothing is selected).");
+                    lift_change = lift_options(ui, ts, lift_box);
+                    ui.label(RichText::new("Drag to move, handles to resize, the dot to rotate. Works on the whole layer if nothing is selected.").weak().small())
+                        .on_hover_text("Shift turns Keep proportions around while you drag a corner, and rotates in steps of 15°.");
                 }
                 Tool::MoveSelection => {
                     ui.label("Drag to move the selection outline only.");
@@ -608,6 +625,7 @@ impl MalenApp {
                 }
             }
         });
+        self.apply_lift_change(lift_change);
         match text_action {
             Some(true) => self.commit_text(),
             Some(false) => self.cancel_text(),
@@ -617,6 +635,48 @@ impl MalenApp {
             Some(true) => self.commit_shape(),
             Some(false) => self.cancel_shape(),
             None => {}
+        }
+    }
+
+    /// Do what the Move Selected Pixels options ask for.
+    fn apply_lift_change(&mut self, c: LiftChange) {
+        if matches!(self.drag, Some(Drag::Lift { .. })) {
+            return;
+        }
+        // Another sampling shows on pixels that were resized or turned.
+        let resample = c.sampling
+            && self
+                .doc()
+                .and_then(|d| d.state.live_lift())
+                .is_some_and(|l| !l.is_plain());
+        if c.size.is_some() || resample {
+            // One undo step for a whole drag on a number.
+            if self.lift_edit.is_none() && !self.begin_lift(self.current) {
+                return;
+            }
+            let sampling = self.settings.tools.sampling;
+            let keep = self.settings.tools.keep_proportions;
+            let e = self.lift_edit.as_mut().unwrap();
+            e.lift.sampling = sampling;
+            if let Some((width, v)) = c.size {
+                let b = e.lift.bx;
+                let (mut w, mut h) = (b.hw.abs() * 2.0, b.hh.abs() * 2.0);
+                if width {
+                    w = v;
+                    h = if keep { v * e.ratio() } else { h };
+                } else {
+                    h = v;
+                    w = if keep { v / e.ratio() } else { w };
+                }
+                let corner = b.top_left();
+                e.lift.bx = lift::tidy(b.resized(w, h), corner);
+            }
+        }
+        if !c.held {
+            self.finish_lift();
+        }
+        if c.centre {
+            self.centre(false);
         }
     }
 
@@ -821,6 +881,13 @@ impl MalenApp {
                 .clicked()
             {
                 self.move_layer(false);
+            }
+            if ui
+                .small_button("Centre")
+                .on_hover_text(CENTRE_LAYER)
+                .clicked()
+            {
+                self.centre(true);
             }
             if ui.small_button("Properties").clicked() {
                 self.dialog = self.doc().map(Dialog::layer_props);
@@ -1224,6 +1291,63 @@ fn font_sample(ctx: &egui::Context, font: &str) -> egui::TextureHandle {
         }
     }
     ctx.load_texture(format!("font-{font}"), img, egui::TextureOptions::LINEAR)
+}
+
+const CENTRE_LAYER: &str =
+    "Move everything on this layer to the middle of the image. Transparent edges don't count.";
+
+/// What was changed in the Move Selected Pixels options.
+#[derive(Default)]
+struct LiftChange {
+    /// A new width (true) or height (false).
+    size: Option<(bool, f32)>,
+    sampling: bool,
+    /// A number is still being dragged.
+    held: bool,
+    centre: bool,
+}
+
+fn lift_options(
+    ui: &mut egui::Ui,
+    ts: &mut crate::settings::ToolSettings,
+    b: Option<ShapeBox>,
+) -> LiftChange {
+    let mut out = LiftChange::default();
+    if let Some(b) = b {
+        for (width, name, half) in [(true, "Width", b.hw), (false, "Height", b.hh)] {
+            ui.label(name);
+            let mut v = (half.abs() * 2.0).round();
+            let r = ui.add(
+                egui::DragValue::new(&mut v)
+                    .range(1.0..=16384.0)
+                    .max_decimals(0)
+                    .suffix(" px")
+                    .update_while_editing(false),
+            );
+            if r.changed() {
+                out.size = Some((width, v));
+            }
+            out.held |= r.dragged();
+        }
+    }
+    ui.checkbox(&mut ts.keep_proportions, "Keep proportions")
+        .on_hover_text("Corners and the two numbers resize without stretching. Side handles always stretch.");
+    ui.separator();
+    for (s, name, tip) in [
+        (Sampling::Smooth, "Smooth", "Blend pixels when resizing or rotating"),
+        (Sampling::Nearest, "Nearest (pixel art)", "Copy the closest pixel: hard edges, no new colours"),
+    ] {
+        out.sampling |= ui
+            .selectable_value(&mut ts.sampling, s, name)
+            .on_hover_text(tip)
+            .changed();
+    }
+    ui.separator();
+    out.centre = ui
+        .button("Centre")
+        .on_hover_text("Move the pasted or selected pixels to the middle of the image. With nothing selected, it centres what can be seen on the layer.")
+        .clicked();
+    out
 }
 
 fn paint_mode(ui: &mut egui::Ui, m: &mut PaintMode) {

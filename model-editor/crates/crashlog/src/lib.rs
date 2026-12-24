@@ -91,6 +91,15 @@ pub fn action(what: impl Into<String>) {
     }
 }
 
+/// The last `n` recorded actions, oldest first.
+pub fn recent_actions(n: usize) -> Vec<String> {
+    let Some(s) = STATE.get().and_then(|m| m.lock().ok()) else {
+        return Vec::new();
+    };
+    let from = s.actions.len().saturating_sub(n);
+    s.actions.iter().skip(from).cloned().collect()
+}
+
 /// Tell the crash log which files are open right now.
 pub fn set_open_files(files: Vec<PathBuf>) {
     if let Some(m) = STATE.get() {
@@ -344,6 +353,8 @@ mod tests {
             action(format!("step {i}"));
         }
         set_open_files(vec![PathBuf::from("/mods/x/content/a.mdl")]);
+        let recent = recent_actions(2);
+        assert!(recent[0].ends_with("step 203") && recent[1].ends_with("step 204"));
         let r = std::panic::catch_unwind(|| panic!("boom in test"));
         assert!(r.is_err());
         let log = latest_crash_log(Some(dir.path())).expect("a log was written");

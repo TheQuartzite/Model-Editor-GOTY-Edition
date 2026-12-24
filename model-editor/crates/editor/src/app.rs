@@ -12,6 +12,7 @@ use tpf3_formats::path::{ResPath, Resolved, Scope};
 use tpf3_formats::validate::{validate, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
+use crate::bug_report::{BugReport, ReportEvent};
 use crate::commands::Cmd;
 use crate::config::{self, Config};
 use crate::decals::{DecalEvent, DecalTool};
@@ -164,6 +165,8 @@ pub struct App {
     )>,
     status: String,
     crash_banner: Option<PathBuf>,
+    /// The Report a bug window, and whether it's open. Closed, it keeps what was typed.
+    bug_report: Option<(BugReport, bool)>,
     resume_banner: Option<Draft>,
     /// Offer to add the AppImage to the app menu.
     menu_banner: bool,
@@ -257,6 +260,7 @@ impl App {
             dep_check: None,
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
+            bug_report: None,
             resume_banner: resume,
             menu_banner,
             menu_entry,
@@ -321,6 +325,8 @@ impl App {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--sound-sets" {
                 app.open_sound_sets(None);
+            } else if arg == "--report-bug" {
+                app.open_bug_report(false);
             } else if arg == "--staging" {
                 app.open_staging(None);
             } else if arg == "--hub" {
@@ -512,6 +518,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 platform::open(&dir);
             }
+            Cmd::ReportBug => self.open_bug_report(false),
             Cmd::Welcome => self.first_start = Some(FirstStart::new(&self.cfg)),
             Cmd::Tour => {
                 // The Problems panel is one of its stops.
@@ -715,6 +722,7 @@ impl App {
             && self.mod_details.is_none()
             && self.sound_sets.is_none()
             && self.staging.is_none()
+            && !self.bug_report.as_ref().is_some_and(|(_, open)| *open)
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -824,6 +832,7 @@ impl App {
                     };
                     item(ui, Cmd::Tour, &mut cmd);
                     item(ui, Cmd::Welcome, &mut cmd);
+                    item(ui, Cmd::ReportBug, &mut cmd);
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
                     theme::menu_gap(ui);
                     match &self.menu_entry {
@@ -936,11 +945,14 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.colored_label(
                             theme::p().warn,
-                            "⚠ The editor crashed last time. A detailed log was saved:",
+                            "The editor crashed last time. A detailed log was saved:",
                         );
                         ui.monospace(log.display().to_string());
                         theme::button_group(ui, |ui| {
-if theme::button(ui, "Open log").clicked() {
+if theme::button(ui, "Report it…").clicked() {
+                            self.open_bug_report(true);
+                        }
+                        if theme::button(ui, "Open log").clicked() {
                             platform::open(&log);
                         }
                         if theme::button(ui, "Dismiss").clicked() {
@@ -2752,6 +2764,32 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    fn open_bug_report(&mut self, about_crash: bool) {
+        match self.bug_report.as_mut() {
+            Some((r, open)) => {
+                r.reopen(about_crash);
+                *open = true;
+            }
+            None => self.bug_report = Some((BugReport::new(about_crash), true)),
+        }
+    }
+
+    fn bug_report_window(&mut self, ctx: &egui::Context) {
+        let Some((r, open)) = self.bug_report.as_mut().filter(|(_, open)| *open) else {
+            return;
+        };
+        match r.show(ctx) {
+            ReportEvent::None => {}
+            ReportEvent::Close => *open = false,
+            ReportEvent::CrashReported(log) => {
+                // The banner has done its work.
+                self.crash_banner = None;
+                self.cfg.last_seen_crash = Some(log);
+                self.save_config();
+            }
+        }
+    }
+
     /// What in the open mod isn't in its files yet.
     fn unsaved(&self) -> Option<(PathBuf, &'static str)> {
         let root = self.mod_root.clone()?;
@@ -3778,6 +3816,7 @@ impl eframe::App for App {
         self.mod_details_window(&ctx);
         self.sound_sets_window(&ctx);
         self.staging_window(&ctx);
+        self.bug_report_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {

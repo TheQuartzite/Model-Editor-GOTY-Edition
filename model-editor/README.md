@@ -840,7 +840,24 @@ Settings (game folder, mods folders, Mod Hub folders, both staging areas, your n
 the usual Steam locations, including Flatpak Steam.
 
 If the editor crashed last time, a banner shows the crash log's path with an
-**Open log** button.
+**Open log** button and **Report it…**, which puts the log in a bug report.
+
+## Reporting a bug
+
+Help → Report a bug (`tpf3-model-editor --report-bug` opens it directly) writes a bug
+report, or an idea, for this project's
+[GitHub issues](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/issues).
+Give it a title and say what went wrong. The editor adds its version, your system's
+details and, if you leave them switched on, the last things you did and the crash log.
+
+![The Report a bug window](docs/screenshots/report-bug.png)
+
+- The right side shows the whole report. GitHub issues are public, so home folders,
+  user names in paths and Steam account numbers are taken out of it.
+- **Continue on GitHub** opens the new issue page with the report filled in. Nothing is
+  posted until you press **Create** there, and the editor itself sends nothing. A report
+  too long for a web address is copied instead, to paste on that page.
+- Posting needs a GitHub account. Without one, **Copy the report** and send it another way.
 
 ## Command line
 

@@ -25,6 +25,7 @@ mod model_tree;
 mod pan_well;
 mod parts_window;
 mod sound_sets;
+mod staging_window;
 mod tex_browser;
 mod theme;
 mod tool_icons;

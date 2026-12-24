@@ -75,6 +75,31 @@ Download `TPF3-Model-Editor.exe` from the Releases page and run it; see the
 
 To build the `.exe` yourself: `packaging/windows/build-exe.sh model-editor` in Git Bash.
 
+## Staging areas
+
+Tools → Staging areas, or Ctrl+Shift+G (`tpf3-model-editor --staging` opens it directly).
+For when you work in a staging area of your own (such as `~/Documents/tpf3/staging_area`)
+and the game reads another: `<steam>/userdata/<account>/3493540/local/staging_area`. The
+game's is found by itself, in Flatpak Steam too; **Change…** or Settings sets it by hand.
+
+![The Staging areas window](docs/screenshots/staging-areas.png)
+
+- The list shows every mod in either folder, and which copy is newer.
+- **Newest of each file** copies each file from where it was saved last to the other
+  folder. **Yours to the game's** and **The game's to yours** go one way, and can remove
+  files the other copy doesn't have. The list beside each file changes what happens to it.
+- A file that's only in the game's copy stays there unless you say otherwise, since you
+  may have renamed or deleted yours. Files in `_metadata/` are copied to yours.
+- `_metadata/mod.io_fileid.txt`, which the game writes after the first upload, is never
+  replaced or removed unless you pick that for the file itself. Without it, the next
+  upload would make a second mod.io entry.
+- **Update all** does *Newest of each file* for every mod that's in both.
+- Replaced and removed files are kept in `~/.local/state/tpf3-model-editor/backups/`.
+  Files and folders whose name starts with a dot are left out.
+
+The Mods panel lists the game's staging area as its own group. Right-click a mod in either
+staging area to compare it with the other.
+
 ## First start
 
 The first start after installing plays a short animation (any key or click skips it),
@@ -804,6 +829,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Copy / rename model or material | Ctrl+D / F2 |
 | Materials | Ctrl+Shift+T |
 | Mod Hub mods | Ctrl+Shift+M |
+| Staging areas | Ctrl+Shift+G |
 | Livery Wizard | Ctrl+L |
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
@@ -814,7 +840,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 
-Settings (game folder, mods folders, Mod Hub folders, your name, art app, shortcuts) are saved to
+Settings (game folder, mods folders, Mod Hub folders, both staging areas, your name, art app, shortcuts) are saved to
 `~/.config/tpf3-model-editor/config.json`. The game folder is found automatically in
 the usual Steam locations, including Flatpak Steam.
 

@@ -38,6 +38,7 @@ pub enum ToolIcon {
     Minus,
     Refresh,
     Speaker,
+    Swap,
 }
 
 impl ToolIcon {
@@ -288,6 +289,12 @@ impl ToolIcon {
                 if self == ToolIcon::Plus {
                     line(&[(12.0, 7.5), (12.0, 16.5)]);
                 }
+            }
+            ToolIcon::Swap => {
+                line(&[(2.0, 7.5), (15.0, 7.5)]);
+                solid(&[(14.5, 2.5), (22.0, 7.5), (14.5, 12.5)]);
+                line(&[(22.0, 17.0), (9.0, 17.0)]);
+                solid(&[(9.5, 12.0), (2.0, 17.0), (9.5, 22.0)]);
             }
             ToolIcon::Refresh => {
                 // Most of a circle, clockwise from the right, with a head on it.

@@ -108,6 +108,100 @@ fn launch(what: &OsStr) {
     }
 }
 
+/// A sound that is playing. It stops when this is dropped.
+pub struct Playing {
+    #[cfg(not(windows))]
+    player: std::process::Child,
+    #[cfg(windows)]
+    ends: std::time::Instant,
+}
+
+/// The programs that can play a `.wav` on a Linux desktop, best first.
+#[cfg(not(windows))]
+const PLAYERS: &[(&str, &[&str])] = &[
+    ("pw-play", &[]),
+    ("paplay", &[]),
+    ("aplay", &["-q"]),
+    ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+];
+
+/// Plays a `.wav` file that lasts `seconds`, through the sound player every
+/// desktop has, so the apps need no sound library of their own.
+#[cfg(not(windows))]
+pub fn play_wav(path: &Path, _seconds: f32) -> Result<Playing, String> {
+    use std::process::Stdio;
+    for (program, args) in PLAYERS {
+        let started = std::process::Command::new(program)
+            .args(*args)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Ok(player) => return Ok(Playing { player }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{program} couldn't be started: {e}")),
+        }
+    }
+    Err("no sound player was found (pw-play, paplay, aplay or ffplay)".into())
+}
+
+#[cfg(windows)]
+pub fn play_wav(path: &Path, seconds: f32) -> Result<Playing, String> {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    let file: PathBuf = path.components().collect();
+    let file = wide(file.as_os_str());
+    // SAFETY: the name is zero-terminated, and Windows copies it before returning.
+    let ok = unsafe {
+        PlaySoundW(
+            file.as_ptr(),
+            std::ptr::null_mut(),
+            SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
+        )
+    };
+    if ok == 0 {
+        return Err("Windows couldn't play it".into());
+    }
+    Ok(Playing {
+        ends: std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds.max(0.0)),
+    })
+}
+
+impl Playing {
+    /// Whether it has come to its end. An error if the player failed.
+    #[cfg(not(windows))]
+    pub fn finished(&mut self) -> Result<bool, String> {
+        match self.player.try_wait() {
+            Ok(None) => Ok(false),
+            Ok(Some(s)) if s.success() => Ok(true),
+            Ok(Some(_)) => Err("the sound player gave an error; is sound output working?".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn finished(&mut self) -> Result<bool, String> {
+        Ok(std::time::Instant::now() >= self.ends)
+    }
+}
+
+impl Drop for Playing {
+    #[cfg(not(windows))]
+    fn drop(&mut self) {
+        let _ = self.player.kill();
+        let _ = self.player.wait();
+    }
+
+    #[cfg(windows)]
+    fn drop(&mut self) {
+        // SAFETY: a null name only stops what this program is playing.
+        unsafe {
+            windows_sys::Win32::Media::Audio::PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+        }
+    }
+}
+
 /// A zero-terminated UTF-16 string for Windows calls.
 #[cfg(windows)]
 fn wide(s: &OsStr) -> Vec<u16> {

@@ -6,10 +6,10 @@
 //! - **Bounding box**: the `boundingInfo` fields and Recalculate (meshes of every
 //!   LOD, and optionally the lights);
 //! - **Nodes**: a node's transform as translation / rotation / scale;
-//! - **Materials**: `order` and the material type (with the maps the new type
-//!   would ignore named first);
 //! - **Store group**: `groupFileName`, and making the group's menu model that is
 //!   never sold.
+//!
+//! Materials have a panel of their own, [`crate::material_window`].
 //!
 //! Every change is one write: the old file goes to the editor's backups first.
 
@@ -19,7 +19,6 @@ use eframe::egui;
 use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mdl_edit::{self, Trs};
-use tpf3_formats::mtl::{Mtl, KNOWN_TYPES};
 use tpf3_formats::path::Resolved;
 use tpf3_formats::scene;
 use tpf3_formats::workspace::Workspace;
@@ -35,7 +34,6 @@ enum Tab {
     Lods,
     Bounds,
     Nodes,
-    Materials,
     Group,
 }
 
@@ -59,9 +57,6 @@ pub struct ModelEditWindow {
     node_index: usize,
     trs: [String; 9],
     node_filter: String,
-    material: Option<String>,
-    mat_type: String,
-    mat_order: String,
     group: String,
     message: Option<(bool, String)>,
     details: DetailsEditor,
@@ -97,9 +92,6 @@ impl ModelEditWindow {
             node_index: 0,
             trs: Default::default(),
             node_filter: String::new(),
-            material: None,
-            mat_type: String::new(),
-            mat_order: String::new(),
             group: String::new(),
             message: None,
             details,
@@ -244,7 +236,6 @@ impl ModelEditWindow {
                         (Tab::Lods, "LODs"),
                         (Tab::Bounds, "Bounding box"),
                         (Tab::Nodes, "Nodes"),
-                        (Tab::Materials, "Materials"),
                         (Tab::Group, "Store group"),
                         (Tab::Page(Page::Values), "All values"),
                     ] {
@@ -293,7 +284,6 @@ impl ModelEditWindow {
                         Tab::Lods => self.lods_tab(ui, mdl, &protected, &backup),
                         Tab::Bounds => self.bounds_tab(ui, ws, mdl, &protected, &backup),
                         Tab::Nodes => self.nodes_tab(ui, mdl, &protected, &backup),
-                        Tab::Materials => self.materials_tab(ui, ws, mdl, &protected, &backup),
                         Tab::Group => self.group_tab(ui, ws, mdl, &protected, &backup),
                     };
                 }
@@ -591,122 +581,6 @@ impl ModelEditWindow {
         if changed {
             self.load_node(mdl);
         }
-        ev
-    }
-
-    fn materials_tab(
-        &mut self,
-        ui: &mut egui::Ui,
-        ws: &Workspace,
-        mdl: &Mdl,
-        protected: &[PathBuf],
-        backup: &Path,
-    ) -> EditEvent {
-        let mut uniq: Vec<String> = Vec::new();
-        for r in mdl.material_refs() {
-            if !uniq.contains(&r.path) {
-                uniq.push(r.path);
-            }
-        }
-        let (me_file, me_at) = (self.file.clone(), self.at.clone());
-        let find = move |p: &str| scene::find_ref(ws, &me_file, me_at.as_ref(), p).ok();
-        let mut ev = EditEvent::None;
-        ui.columns(2, |cols| {
-            egui::ScrollArea::vertical().id_salt("mats").max_height(320.0).show(&mut cols[0], |ui| {
-                for p in &uniq {
-                    let name = p.rsplit('/').next().unwrap_or(p);
-                    let sel = self.material.as_deref() == Some(p.as_str());
-                    if ui.selectable_label(sel, name).on_hover_text(p).clicked() {
-                        self.material = Some(p.clone());
-                        self.message = None;
-                        if let Some(m) = find(p).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| Mtl::parse(s).ok()) {
-                            self.mat_type = m.material_type().unwrap_or("").to_string();
-                            self.mat_order = f(mdl_edit::material_order(&m));
-                        }
-                    }
-                }
-            });
-            let ui = &mut cols[1];
-            let Some(sel) = self.material.clone() else {
-                ui.weak("Pick a material on the left.");
-                return;
-            };
-            let Some(file) = find(&sel) else {
-                ui.colored_label(theme::p().err, "This material's file wasn't found.");
-                return;
-            };
-            if let Err(why) = fileops::source_of(ws, &file).map(|_| ()).and_then(|_| {
-                if tpf3_formats::write::is_protected(&file, protected) {
-                    Err("it's in the game folder or the Mod Hub, which the editor never changes".to_string())
-                } else {
-                    Ok(())
-                }
-            }) {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.colored_label(theme::p().warn, format!("Read only: {why}. Copy it into this mod first (right-click it in the Materials list)."));
-                return;
-            }
-            let Some(mtl) = std::fs::read_to_string(&file).ok().and_then(|s| Mtl::parse(s).ok()) else {
-                ui.colored_label(theme::p().err, "This material can't be read.");
-                return;
-            };
-            ui.strong(sel.rsplit('/').next().unwrap_or(&sel));
-            ui.horizontal(|ui| {
-                ui.label("Order");
-                ui.add(egui::TextEdit::singleline(&mut self.mat_order).desired_width(50.0))
-                    .on_hover_text("Draw order: materials with a higher order are drawn later (useful for glass and decals over a body).");
-            });
-            ui.label("Type");
-            let here = KNOWN_TYPES.iter().position(|t| *t == self.mat_type);
-            if let Some(i) = theme::dropdown(ui, "mat-type", 300.0, KNOWN_TYPES, here, &self.mat_type) {
-                self.mat_type = KNOWN_TYPES[i].to_string();
-            }
-            let maps: Vec<String> = mtl.textures().iter().map(|t| t.map.clone()).collect();
-            let dropped = mdl_edit::maps_dropped_by(&self.mat_type, &maps);
-            if !dropped.is_empty() {
-                ui.colored_label(
-                    theme::p().warn,
-                    format!("This type probably doesn't use: {}. They stay in the file but may not show.", dropped.join(", ")),
-                );
-            }
-            if tpf3_formats::mtl::type_needs_uv1(&self.mat_type) {
-                ui.weak("_UV1_ types need meshes with a second UV set; Validate checks this.");
-            }
-            ui.horizontal(|ui| {
-                if theme::primary(ui, "Save material").clicked() {
-                    let Some(order) = parse(&self.mat_order) else {
-                        self.message = Some((false, "Order must be a number.".into()));
-                        return;
-                    };
-                    let mut text = mtl.file.src.clone();
-                    if mtl.material_type() != Some(self.mat_type.as_str()) && !self.mat_type.is_empty() {
-                        match mdl_edit::set_material_type(&mtl, &self.mat_type) {
-                            Ok(s) => text = s,
-                            Err(e) => {
-                                self.message = Some((false, e.to_string()));
-                                return;
-                            }
-                        }
-                    }
-                    if mdl_edit::material_order(&mtl) != order {
-                        match Mtl::parse(text.clone()).map_err(|e| e.to_string()).and_then(|m| mdl_edit::set_material_order(&m, order).map_err(|e| e.to_string())) {
-                            Ok(s) => text = s,
-                            Err(e) => {
-                                self.message = Some((false, e));
-                                return;
-                            }
-                        }
-                    }
-                    if text == mtl.file.src {
-                        self.message = Some((true, "Nothing changed.".into()));
-                        return;
-                    }
-                    ev = self.write(&file, text, protected, backup, "Saved the material");
-                }
-            });
-            ui.add_space(6.0);
-            ui.weak("Templates (dirt/rust, interior/exterior) aren't here yet: the docs only name them and point to the game's meta_material.lua, whose contents aren't documented.");
-        });
         ev
     }
 

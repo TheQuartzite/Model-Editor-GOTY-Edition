@@ -38,6 +38,7 @@ pub fn steam_roots(home: &Path) -> Vec<PathBuf> {
         home.join(".local/share/Steam"),
         home.join(".steam/steam"),
         home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
     ]
 }
 
@@ -261,8 +262,8 @@ pub fn display_name(root: &Path) -> String {
     folder
 }
 
-/// TPF3's staging area for Steam players, where mods are put together before
-/// uploading: `<steam>/userdata/<account>/3493540/local/staging_area`. Only the
+/// TPF3's staging area for Steam players, which the game loads mods from and uploads
+/// them from: `<steam>/userdata/<account>/3493540/local/staging_area`. Only the
 /// ones that exist.
 pub fn detect_staging_dirs(home: &Path) -> Vec<PathBuf> {
     let mut seen = Vec::new();

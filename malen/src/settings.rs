@@ -192,6 +192,8 @@ pub struct Settings {
     pub new_height: u32,
     /// You said "Not now" to adding the AppImage to the app menu.
     pub app_menu_declined: bool,
+    /// The newest crash log you were told about.
+    pub last_seen_crash: Option<PathBuf>,
     /// The model you chose for each texture in the wrapped view.
     pub wrap_models: std::collections::BTreeMap<PathBuf, PathBuf>,
     pub wrap_flip_v: bool,
@@ -223,6 +225,7 @@ impl Default for Settings {
             new_width: 1024,
             new_height: 1024,
             app_menu_declined: false,
+            last_seen_crash: None,
             wrap_models: Default::default(),
             wrap_flip_v: false,
             wrap_open: false,

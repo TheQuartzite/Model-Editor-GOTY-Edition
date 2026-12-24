@@ -283,6 +283,160 @@ pub fn quote(s: &str) -> String {
     out
 }
 
+/// A function call that stands on its own (or fills a local) in `data()`, such as
+/// `soundsetutil.addEvent(data, "horn", { "horn.wav" }, 50.0)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallStatement {
+    /// The name as written, `soundsetutil.addEvent`.
+    pub func: String,
+    pub args: Vec<Node>,
+    /// The call alone, from its name to its closing parenthesis.
+    pub span: Span,
+    /// The variable it fills: `data` in `local data = soundsetutil.makeSoundSet()`.
+    pub assigned: Option<String>,
+}
+
+/// The calls `data()` makes one after the other, for files that build their table
+/// in code instead of returning it as a literal.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CallList {
+    pub calls: Vec<CallStatement>,
+    /// Where the closing `return` starts.
+    pub return_at: Option<usize>,
+    /// Names of the functions called inside loops, conditions and inner functions.
+    pub nested: Vec<String>,
+}
+
+/// Read the [`CallList`] of a file. Nothing is run.
+pub fn call_list(src: &str) -> Result<CallList, ParseError> {
+    let toks = tokenize(src)?;
+    let name = |i: usize| match toks.get(i).map(|t| &t.tok) {
+        Some(Tok::Name(n)) => Some(n.as_str()),
+        _ => None,
+    };
+    let sym =
+        |i: usize, s: &str| matches!(toks.get(i).map(|t| &t.tok), Some(Tok::Sym(x)) if *x == s);
+    let Some(f) = (0..toks.len())
+        .find(|&i| name(i) == Some("function") && name(i + 1) == Some("data") && sym(i + 2, "("))
+    else {
+        return err("the file has no `function data()`", 0);
+    };
+    let mut i = f + 3;
+    while i < toks.len() && !sym(i, ")") {
+        i += 1;
+    }
+    i += 1;
+    let mut out = CallList::default();
+    let mut depth = 0;
+    while i < toks.len() {
+        let Some(word) = name(i) else {
+            i += 1;
+            continue;
+        };
+        match word {
+            "function" | "if" | "do" | "repeat" => depth += 1,
+            "end" | "until" if depth == 0 => return Ok(out),
+            "end" | "until" => depth -= 1,
+            "return" if depth == 0 => out.return_at = Some(toks[i].span.start),
+            _ => {
+                // The whole dotted name, then an opening parenthesis?
+                let start = i;
+                while sym(i + 1, ".") && name(i + 2).is_some() {
+                    i += 2;
+                }
+                if sym(i + 1, "(") {
+                    let func = src[toks[start].span.start..toks[i].span.end].to_string();
+                    if depth > 0 {
+                        out.nested.push(func);
+                    } else if starts_statement(&toks, start) || sym(start - 1, "=") {
+                        let assigned = sym(start - 1, "=")
+                            .then(|| name(start - 2).map(String::from))
+                            .flatten();
+                        let mut p = Parser {
+                            toks: &toks,
+                            pos: i + 2,
+                        };
+                        let from = toks[start].span.start;
+                        if let Some(Node {
+                            value: Value::Call { args, .. },
+                            span,
+                        }) = p.try_call_args(&func, from)?
+                        {
+                            out.calls.push(CallStatement {
+                                func,
+                                args,
+                                span,
+                                assigned,
+                            });
+                        }
+                        i = p.pos;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    err(
+        "function data() is never closed (missing 'end')",
+        toks[f].span.start,
+    )
+}
+
+/// Whether the name at `i` begins a statement, rather than being part of one.
+fn starts_statement(toks: &[Token], i: usize) -> bool {
+    match &toks[i - 1].tok {
+        Tok::Sym(s) => matches!(*s, ")" | "}" | "]" | ";"),
+        Tok::Name(n) => !matches!(
+            n.as_str(),
+            "local"
+                | "return"
+                | "and"
+                | "or"
+                | "not"
+                | "function"
+                | "in"
+                | "if"
+                | "while"
+                | "until"
+                | "goto"
+        ),
+        _ => true,
+    }
+}
+
+/// A string written anywhere in a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StringToken {
+    pub text: String,
+    pub span: Span,
+    /// Glued to something else with `..`, so it's only part of the real text.
+    pub joined: bool,
+}
+
+/// Every string in a file, wherever it is, comments aside.
+pub fn string_tokens(src: &str) -> Result<Vec<StringToken>, ParseError> {
+    let toks = tokenize(src)?;
+    let dots = |i: Option<usize>| {
+        matches!(
+            i.and_then(|i| toks.get(i)).map(|t| &t.tok),
+            Some(Tok::Sym(".."))
+        )
+    };
+    Ok(toks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| match &t.tok {
+            Tok::Str(s) => Some(StringToken {
+                text: s.clone(),
+                span: t.span,
+                joined: dots(i.checked_sub(1)) || dots(Some(i + 1)),
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
 // ---------------------------------------------------------------------------
 // Tokenizer
 

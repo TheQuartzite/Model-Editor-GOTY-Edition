@@ -20,6 +20,7 @@ pub enum ToolIcon {
     Tick,
     Export,
     Sliders,
+    Ball,
     Cube,
     Folder,
     Magnifier,
@@ -33,9 +34,12 @@ pub enum ToolIcon {
     Compass,
     Flag,
     Fault,
+    Bug,
     Plus,
     Minus,
     Refresh,
+    Speaker,
+    Swap,
 }
 
 impl ToolIcon {
@@ -123,6 +127,12 @@ impl ToolIcon {
                 dot((7.0, 19.0), 2.6);
                 dot((17.0, 19.0), 2.6);
             }
+            ToolIcon::Speaker => {
+                solid(&[(2.0, 9.0), (7.0, 9.0), (7.0, 15.0), (2.0, 15.0)]);
+                solid(&[(6.5, 9.0), (13.0, 3.5), (13.0, 20.5), (6.5, 15.0)]);
+                line(&[(16.0, 8.5), (17.6, 12.0), (16.0, 15.5)]);
+                line(&[(19.0, 5.5), (22.0, 12.0), (19.0, 18.5)]);
+            }
             ToolIcon::Well => {
                 // The roof from the side, with a recess, and an arrow into it.
                 line(&[
@@ -181,6 +191,19 @@ impl ToolIcon {
                     line(&[(2.0, y), (22.0, y)]);
                     dot((x, y), 3.2);
                 }
+            }
+            ToolIcon::Ball => {
+                // A material's sample ball, half in shade.
+                ring((12.0, 12.0), 9.5);
+                solid(&[
+                    (12.0, 2.5),
+                    (16.8, 3.8),
+                    (20.2, 7.2),
+                    (21.5, 12.0),
+                    (20.2, 16.8),
+                    (16.8, 20.2),
+                    (12.0, 21.5),
+                ]);
             }
             ToolIcon::Cube => {
                 outline(&[
@@ -261,12 +284,41 @@ impl ToolIcon {
                 line(&[(12.0, 6.5), (12.0, 13.5)]);
                 dot((12.0, 17.2), 1.4);
             }
+            ToolIcon::Bug => {
+                line(&[(8.0, 2.0), (10.0, 5.5)]);
+                line(&[(16.0, 2.0), (14.0, 5.5)]);
+                solid(&[
+                    (8.0, 9.0),
+                    (8.5, 6.5),
+                    (12.0, 5.0),
+                    (15.5, 6.5),
+                    (16.0, 9.0),
+                ]);
+                outline(&[
+                    (7.0, 9.0),
+                    (17.0, 9.0),
+                    (17.0, 17.0),
+                    (12.0, 22.0),
+                    (7.0, 17.0),
+                ]);
+                line(&[(12.0, 9.0), (12.0, 21.0)]);
+                for (y, out) in [(11.0, 8.0), (14.5, 14.5), (18.0, 21.0)] {
+                    line(&[(7.0, y - 0.5), (2.0, out)]);
+                    line(&[(17.0, y - 0.5), (22.0, out)]);
+                }
+            }
             ToolIcon::Plus | ToolIcon::Minus => {
                 outline(&[(3.0, 3.0), (21.0, 3.0), (21.0, 21.0), (3.0, 21.0)]);
                 line(&[(7.5, 12.0), (16.5, 12.0)]);
                 if self == ToolIcon::Plus {
                     line(&[(12.0, 7.5), (12.0, 16.5)]);
                 }
+            }
+            ToolIcon::Swap => {
+                line(&[(2.0, 7.5), (15.0, 7.5)]);
+                solid(&[(14.5, 2.5), (22.0, 7.5), (14.5, 12.5)]);
+                line(&[(22.0, 17.0), (9.0, 17.0)]);
+                solid(&[(9.5, 12.0), (2.0, 17.0), (9.5, 22.0)]);
             }
             ToolIcon::Refresh => {
                 // Most of a circle, clockwise from the right, with a head on it.

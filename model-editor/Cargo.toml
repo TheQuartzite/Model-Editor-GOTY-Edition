@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/tpf3-formats", "crates/crashlog", "crates/tpf3me", "crates/editor"]
+members = ["crates/tpf3-formats", "crates/tpf3me", "crates/editor"]
 
 [workspace.package]
-version = "0.5.37"
+version = "0.5.41"
 edition = "2021"
 license = "MIT"
 

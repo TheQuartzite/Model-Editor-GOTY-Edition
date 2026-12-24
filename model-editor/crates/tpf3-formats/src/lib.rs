@@ -19,10 +19,14 @@
 //! - [`particles`]: a model's particle emitters (`metadata.particleSystem`).
 //! - [`moddetails`]: a mod's name, description and creators, edited in place.
 //! - [`decal`]: images laid onto a model as thin meshes that follow its surface.
+//! - [`soundset`]: sound sets (`.snd.lua`), what a vehicle sounds like, edited in place.
+//! - [`audio`]: sound files: reading them, and making them the kind the game plays.
 //! - [`fileops`]: copying and renaming `.mdl`/`.mtl` files with every path to them kept right.
+//! - [`material`]: the material types, changing a material's type, and new materials.
 //! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
+//! - [`sync`]: keeping your staging area and the game's the same, file by file.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
 //! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
@@ -30,12 +34,14 @@
 
 pub mod anim;
 pub mod archive;
+pub mod audio;
 pub mod decal;
 pub mod deps;
 pub mod export;
 pub mod fileops;
 pub mod livery;
 pub mod lua;
+pub mod material;
 pub mod mdl;
 pub mod mdl_details;
 pub mod mdl_edit;
@@ -54,6 +60,8 @@ pub mod particles;
 pub mod parts;
 pub mod path;
 pub mod scene;
+pub mod soundset;
+pub mod sync;
 pub mod texture;
 pub mod validate;
 pub mod workspace;

@@ -13,6 +13,7 @@ bcdec_rs = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["tga", "png", "jpeg", "webp", "bmp"] }
 texpresso = { version = "2", default-features = false }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "adpcm", "aiff", "mp3", "flac", "ogg", "vorbis"] }
 
 [dev-dependencies]
 tempfile.workspace = true

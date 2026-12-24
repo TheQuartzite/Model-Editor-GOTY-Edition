@@ -195,6 +195,68 @@ pub fn packed_files(content_root: &Path, prefix: &str) -> Vec<String> {
     out
 }
 
+/// Read the files below `content_root` whose content path starts with `prefix` and
+/// passes `want`, loose or packed, each given to `each` with its content path until
+/// it returns false. Nothing is unpacked to disk. Returns false if `each` stopped it.
+pub fn each_file(
+    content_root: &Path,
+    prefix: &str,
+    want: &dyn Fn(&str) -> bool,
+    each: &mut dyn FnMut(&str, &[u8]) -> bool,
+) -> bool {
+    let mut walk = vec![(content_root.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = walk.pop() {
+        if !(rel.starts_with(prefix) || prefix.starts_with(&rel)) {
+            continue;
+        }
+        let wanted = |path: &str| path.starts_with(prefix) && want(path);
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            let name = format!("{rel}{}", e.file_name().to_string_lossy());
+            // Not links, which could lead round in a circle.
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk.push((path, name + "/"));
+            } else if wanted(&name) {
+                if let Ok(b) = fs::read(&path) {
+                    if !each(&name, &b) {
+                        return false;
+                    }
+                }
+            }
+        }
+        for zip in zips_in(&dir) {
+            let any =
+                listing(&zip).is_some_and(|l| l.files.iter().any(|e| wanted(&format!("{rel}{e}"))));
+            if !any {
+                continue;
+            }
+            let Some(mut ar) = fs::File::open(&zip)
+                .ok()
+                .and_then(|f| zip::ZipArchive::new(io::BufReader::new(f)).ok())
+            else {
+                continue;
+            };
+            for i in 0..ar.len() {
+                let Some(name) = ar.name_for_index(i) else {
+                    continue;
+                };
+                let name = format!("{rel}{}", name.replace('\\', "/"));
+                if name.ends_with('/') || !wanted(&name) {
+                    continue;
+                }
+                let mut b = Vec::new();
+                let read = ar
+                    .by_index(i)
+                    .is_ok_and(|mut f| io::Read::read_to_end(&mut f, &mut b).is_ok());
+                if read && !each(&name, &b) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn unpack_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(Default::default)

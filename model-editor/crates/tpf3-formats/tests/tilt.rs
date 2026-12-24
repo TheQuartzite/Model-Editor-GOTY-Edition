@@ -124,6 +124,7 @@ fn settings(angle: Option<f64>) -> Settings {
         choices: BTreeMap::new(),
         angle,
         height: 1.2,
+        level_pantographs: true,
         curve_speed: None,
     }
 }
@@ -416,4 +417,111 @@ fn says_what_it_cant_do_and_keeps_a_custom_script_to_put_back() {
         ..settings(None)
     };
     assert!(m.plan(&s).unwrap_err().contains("ticked"));
+}
+
+/// The car with a pantograph that hangs on the body and one of its own, both rigged.
+fn electric() -> String {
+    let arm = |n: u32| {
+        format!(
+            r#"{{ name = "pantograph{n}_head", mesh = "h.msh", {I}, animations = {{ raise_pantograph_{n} = {{ type = "FILE_REF", params = {{ id = "ani/h{n}.ani" }} }} }} }}"#
+        )
+    };
+    car()
+        .replace(
+            r#"{ name = "door","#,
+            &format!(
+                r#"{{ name = "current_collector", mesh = "base.msh", transf = {{ -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 3, 0, 3.8, 1 }}, children = {{ {} }} }}, {{ name = "door","#,
+                arm(1)
+            ),
+        )
+        .replace(
+            r#"{ name = "far","#,
+            &format!(r#"{{ name = "far_body", mesh = "fb.msh", transf = {{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0.5, 1 }}, children = {{ {{ name = "current_collector", mesh = "far_p.msh", {I} }} }} }}, {{ name = "far","#),
+        )
+        .replace(
+            "skipFromLod = 1,",
+            r#"skipFromLod = 1, params = { pantograph1Event = "raise_pantograph_1", pantograph1Node = "current_collector" },"#,
+        )
+        .replace("{ group = 7 }", "{ group = 7 }, { group = 4 }")
+}
+
+/// Nodes keep their places at rest; only `level` meshes keep them in a full lean too.
+fn check_lean(m: &Mod, before: &Mdl, after: &Mdl, level: &[&str]) {
+    let t = track(m, tilt::GAME_ANI);
+    let lean = tilt::lean_matrix(1.2, 9.0);
+    for lod in 0..2 {
+        let rest = drawn(after, lod, None);
+        same(&drawn(before, lod, None), &rest);
+        for (r, f) in rest.iter().zip(&drawn(after, lod, Some((&t, 0.0)))) {
+            let stays = level.contains(&r.1.as_str());
+            let want = if stays { r.2 } else { mat_mul(&lean, &r.2) };
+            near(&f.2, &want, &r.0);
+        }
+    }
+}
+
+#[test]
+fn pantographs_on_the_body_stay_under_the_wire() {
+    let m = Mod::new("panto", true);
+    // The rig's own script is there and tilts.
+    fs::write(
+        &m.file,
+        electric().replace(
+            "::/vehicle/train/shared/default_train.trf",
+            "pantograph_over_tilting_train.trf",
+        ),
+    )
+    .unwrap();
+    let before = m.mdl();
+    let names = ["current_collector", "panto_arm"];
+    assert_eq!(tilt::pantographs(&before), names);
+    let parts = tilt::candidates(&before);
+    assert!(parts.iter().all(|p| !names.contains(&p.name.as_str())));
+
+    // As 0.5.44 left it: with the body.
+    let mut s = settings(None);
+    s.level_pantographs = false;
+    let old = Mdl::parse(m.plan(&s).unwrap().text).unwrap();
+    assert!(tilt::pantographs_lean(&old));
+    check_lean(&m, &before, &old, &["frame.msh", "w.msh"]);
+
+    let level = [
+        "frame.msh",
+        "w.msh",
+        "p.msh",
+        "base.msh",
+        "h.msh",
+        "far_p.msh",
+    ];
+    let new = Mdl::parse(m.plan(&settings(None)).unwrap().text).unwrap();
+    assert!(!tilt::pantographs_lean(&new));
+    check_lean(&m, &before, &new, &level);
+    assert_eq!(seats(&new)[4..], seats(&before)[4..], "by number");
+    // What the preview shows is what the model does.
+    for lod in 0..2 {
+        let on = tilt::leaning(&before, lod, &settings(None));
+        for n in before.placed_nodes(lod) {
+            assert_eq!(
+                on[n.node],
+                !level.contains(&n.mesh.as_str()),
+                "{}",
+                n.node_path
+            );
+        }
+    }
+
+    // A pantograph put on a model that leans already, and changing one that does.
+    let kept = Mdl::parse(tilt::keep_level(&old).unwrap().unwrap()).unwrap();
+    check_lean(&m, &before, &kept, &level);
+    assert_eq!(seats(&kept), seats(&new));
+    assert!(tilt::keep_level(&kept).unwrap().is_none());
+    fs::write(&m.file, &old.file.src).unwrap();
+    let again = Mdl::parse(m.plan(&settings(None)).unwrap().text).unwrap();
+    check_lean(&m, &before, &again, &level);
+
+    let gone = Mdl::parse(m.remove(&new).unwrap().text).unwrap();
+    assert_eq!(tilt::now(&gone), Now::Upright);
+    for lod in 0..2 {
+        same(&drawn(&before, lod, None), &drawn(&gone, lod, None));
+    }
 }

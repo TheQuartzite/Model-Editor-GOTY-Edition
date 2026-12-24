@@ -6,11 +6,12 @@ use std::path::PathBuf;
 use eframe::egui::{self, RichText};
 use tpf3_formats::fileops::Done;
 use tpf3_formats::mdl::Mdl;
-use tpf3_formats::rise::script;
+use tpf3_formats::rise::{self, script, Wire};
 use tpf3_formats::scene::ModelLocation;
 use tpf3_formats::tilt::{self, Candidate, Now, Settings, Upright};
 use tpf3_formats::workspace::Workspace;
 
+use crate::pantographs::wire_extra;
 use crate::theme;
 use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
 use crate::viewport::{LeanPreview, Viewport};
@@ -30,6 +31,14 @@ pub struct TiltWindow {
     upright: Option<Upright>,
     parts: Vec<Candidate>,
     settings: Settings,
+    /// The pantographs' names, and whether they lean in the model as saved.
+    pantographs: Vec<String>,
+    pantographs_lean: bool,
+    /// It has none the editor can tell, though it runs on electricity.
+    pantograph_hidden: bool,
+    wire: Wire,
+    /// The wire is in the 3D view for this load of the model.
+    wire_drawn: Option<u64>,
     /// How far the game's own animation leans. `None` if it can't be read, and then
     /// there is no other angle to choose either.
     game_angle: Option<f64>,
@@ -59,8 +68,14 @@ impl TiltWindow {
                 choices: Default::default(),
                 angle: None,
                 height: 1.0,
+                level_pantographs: true,
                 curve_speed: None,
             },
+            pantographs: Vec::new(),
+            pantographs_lean: false,
+            pantograph_hidden: false,
+            wire: rise::wire(ws),
+            wire_drawn: None,
             game_angle: None,
             angle: tilt::GAME_ANGLE,
             faster: None,
@@ -104,6 +119,11 @@ impl TiltWindow {
                 None
             }
         };
+        self.pantographs = tilt::pantographs(mdl);
+        self.pantographs_lean = tilt::pantographs_lean(mdl);
+        self.pantograph_hidden = self.pantographs.is_empty() && mdl.file.src.contains("ELECTRIC");
+        self.settings.level_pantographs = true;
+        self.wire_drawn = None;
         self.parts.clear();
         self.settings.choices.clear();
         if let Some(u) = &self.upright {
@@ -145,7 +165,7 @@ impl TiltWindow {
             self.shown = (t * std::f64::consts::TAU / 6.0).sin();
             ctx.request_repaint();
         }
-        let up = tilt::leaning(&u.mdl, lod, &self.settings.choices);
+        let up = tilt::leaning(&u.mdl, lod, &self.settings);
         // The view shows the model as saved, which may have our nodes in it.
         let was = u.was.get(lod).map(Vec::as_slice).unwrap_or_default();
         let mut nodes = vec![false; was.iter().max().map_or(0, |m| m + 1)];
@@ -156,6 +176,10 @@ impl TiltWindow {
         }
         if !std::mem::replace(&mut self.turned, true) {
             view.look_at_front();
+        }
+        if !self.pantographs.is_empty() && self.wire_drawn != Some(view.loads) {
+            view.set_extras(&[wire_extra(self.wire, -14.0, 14.0)]);
+            self.wire_drawn = Some(view.loads);
         }
         view.lean = Some(LeanPreview {
             nodes,
@@ -274,7 +298,7 @@ impl TiltWindow {
             Some(g) => ui.label(dim(&format!("The game's own tilting trains use {g:.1}°."))),
             None => ui.colored_label(
                 theme::p().warn,
-                "The game's lean animation can't be read, so this uses it as it is (about 9°). Set the game folder in Settings to choose another angle.",
+                "The game's lean animation can't be read, so this uses it as it is (about 8°). Set the game folder in Settings to choose another angle.",
             ),
         };
         form_row(
@@ -296,7 +320,19 @@ impl TiltWindow {
                 self.settings.curve_speed = fast.then_some(tilt::FAST_CURVES);
             }
         }
-        step(ui, "2  Tick the parts that lean");
+        if !self.pantographs.is_empty() {
+            step(ui, "2  Pantographs");
+            self.pantograph_choice(ui);
+        } else if self.pantograph_hidden {
+            step(ui, "2  Pantographs");
+            ui.label(dim("None found as a part of its own. If this vehicle has one, it leans with the part it belongs to. Tools › Pantographs makes it a part, and then it can stay on the wire."));
+        }
+        let nth = if self.pantographs.is_empty() && !self.pantograph_hidden {
+            2
+        } else {
+            3
+        };
+        step(ui, &format!("{nth}  Tick the parts that lean"));
         ui.label(dim("Wheels and bogies aren't listed. They stay level."));
         if self.parts.is_empty() {
             ui.colored_label(
@@ -315,12 +351,31 @@ impl TiltWindow {
             } else {
                 name
             };
-            let r = ui.checkbox(on, name);
-            if p.name.to_lowercase().starts_with("panto") {
-                r.on_hover_text(
-                    "Leave it unticked for the pantograph to stay under the overhead line",
-                );
-            }
+            ui.checkbox(on, name);
+        }
+    }
+
+    /// Whether the pantographs stay under the wire or go with the roof.
+    fn pantograph_choice(&mut self, ui: &mut egui::Ui) {
+        let level = &mut self.settings.level_pantographs;
+        let ways = ["Stay on the wire", "Lean with the body"];
+        if let Some(i) = theme::segments(ui, "tilt-pantographs", &ways, usize::from(!*level)) {
+            *level = i == 0;
+        }
+        let (level, dim) = (*level, theme::p().text_dim);
+        let aside = (self.wire.contact - self.settings.height) * self.angle.to_radians().sin();
+        if !level {
+            ui.colored_label(
+                theme::p().warn,
+                format!("At the furthest lean the head is {:.2} m to the side of the wire, drawn in yellow.", aside.abs()),
+            );
+        } else if self.pantographs_lean {
+            ui.colored_label(
+                theme::p().warn,
+                "In the saved model they lean with the body. Save the changes to keep them on the wire.",
+            );
+        } else {
+            ui.colored_label(dim, "They stay upright under the wire, drawn in yellow, and the roof moves under them, as on a Pendolino.");
         }
     }
 

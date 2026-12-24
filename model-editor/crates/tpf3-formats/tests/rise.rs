@@ -492,6 +492,7 @@ fn a_train_can_tilt_and_move_its_pantographs() {
 
     let loc = ModelLocation::find(&s.ws, &s.file);
     let how = tilt::Settings {
+        level_pantographs: true,
         choices: BTreeMap::from([("body".to_string(), true)]),
         angle: None,
         height: 1.2,

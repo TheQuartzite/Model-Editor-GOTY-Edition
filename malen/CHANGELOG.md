@@ -7,6 +7,14 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.6.11 (2026-12-24)
+
+- **New · Window · See where Save writes.** The status bar names the mod and file that Ctrl+S writes, or says that the open texture is read only.
+- **Changed · Save · Mod Hub textures.** Saving a texture opened from the Mod Hub opens the folder of the same file in your staging area, if it is there.
+- **Fixed · Save · Folders that were moved.** If a texture's folder was moved or deleted while it was open, Save makes the folder again and tells you.
+- **Fixed · Save · Files another program has open.** Save tries again for half a second. If it still can't replace the file, the old one stays and Malen says so.
+- **Fixed · Save · One file in two tabs.** A file whose path is written another way no longer opens twice, and Save As refuses a file that is open in another tab.
+
 ## 0.6.10 (2026-12-24)
 
 - **New · Changes by tool · A list of every change.** Help › Changes by Tool lists the changes made to each tool, by version. The box at the top searches them.

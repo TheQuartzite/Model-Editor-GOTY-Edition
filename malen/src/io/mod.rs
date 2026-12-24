@@ -169,15 +169,46 @@ pub fn save(
         "{}.malen-tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
-    let res = save_inner(&tmp, kind, state, opts, labels);
-    match res {
-        Ok(()) => std::fs::rename(&tmp, path)
-            .map_err(|e| format!("Could not replace {}: {e}", path.display())),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
+    let res = save_inner(&tmp, kind, state, opts, labels).and_then(|()| {
+        // On the disk before the old file goes, so a power cut can't lose both.
+        File::options()
+            .write(true)
+            .open(&tmp)
+            .and_then(|f| f.sync_all())
+            .and_then(|()| replace(&tmp, path))
+            .map_err(|e| {
+                format!(
+                    "Could not replace {}: {e}. The file there is unchanged. Another program may have it open.",
+                    path.display()
+                )
+            })
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Rename over `to`. Windows refuses while another program (the game, the model
+/// editor, a virus scanner) has the file open, usually for a moment, so try again
+/// for up to half a second.
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if tries < 10 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => return r,
         }
     }
+}
+
+/// Whether two paths are the same file, however they're spelled (`m:\Mod` and
+/// `M:/mod` on Windows, or through a link).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn save_inner(
@@ -276,5 +307,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&p).unwrap().state.flatten(), sample());
+    }
+
+    /// Saving a texture changes that texture and nothing else in the mod.
+    #[test]
+    fn saving_leaves_the_rest_of_the_mod_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let mat = t.path().join("content/vehicle/train/class93/mat");
+        let tex = mat.join("tex");
+        std::fs::create_dir_all(&tex).unwrap();
+        let others = [
+            t.path().join("mod.json"),
+            mat.join("pb_93_pup_mat.mtl"),
+            tex.join("pb_93_pup_nrm.dds"),
+            // Same name as the saved files, other ending.
+            tex.join("pb_93_pup_alb.mtl"),
+        ];
+        for f in &others {
+            std::fs::write(f, b"keep me").unwrap();
+        }
+        let state = DocState::new(Layer::new("a", sample()));
+        let mut saved = Vec::new();
+        for kind in FileKind::ALL {
+            let f = tex.join(format!("pb_93_pup_alb.{}", kind.extensions()[0]));
+            // Twice: a new file, then over the old one.
+            for _ in 0..2 {
+                save(
+                    &f,
+                    kind,
+                    &state,
+                    &SaveOptions::default(),
+                    &Default::default(),
+                )
+                .unwrap();
+            }
+            saved.push(f);
+        }
+        for f in &others {
+            assert_eq!(std::fs::read(f).unwrap(), b"keep me", "{}", f.display());
+        }
+        let left = std::fs::read_dir(&tex).unwrap().count();
+        assert_eq!(left, saved.len() + 2, "no temporary files left behind");
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_old_file_and_leaves_nothing_behind() {
+        let t = tempfile::tempdir().unwrap();
+        // A folder in the way can't be replaced by a file.
+        let f = t.path().join("a.dds");
+        std::fs::create_dir_all(f.join("inside")).unwrap();
+        let state = DocState::new(Layer::new("a", sample()));
+        let r = save(
+            &f,
+            FileKind::Dds,
+            &state,
+            &SaveOptions::default(),
+            &Default::default(),
+        );
+        assert!(r.is_err());
+        assert!(f.join("inside").is_dir());
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn knows_a_file_by_another_spelling() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("sub")).unwrap();
+        let f = t.path().join("Body.dds");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(same_file(&f, &t.path().join("sub/../Body.dds")));
+        assert!(!same_file(&f, &t.path().join("other.dds")));
+        #[cfg(windows)]
+        assert!(same_file(&f, &t.path().join("BODY.DDS")));
     }
 }

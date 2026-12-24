@@ -1,42 +1,17 @@
 # TPF3 model editor
 
-A personal model editor for Transport Fever 3 reskins, built for Linux (Bazzite, Wayland) and Windows.
-The goal is to turn "I want this vehicle in a new livery" into a few clicks, with every
-file TPF3 needs written correctly the first time. TPF3's official Model Editor stays
-installed alongside; nothing here replaces or touches it.
-
-## Status
-
-| Phase | What | State |
-|---|---|---|
-| 1 | Read/write `.mdl`, `.mtl`, `mod.json`; validator that lists every problem | done |
-| 2 | Livery Wizard, path picker, safe save with preview + confirm, TPF2-style window, Flatpak | done |
-| 3 | 3D preview of the whole model, textured, with live reload | done (age/colour sliders still to come) |
-| 4 | Automatic icons (`_store`, `_icon_small`, `_icon20` and recolour masks) | done (sizes from the base game's icons; check in game) |
-| 5 | TPF2 comforts (overlays, reference model, templates, batch edits) | |
-| 6 | Optional: FBX import, animations | |
+A model editor for Transport Fever 3 reskins, for Linux (Bazzite, Wayland) and Windows.
+It repaints vehicles, previews them in 3D, edits the values and parts of their models,
+and checks mods for problems. TPF3's official Model Editor stays installed alongside;
+nothing here replaces or touches it.
 
 ![Main window](docs/screenshots/main-window.png)
 
-## Install (Flatpak, Bazzite)
-
-```sh
-cd model-editor
-./flatpak/build.sh
-flatpak run io.github.thequartzite.TF3ModelEditor
-```
-
-The build uses the Freedesktop 25.08 runtime and its Rust extension, and downloads
-crates while building. On Bazzite, if `flatpak-builder` isn't installed, the script
-uses the `org.flatpak.Builder` Flatpak instead (`flatpak install flathub org.flatpak.Builder`).
-The app can read and write anywhere in your home folder, which covers mods, the
-Steam library and your art files. It never writes inside the game folder.
-
-To run without Flatpak: `cargo run --release -p tpf3-model-editor`.
-
 ## Install (AppImage)
 
-Make the AppImage executable (`chmod +x`) and run it. The first time, a banner
+Download the `.AppImage` from the
+[Releases page](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/releases?q=model-editor&expanded=true).
+Make it executable (`chmod +x`) and run it. The first time, a banner
 offers **Add to app menu**: that writes
 `~/.local/share/applications/io.github.thequartzite.TF3ModelEditor.desktop` and the
 icon under `~/.local/share/icons/hicolor/`, so the editor shows in the launcher
@@ -58,6 +33,22 @@ The icon is `flatpak/io.github.thequartzite.TF3ModelEditor.svg`. After changing 
 re-render the PNG sizes with
 `node packaging/icons/render-icons.js model-editor/flatpak/io.github.thequartzite.TF3ModelEditor.svg model-editor/crates/editor/assets/icon`
 from the repo root.
+
+## Install (Flatpak, Bazzite)
+
+```sh
+cd model-editor
+./flatpak/build.sh
+flatpak run io.github.thequartzite.TF3ModelEditor
+```
+
+The build uses the Freedesktop 25.08 runtime and its Rust extension, and downloads
+crates while building. On Bazzite, if `flatpak-builder` isn't installed, the script
+uses the `org.flatpak.Builder` Flatpak instead (`flatpak install flathub org.flatpak.Builder`).
+The app can read and write anywhere in your home folder, which covers mods, the
+Steam library and your art files. It never writes inside the game folder.
+
+To run without Flatpak: `cargo run --release -p tpf3-model-editor`.
 
 ## Windows
 
@@ -133,7 +124,7 @@ It writes:
   `BASED_ON` (only for a new mod).
 
 Afterwards the new model opens and the mod is validated. Press **Screenshot** to make
-its in-game icons (see [In-game icons](#in-game-icons)).
+its in-game icons (see [Icon Maker](#icon-maker-in-game-icons)).
 
 The wizard's form is autosaved every few seconds. If the editor closes or crashes,
 the next start offers to resume it. `tpf3-model-editor --wizard` opens it directly.
@@ -199,6 +190,7 @@ tpf3me hub port db_br218 --to ~/my_mods --id db_br218   # keep the id
 `--mods` on `validate` and `scene` accepts the Mod Hub folder as well.
 
 ![Mod Hub mods](docs/screenshots/mod-hub.png)
+![Choosing where the copy goes](docs/screenshots/copy-to-staging.png)
 
 ## Dependencies and export
 
@@ -271,6 +263,8 @@ drop the pixels their alpha switches off.
   follow, and it's remembered), right- or middle-drag moves the model, the wheel
   zooms, double-click (or **Frame**) fits it back in view. *Options › Graphics*
   shows where the sun is and has **Reset sun**.
+
+  ![Moving the sun](docs/screenshots/sun-drag.png)
 - **Load animation:** a freshly opened model sweeps in as a wireframe, then its
   surfaces build over it (about a second). Reloads after a save don't replay it.
   Turn it off in *Options › Graphics* or *Settings › Embellishments*.
@@ -304,8 +298,8 @@ drop the pixels their alpha switches off.
   collider, seat, entrance, light source and particle locators, waterline and
   vertex normals. *Graphics*: ambient occlusion, ground shadow and anti-aliasing
   (2×/4×/8×, after a restart; if the driver refuses it the editor opens without).
-  These are saved in `~/.config/tpf3-model-editor/view.json`. Not there yet: cargo
-  bays and slots, axles/wheels, bogies and tangents.
+  Also there: axle, wheel, bogie, cargo bay and cargo slot locators, tangents and
+  a reference figure. All of it is saved in `~/.config/tpf3-model-editor/view.json`.
 - **Lights:** light parts (materials of an `EMISSIVE` type, such as the base
   game's `vehicle/<type>/emissive/*.mtl`) glow in their colour. A Lights row has a
   switch for each kind the model has: headlights, tail lights, brake lights,
@@ -343,9 +337,9 @@ drop the pixels their alpha switches off.
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
   default can be fixed.
 
-Lighting is a plain sun-and-sky shade plus the model's light sources. Normal maps, metal/gloss, the recolour
-mask, dirt and rust aren't drawn yet, so the preview shows the base colour as
-painted.
+Lighting is a plain sun-and-sky shade plus the model's light sources. Normal maps, metal
+and gloss don't affect it yet. Company colour, dirt and rust show when they are turned on in
+*Options › Config*; otherwise the preview shows the base colour as painted.
 
 `tpf3me scene path/to/model.mdl [--lod N]` prints the same assembly as text (parts,
 materials, textures and problems), which helps when a model looks wrong.
@@ -365,7 +359,7 @@ and long lists (mods, models, a model's meshes, the Mod Hub window) only draw th
 rows you can see. `cargo run --release -p tpf3-formats --example bench_load` times
 loading on a made-up heavy model.
 
-## In-game icons
+## Icon Maker (in-game icons)
 
 **Screenshot** (top right, Ctrl+Shift+I, or Tools › Icon Maker) opens a
 window that renders the open vehicle's icons from the 3D preview and saves them in
@@ -394,7 +388,7 @@ past 1024). The angles, brightness and track strip were matched by eye to the
 official editor's output for the same vehicle in game. The store picture's size
 isn't documented, so it's a guess, and buses and trucks get no road under them.
 
-![In-game icons window](docs/screenshots/icons.png)
+![The Icon Maker](docs/screenshots/icons.png)
 
 ## Recess Cutter (pan wells)
 
@@ -575,6 +569,7 @@ Files that change are backed up first, a renamed file's old copy too, and
 edit are offered, never the game or Mod Hub folders.
 
 ![Renaming a material](docs/screenshots/rename-material.png)
+![Renaming to a name that already exists](docs/screenshots/rename-use-existing.png)
 
 ### Multiple units (train sets)
 
@@ -840,7 +835,8 @@ Wayland/X11, Flatpak, GPU and driver). Run `tpf3me crash-test` to see one.
 ## Not done yet
 
 - `.msh`/`.msh.blob` files are written for decals and for loose pieces cut out (see
-  Parts). TPF3 loads the decals; a cut mesh hasn't been seen in the game yet. Repaints
+  Parts). TPF3 loads the decals and a body cut with the Recess Cutter; a mesh with a loose
+  piece cut out hasn't been seen in the game yet. Repaints
   don't change meshes. The layout (float attributes, a separate `uint32` index list per
   attribute, offsets and counts in bytes) comes from shipped files, not official
   docs.

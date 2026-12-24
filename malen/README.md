@@ -6,9 +6,18 @@ tuned for one job: making and editing Transport Fever 3 textures.
 Enough to do a whole reskin start to finish: open a game texture, recolour it on layers, edit its alpha, and save it back
 as DDS or TGA.
 
+![Malen.org with a texture and its model in the Wrapped View](docs/screenshots/wrapped-view.png)
+
+## Install (AppImage)
+
+Download the `.AppImage` from the
+[Releases page](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/releases?q=malen&expanded=true),
+make it executable (`chmod +x`) and run it, or open it with Gear Lever. It updates
+itself after that.
+
 ## Install (Flatpak)
 
-**Easiest:** open the latest run of the *Malen.org* workflow on GitHub
+**Ready-made:** open the latest run of the *Malen.org* workflow on GitHub
 (Actions tab), download the `malen-x86_64` artifact, unzip it, then:
 
 ```sh
@@ -59,7 +68,9 @@ the window. Updates don't show it. The Help menu shows both again.
 
 Help > Keyboard Shortcuts lists every shortcut.
 
-## Mods list (0.5.1)
+![The Text tool](docs/screenshots/text-tool.png)
+
+## Mods list
 
 The **Mods** list on the left (toolbar **Mods**, View > Mods List, Ctrl+Shift+M)
 lists every mod the model editor knows about, grouped the same way as the
@@ -72,7 +83,9 @@ The folders come from the model editor's Settings, so both apps list the same
 mods; Refresh reads them again. Textures in the game or Mod Hub folders are
 read only: Save asks where to put a copy, starting in your staging area.
 
-## Wrapped view (0.3.0)
+![The Mods list on the left](docs/screenshots/mods-list.png)
+
+## Wrapped View
 
 Click **Wrapped View** in the toolbar (or View > Wrapped View, Ctrl+Shift+W)
 to see the open texture on its TPF3 model, beside the canvas, updated live as

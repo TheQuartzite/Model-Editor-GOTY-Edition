@@ -1084,6 +1084,10 @@ pub fn plan(
                 .push("The bounding box was enlarged to hold it raised.".into());
         }
     }
+    // Under a body that leans, it has to stay upright to stay on the wire.
+    if let Some(t) = crate::tilt::keep_level(&Mdl::parse(text.clone()).map_err(broken)?)? {
+        text = t;
+    }
     change.text = text;
     change.what = if spec.moves {
         format!(

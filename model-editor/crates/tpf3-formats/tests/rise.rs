@@ -602,6 +602,10 @@ fn a_train_can_tilt_and_move_its_pantographs() {
     let shared = s._tmp.path().join("game/base/content/vehicle/train/shared");
     let default = fs::read_to_string(shared.join("default_train.trf.lua")).unwrap();
     fs::write(shared.join("tilting_train.trf.lua"), default).unwrap();
+    let ani = s._tmp.path().join("game/base/content/vehicle/shared/ani");
+    fs::create_dir_all(&ani).unwrap();
+    let upright = "function data() return { times = { 0 }, transfs = { { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 } } } end";
+    fs::write(ani.join("tilt.ani"), upright).unwrap();
     let named = |m: &Mdl| script::current(m);
     let runs = |m: &Mdl| script::runs(s.file.parent().unwrap(), &named(m)).unwrap();
     let write = |c: tpf3_formats::parts::Change, m: &Mdl| {
@@ -627,6 +631,23 @@ fn a_train_can_tilt_and_move_its_pantographs() {
     assert!(script::is_ours(&named(&both)));
     assert!(runs(&both).ends_with("tilting_train.trf"));
     assert!(both.file.src.contains("pantograph1Event"));
+
+    assert!(!tilt::pantographs_lean(&both));
+
+    // One that leans with the body comes off it when it's set up again.
+    let with = tilt::Settings {
+        level_pantographs: false,
+        ..how.clone()
+    };
+    let leans = write(tilt::plan(&s.ws, &loc, &both, &with).unwrap(), &both);
+    assert!(tilt::pantographs_lean(&leans));
+    let sv = Survey::new(&s.ws, &s.file, &s.at, &leans);
+    let spec = sv.suggest(0).unwrap();
+    let c = rise::plan(&s.ws, &s.file, &s.at, &leans, &sv.model, &spec, sv.wire).unwrap();
+    let both = write(c, &leans);
+    assert!(!tilt::pantographs_lean(&both) && tilt::now(&both) != tilt::Now::Upright);
+    assert_eq!(rise::rigs(&both, 0).len(), 1);
+    assert!((top(&s, &both, 0, None, "head") - spec.high).abs() < 0.003);
 
     // Changing the tilt leaves the script alone, and taking it out keeps the pantographs.
     let again = write(tilt::plan(&s.ws, &loc, &both, &how).unwrap(), &both);

@@ -32,21 +32,9 @@ pub fn find(mdl: &Mdl) -> Vec<usize> {
 /// The same for any LOD.
 pub fn find_in(mdl: &Mdl, lod: usize) -> Vec<usize> {
     let nodes = mdl.nodes(lod);
-    // The Pantographs tool writes down which part each of its own is.
-    let told: Vec<String> = config(mdl)
-        .and_then(|c| c.as_table()?.get_table("params"))
-        .into_iter()
-        .flat_map(|p| {
-            (1..=crate::rise::script::MOST).filter_map(|n| p.get_str(&format!("pantograph{n}Node")))
-        })
-        .map(parts::without_lod)
-        .collect();
     let is = |i: usize| {
         let name = leaf(&nodes[i].node_path).to_lowercase();
-        told.contains(&parts::without_lod(&name))
-            || name.contains("panto")
-            || name.contains("stromabnehmer")
-            || moves(&nodes[i])
+        name.contains("panto") || name.contains("stromabnehmer") || moves(&nodes[i])
     };
     let under = |mut i: usize| {
         while let Some(p) = nodes[i].parent {

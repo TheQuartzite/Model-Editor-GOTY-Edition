@@ -282,7 +282,7 @@ fn layout(mdl: &Mdl, lod: usize) -> Layout {
     let name = |i: usize| leaf(&nodes[i].node_path);
     let axle: Vec<bool> = (0..nodes.len()).map(|i| axles.contains(name(i))).collect();
     let total = axle.iter().filter(|a| **a).count();
-    let pantographs = panto::find_in(mdl, lod);
+    let pantographs = pantographs_in(mdl, lod).0;
     let draws = |i: usize| {
         tables[i]
             .as_table()
@@ -324,11 +324,61 @@ fn layout(mdl: &Mdl, lod: usize) -> Layout {
     out
 }
 
+/// The pantographs of one LOD, wherever they hang, each by the node that holds all of
+/// it. And the nodes that hold a split pantograph but aren't one: 0.5.44 left the arms
+/// on the body when it cut a pantograph out of the body's mesh.
+fn pantographs_in(mdl: &Mdl, lod: usize) -> (Vec<usize>, Vec<usize>) {
+    let nodes = mdl.nodes(lod);
+    let name = |i: usize| leaf(&nodes[i].node_path).to_lowercase();
+    // The Pantographs tool writes down which part each of its moving ones is.
+    let params = metadata(mdl, "transformatorConfig").and_then(|c| c.get_table("params"));
+    let told: Vec<String> = (1..=script::MOST)
+        .filter_map(|n| params?.get_str(&format!("pantograph{n}Node")))
+        .map(without_lod)
+        .collect();
+    let told = |i: usize| told.contains(&without_lod(&name(i)));
+    let looks_like_body = |i: usize| {
+        let other = children(&nodes, i).any(|k| !name(k).starts_with("pantograph"));
+        let n = name(i);
+        other
+            || ["body", "kasten", "shell", "hull", "roof"]
+                .iter()
+                .any(|w| n.contains(w))
+    };
+    let (rigs, bodies): (Vec<usize>, Vec<usize>) = rise::rigs(mdl, lod)
+        .into_iter()
+        .partition(|i| told(*i) || name(*i).contains("panto") || !looks_like_body(*i));
+    let mut all: BTreeSet<usize> = (0..nodes.len()).filter(|i| told(*i)).collect();
+    all.extend(rigs);
+    let on_body = |i: usize| nodes[i].parent.is_some_and(|p| bodies.contains(&p));
+    all.extend(
+        panto::find_in(mdl, lod)
+            .into_iter()
+            .filter(|i| !on_body(*i)),
+    );
+    let under = |mut i: usize| {
+        std::iter::from_fn(|| {
+            i = nodes[i].parent?;
+            Some(i)
+        })
+        .any(|p| all.contains(&p))
+    };
+    let tops = all.iter().copied().filter(|i| !under(*i)).collect();
+    (tops, bodies)
+}
+
+/// Whether a pantograph is still partly in the body's mesh, so that it can't stay
+/// level until the Pantographs tool has set it up again.
+pub fn pantograph_in_body(mdl: &Mdl) -> bool {
+    !pantographs_in(mdl, 0).1.is_empty()
+}
+
 /// The names of the model's pantographs, wherever they hang. They are kept out of
 /// [`candidates`], as they lean or stay level all together.
 pub fn pantographs(mdl: &Mdl) -> Vec<String> {
     let nodes = mdl.nodes(0);
-    panto::find(mdl)
+    pantographs_in(mdl, 0)
+        .0
         .into_iter()
         .map(|i| leaf(&nodes[i].node_path).to_string())
         .collect()
@@ -337,7 +387,8 @@ pub fn pantographs(mdl: &Mdl) -> Vec<String> {
 /// Whether any pantograph of the model as it is leans with the body.
 pub fn pantographs_lean(mdl: &Mdl) -> bool {
     let nodes = mdl.nodes(0);
-    panto::find(mdl)
+    pantographs_in(mdl, 0)
+        .0
         .into_iter()
         .any(|p| pivot_above(&nodes, p).is_some())
 }
@@ -496,7 +547,7 @@ fn to_lift(mdl: &Mdl, lod: usize) -> (Vec<(usize, usize)>, Vec<usize>) {
     let nodes = mdl.nodes(lod);
     let l = layout(mdl, lod);
     let (mut lift, mut stuck) = (Vec::new(), Vec::new());
-    for p in panto::find_in(mdl, lod) {
+    for p in pantographs_in(mdl, lod).0 {
         // In a model that leans, the parts below the pivot; else the top part it is on.
         let pivot = pivot_above(&nodes, p);
         let mut i = p;

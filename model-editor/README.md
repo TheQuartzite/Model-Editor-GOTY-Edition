@@ -452,7 +452,7 @@ to be in a mod you can edit; copy it there first if it isn't.
 The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on) and the `.mdl`
 is pointed at them. The original meshes aren't changed, so liveries that share them
 keep their roof. **Undo** in the status bar takes it all back. A pantograph the
-vehicle already has isn't lowered into the recess by itself: use **Edit… › Nodes** for
+vehicle already has isn't moved down into the recess by itself: use **Edit… › Nodes** for
 that.
 
 With its own texture the floor is two triangles and each wall one flat piece, and the
@@ -464,7 +464,33 @@ TPF3 loads the cut body (seen in game on a converted Class 37, 2026-12-23). Well
 before 0.5.29 on a roof whose material couldn't be copied show a checker pattern in
 game: open the tool on that model and press **Repair its texture**.
 
-## Pantographs
+## Tilting trains
+
+**Tools › Tilt** (Ctrl+Shift+K, or `--tilt` on the command line) makes a train's body
+lean into curves. The model has to be in a mod you can edit. Each vehicle of a train
+needs its own tilt.
+
+![Tilt panel](docs/screenshots/tilt.png)
+
+- **Set the lean.** How far it leans at most, and the height of the line it turns about.
+  The angle starts at that of the game's own tilting trains. For another one, a copy of
+  the game's `tilt.ani` with its angle scaled is saved beside the model
+  (`ani/tilt_6.ani`), so that needs the game folder in Settings.
+- **Faster through curves** sets `curveSpeedScale` to 1.25, as two of the game's tilting
+  trains have. The modding docs don't explain that setting.
+- **Tick the parts that lean.** Wheels and bogies always stay level. Pantographs start
+  unticked, so that they stay under the overhead line.
+- **Try it** leans the model in the 3D view before anything is saved.
+- **Remove the tilt** puts the parts back.
+- Pantographs that the Pantographs tool made rise go on moving, whichever of the two is
+  set up first.
+
+In the `.mdl`, the ticked parts go into two new nodes (`tilt_pivot` and `tilt_body`) that
+carry an animation called `tilt`, and the model's script becomes the game's
+`tilting_train.trf`, which plays it by speed and curve. Seats, lights, labels and
+particles that sat on the root node move to `tilt_body`. Not yet tried in the game.
+
+## Adding a pantograph
 
 **Tools › Add or remove parts › Pantograph** (or `--pantograph`) puts a pantograph
 from another vehicle on the open one.
@@ -489,7 +515,43 @@ down, and swap them by the direction of travel and the place in the train. For t
 usual choice for a vehicle with a single pantograph) or *As on its
 vehicle*.
 
+The yellow line in the 3D view is the game's overhead wire, and the panel says how far
+the pantograph's head is from it as it was modelled. **Fit it to the wire next** opens the
+Pantographs tool (below) on it once it's added.
+
 ![The Pantograph tab](docs/screenshots/pantograph.png)
+
+## Pantographs
+
+**Tools › Pantographs** (Ctrl+Shift+U, or `--pantographs`) makes a stiff pantograph of the
+open vehicle rise to the overhead wire and fold where there is none, or sets it to the
+wire's height for good. It works on one that was just added and on one that was always
+part of the model.
+
+![The Pantographs panel](docs/screenshots/pantographs.png)
+
+1. **Choose the pantograph.** Parts named as one are listed. If yours isn't, click its arm
+   in the 3D view; it may be part of the body's mesh.
+2. **How it works in game.**
+   - *Rises and lowers* cuts the mesh at its joints into base, lower arm, upper arm and
+     head, and gives each an animation. A script beside the model plays them by the
+     height of the wire, and still runs the script the model had. The game folder has to
+     be set in Settings, because that script is read from it. A model can have four.
+   - *Stays up* writes one fixed shape at the height you choose, with no script.
+   - The heights are of the top of its head above the rails. **Match the wire** sets
+     them so that it touches the wire, whatever height the roof puts its base at. The
+     wire's height is read from the game's standard track (5.917 m above the rails).
+   - **Used** says which way the vehicle has to run for it to be raised.
+   - **Preview** plays the movement, or shows any height between.
+3. **Check its joints.** They are found from its shape, and marked red. If a part turns
+   on the wrong spot, move its joint. A diamond has two arms on each side of the head.
+
+The new meshes, animations and script are saved in your mod, and the original meshes stay
+as they are. **Undo** in the status bar takes it all back. A pantograph that has its own
+animation isn't cut: it only gets the script.
+
+The movement hasn't been tried in the game yet. *Stays up* uses nothing but a mesh, as the
+Recess Cutter does.
 
 ## The window
 
@@ -739,10 +801,19 @@ puts bits of other models on it. Click things in the 3D view; hold Shift for sev
 1. Choose any model of your mods, the Mod Hub or the game, or **Use this model** to
    duplicate something.
 2. Tick the parts, e.g. headlights or shoe gear.
-3. Click the spot. A blue ghost shows where it lands; the numbers fine-tune it.
-   **Other side too** and **Other end too** add turned copies, with front/back light events
-   swapped to match. The part attaches to what you clicked, so shoe gear on a bogie
+3. For a light cluster, set up its lights. A window shows the part head on, with a light
+   on every round lens it could find; drag them into place, or add headlights, marker
+   lights and taillights yourself. It opens by itself for a part named like a lamp.
+4. Click the spot. A blue ghost shows where it lands; the numbers fine-tune it.
+   **Other side too** and **Other end too** add turned copies, with the light events
+   changed to match the end they face. The part attaches to what you clicked, so shoe gear on a bogie
    turns with it.
+
+Each light becomes a glowing disc on its lens (`msh/lamp_*.msh`, `mat/lamp_*.mtl`), and a
+headlight also gets a beam in `lightSourceList`. On trains, headlights and marker lights
+are lit at the leading end and taillights at the last end, whichever way the train runs.
+
+![Setting up the lights of a light cluster](docs/screenshots/parts-lights.png)
 
 Materials, animations and light sources come along. Parts are pointed at, not copied:
 a part from another mod makes that mod a dependency (added to `mod.json`), so ask its
@@ -781,6 +852,33 @@ added by code the editor doesn't know, such as a loop, are kept but not listed. 
 built with the game's `soundsetutil.lua` can only be opened in a text editor.
 
 ![The Sound sets window](docs/screenshots/sound-sets.png)
+
+### Asset menus
+
+**Tools → Asset menus…** (Ctrl+Shift+A, or `--asset-menus` on the command line) edits what
+the open mod has in the game's asset menus: the tabs of things to place by hand, such as
+Landscaping › Vehicles. The list on the left has the mod's entries by tab.
+
+- **New entry…** starts with the model that is open. **Add models…** adds others from this
+  mod or another. With more than one, the game's Settings panel has a button for each, with
+  the model's side icon on it. If one has no side icon, the panel lists their names.
+- **Shown in** sets the tab, the filters and the order. An entry can be in several tabs.
+- **From the side icons** makes the entry's picture out of its first three models.
+- **Snaps to nearby tracks** is on for trains, and makes the entry an `ASSET_TRACK`.
+- **Lights…** adds a variant with other lights: only the tail lights lit (dead), the head
+  lights and bodyside indicator lights lit (live), or any you tick. The variant is a copy of
+  the `.mdl` beside the entry. It shares the original's meshes and textures and isn't for
+  sale in the Vehicle Store. Changes to the original later on don't reach it.
+- **New tab…** makes a tab or a filter of your own.
+
+An entry is a `.con.lua` file and a `.script.lua` file that places the picked model. Entries
+written by hand can be edited too. If their models are chosen by code, only the name,
+picture, tabs and filters can be changed here. Trees, rocks and other models that carry
+`menuCategory` in their own `.mdl` are listed as well.
+
+Neither the entries nor the tabs have been tried in the game yet.
+
+![The Asset menus window](docs/screenshots/asset-menus.png)
 
 ### Mod details (name, description, creators)
 
@@ -839,7 +937,10 @@ can be changed in Settings → Keyboard shortcuts.
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
 | Recess Cutter | Ctrl+Shift+W |
+| Tilt | Ctrl+Shift+K |
+| Pantographs | Ctrl+Shift+U |
 | Sound sets | Ctrl+Shift+S |
+| Asset menus | Ctrl+Shift+A |
 | Validate | F5 |
 | Problems list | Ctrl+J |
 | Open texture in art app | Ctrl+E |
@@ -924,8 +1025,9 @@ model-editor/
   crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs), pantographs (panto.rs), sound sets (soundset.rs)
-                        and sound files (audio.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), sound sets (soundset.rs)
+                        and sound files (audio.rs), asset menus (asset_menu.rs) and
+                        copies with other lights (asset_lights.rs)
   crates/tpf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
   flatpak/              Flatpak manifest, desktop entry, icon, build script

@@ -369,7 +369,9 @@ fn brings_a_part_in_from_another_mod() {
     assert!(c.text.contains("\"donor::/vehicle/train/donor/msh/a.msh\""));
     assert!(c.text.contains("\"::/vehicle/train/lights.mtl\""));
     assert!(c.text.contains("\"donor::/vehicle/train/donor/ani/x.ani\""));
-    assert!(c.text.contains("back_backward_parts_on"));
+    // `front` is the end that leads, so the lamp at the other end shines there when
+    // the train runs backwards.
+    assert!(c.text.contains("front_backward_parts_on"));
     assert_eq!(c.text.matches("strength = 3").count(), 2);
     assert!(c.text.contains("meshId = \"lamp_3\""));
     assert_eq!(m2.bounding_box().unwrap().1[0], 12.0);

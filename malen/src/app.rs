@@ -21,8 +21,8 @@ use crate::paint::{self, Ink};
 use crate::selection::Mask;
 use crate::settings::{Settings, Tool};
 use crate::welcome::{self, FirstStart};
-use changelog::ui::Place;
 use blueprint::tour::{self, Tour};
+use changelog::ui::Place;
 
 pub struct MalenApp {
     pub docs: Vec<Doc>,
@@ -87,6 +87,7 @@ fn place_of(tool: &str) -> Place {
         FIRST_START => ("Help › Tour of the Window", true),
         "Colors" => ("The panel on the right", false),
         "Copy and paste" => ("The Edit menu", false),
+        "Save" => ("The File menu", false),
         "Window" => ("All of the window", false),
         "Windows" => ("The Releases page on GitHub", false),
         _ if tool_named(tool).is_some() => ("The tools on the left", true),
@@ -230,7 +231,10 @@ impl MalenApp {
             }
             match w.then {
                 Some(welcome::Then::NewImage) => {
-                    self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
+                    self.dialog = Some(Dialog::new_image(
+                        &self.settings,
+                        self.clipboard.get().as_deref(),
+                    ));
                 }
                 Some(welcome::Then::Open) => self.open_dialog(),
                 None => {}
@@ -331,7 +335,7 @@ impl MalenApp {
         if let Some(i) = self
             .docs
             .iter()
-            .position(|d| d.path.as_deref() == Some(path))
+            .position(|d| d.path.as_deref().is_some_and(|p| io::same_file(p, path)))
         {
             self.current = i;
             return;
@@ -381,9 +385,11 @@ impl MalenApp {
             .path
             .as_deref()
             .is_some_and(|p| self.mods.cfg().is_protected(p));
-        if protected && !save_as {
-            self.notify("This texture is in the game or Mod Hub folder, which Malen never writes to. Choose where to save a copy (e.g. your staging area).");
-        }
+        // The same texture in a mod of yours is most likely the one that's meant.
+        let own_copy = match (&doc.path, protected) {
+            (Some(p), true) => self.mods.own_copies(p).into_iter().next(),
+            _ => None,
+        };
         let doc = &self.docs[idx];
         let save_as = save_as || protected;
         let target = match (&doc.path, doc.kind, save_as) {
@@ -401,16 +407,20 @@ impl MalenApp {
                     FileKind::Dds
                 };
                 let mut d = rfd::FileDialog::new()
-                    .set_title("Save image as")
+                    .set_title(if protected {
+                        "Save a copy: the game and Mod Hub folders are read only"
+                    } else {
+                        "Save image as"
+                    })
                     .set_file_name(format!("{stem}.{}", default_kind.extensions()[0]));
                 d = d.add_filter(default_kind.name(), default_kind.extensions());
                 for k in FileKind::ALL.into_iter().filter(|k| *k != default_kind) {
                     d = d.add_filter(k.name(), k.extensions());
                 }
-                let start = if protected {
-                    self.mods.cfg().staging_area()
-                } else {
-                    None
+                let start = match &own_copy {
+                    Some(c) => c.parent().map(Path::to_path_buf),
+                    None if protected => self.mods.cfg().staging_area(),
+                    None => None,
                 };
                 let doc = &self.docs[idx];
                 if let Some(dir) = start
@@ -432,6 +442,10 @@ impl MalenApp {
         let Some((path, kind, ask)) = target else {
             return;
         };
+        if ask && let Some(why) = self.cannot_save_to(idx, &path) {
+            self.error(why);
+            return;
+        }
         if ask && kind.has_options() {
             let mut opts = self.settings.save;
             if let Some(dds) = self.docs[idx].dds {
@@ -453,6 +467,26 @@ impl MalenApp {
         }
     }
 
+    /// Why image `idx` can't be saved as `path`, if there's a reason.
+    fn cannot_save_to(&mut self, idx: usize, path: &Path) -> Option<String> {
+        if self.mods.cfg().is_protected(path) {
+            return Some(format!(
+                "{} is in the game or Mod Hub folder, which Malen never writes to. Nothing was saved. Pick a folder in your staging area.",
+                path.display()
+            ));
+        }
+        let open =
+            self.docs.iter().enumerate().any(|(i, d)| {
+                i != idx && d.path.as_deref().is_some_and(|p| io::same_file(p, path))
+            });
+        open.then(|| {
+            format!(
+                "{} is open in another tab. Nothing was saved. Close that tab first, or pick another name.",
+                path.display()
+            )
+        })
+    }
+
     pub fn write_file(
         &mut self,
         idx: usize,
@@ -466,6 +500,18 @@ impl MalenApp {
         };
         crashlog::action(format!("save {}", path.display()));
         let flattened = !kind.keeps_layers() && doc.state.layers.len() > 1;
+        // The folder can go while the image is open (moved, renamed or deleted in a
+        // file manager). Save where the image belongs all the same, and say so.
+        let gone = path.parent().filter(|d| !d.is_dir()).map(Path::to_path_buf);
+        if let Some(d) = &gone
+            && let Err(e) = std::fs::create_dir_all(d)
+        {
+            self.error(format!(
+                "{} isn't there any more and couldn't be made again: {e}. Nothing was saved. Use Save As to save somewhere else.",
+                d.display()
+            ));
+            return;
+        }
         match io::save(path, kind, &doc.state, &opts, &doc.labels) {
             Ok(()) => {
                 doc.path = Some(path.to_path_buf());
@@ -484,6 +530,16 @@ impl MalenApp {
                 self.notify(msg);
                 if close_after {
                     self.close_doc(idx, true);
+                }
+                if let Some(d) = gone {
+                    crashlog::action(format!("folder was gone, made again: {}", d.display()));
+                    self.dialog = Some(Dialog::Message {
+                        title: "Saved, but its folder was gone".into(),
+                        text: format!(
+                            "{} was moved, renamed or deleted while this image was open. Malen made the folder again and saved the image in it. Any other files that were there are still missing.",
+                            d.display()
+                        ),
+                    });
                 }
             }
             Err(e) => self.error(e),
@@ -970,7 +1026,10 @@ impl MalenApp {
             self.open_dialog();
         }
         if k(cmd, Key::N) {
-            self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
+            self.dialog = Some(Dialog::new_image(
+                &self.settings,
+                self.clipboard.get().as_deref(),
+            ));
         }
         if k(cs, Key::W) {
             self.toggle_wrap();
@@ -1351,7 +1410,10 @@ impl MalenApp {
             (self.wrap.open, WRAPPED),
             (self.changes.open, CHANGES),
             (self.tour.is_some(), FIRST_START),
-            (self.bug_report.as_ref().is_some_and(|(_, open)| *open), REPORT),
+            (
+                self.bug_report.as_ref().is_some_and(|(_, open)| *open),
+                REPORT,
+            ),
         ];
         for (_, name) in open.iter().filter(|(open, _)| *open) {
             self.log.used(name);

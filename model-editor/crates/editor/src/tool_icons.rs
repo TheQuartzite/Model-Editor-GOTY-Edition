@@ -21,6 +21,7 @@ pub enum ToolIcon {
     Tick,
     Export,
     Import,
+    Crate,
     Sliders,
     Ball,
     Cube,
@@ -232,6 +233,14 @@ impl ToolIcon {
                 ]);
                 line(&[(6.0, 5.2), (12.0, 8.5), (18.0, 5.2)]);
                 line(&[(12.0, 8.5), (12.0, 15.0)]);
+            }
+            ToolIcon::Crate => {
+                // An old crate, and an arrow to the next one.
+                outline(&[(1.5, 8.0), (11.0, 8.0), (11.0, 20.5), (1.5, 20.5)]);
+                line(&[(1.5, 12.2), (11.0, 12.2)]);
+                line(&[(6.2, 12.2), (6.2, 20.5)]);
+                line(&[(6.2, 4.0), (18.0, 4.0), (18.0, 13.0)]);
+                solid(&[(13.5, 12.0), (18.0, 19.0), (22.5, 12.0)]);
             }
             ToolIcon::Sliders => {
                 for (y, x) in [(5.0, 16.0), (12.0, 8.0), (19.0, 14.0)] {

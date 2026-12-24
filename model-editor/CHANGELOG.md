@@ -15,6 +15,12 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Fixed · Materials · Lag with a model open.** The list of materials looked up every file each time the window was drawn. It now does so only when you right-click a material.
 - **Changed · Validate · Checking a mod is faster.** A file that many models use is looked up once per check, and a long list of problems no longer slows the window down.
 
+## 0.5.46 (2026-12-24)
+
+- **New · Port a mod · Turn TPF1 and TPF2 trains into a TPF3 mod.** File › Port a mod reads a folder or ZIP and writes the vehicles you tick, with their train sets, into your staging area.
+- **New · Port a mod · Leaves out what isn't needed.** Unused files, extra copies of identical files and copies of the game's dirt textures stay behind. The old mod isn't changed.
+- **New · Port a mod · A list of what's left to do.** Names each missing part, texture or sound and opens the tool for it. Ported trains are not yet tried in the game.
+
 ## 0.5.45 (2026-12-24)
 
 - **New · Import FBX · Turn an .fbx into a new model.** File › Import FBX makes the meshes, LODs, materials, textures, animations, lights and seats from a file exported by Blender.

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bug_report::{BugReport, ReportEvent};
 use eframe::egui::{self, Color32, RichText};
 use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
@@ -20,11 +21,14 @@ use crate::desktop;
 use crate::embellish::Embellishments;
 use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::hub::{HubEvent, HubWindow};
+use crate::material_window::{MaterialEvent, MaterialWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
+use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
+use crate::staging_window::{StagingEvent, StagingWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::tool_icons::{menu_entry, ToolIcon};
@@ -67,6 +71,8 @@ enum Nav {
     AddModsFolder,
     /// Open the Mod Hub window on this Mod Hub mod, to copy it somewhere editable.
     CopyHubMod(PathBuf),
+    /// Open the Staging areas window on this mod.
+    Staging(PathBuf),
     /// Copy or rename this model or material.
     FileOp(Op, PathBuf),
     /// Edit this mod's name, description and creators.
@@ -102,12 +108,17 @@ pub struct App {
     model_edit: Option<ModelEditWindow>,
     /// The Pan well panel (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
+    materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
     /// The preview load the Parts panel last checked the file against.
     parts_loads: u64,
     /// The Mod details window (name, description, creators).
     mod_details: Option<ModDetailsWindow>,
+    /// The Sound sets window, and the [`App::ws_gen`] it last looked at.
+    sound_sets: Option<(SoundSetsWindow, u64)>,
+    /// The Staging areas window, and the [`App::ws_gen`] it last looked at.
+    staging: Option<(StagingWindow, u64)>,
     /// The last copy or rename, for Undo.
     last_file_op: Option<fileops::Done>,
     report: Option<Report>,
@@ -133,7 +144,7 @@ pub struct App {
     model_filter: String,
     mod_filter: String,
     /// Mods list groups folded shut, by [`ModGroup`] index.
-    mods_folded: [bool; 4],
+    mods_folded: [bool; 5],
     /// Mod folder → the name shown for it (modinfo.json name, else modId), read once.
     mod_names: std::cell::RefCell<std::collections::HashMap<PathBuf, String>>,
     view: PanelView,
@@ -154,6 +165,8 @@ pub struct App {
     )>,
     status: String,
     crash_banner: Option<PathBuf>,
+    /// The Report a bug window, and whether it's open. Closed, it keeps what was typed.
+    bug_report: Option<(BugReport, bool)>,
     resume_banner: Option<Draft>,
     /// Offer to add the AppImage to the app menu.
     menu_banner: bool,
@@ -180,6 +193,7 @@ struct SettingsForm {
     mods_dirs: String,
     hub_dirs: String,
     staging_dir: String,
+    game_staging_dir: String,
     author: String,
     art_app: String,
     keys: Vec<(Cmd, String)>,
@@ -211,9 +225,12 @@ impl App {
             file_op: None,
             model_edit: None,
             pan_well: None,
+            materials: None,
             parts: None,
             parts_loads: 0,
             mod_details: None,
+            sound_sets: None,
+            staging: None,
             last_file_op: None,
             report: None,
             validating: None,
@@ -228,7 +245,7 @@ impl App {
             material_detail: None,
             model_filter: String::new(),
             mod_filter: String::new(),
-            mods_folded: [false; 4],
+            mods_folded: [false; 5],
             mod_names: Default::default(),
             view: PanelView::Mods,
             validated_at: 0,
@@ -243,6 +260,7 @@ impl App {
             dep_check: None,
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
+            bug_report: None,
             resume_banner: resume,
             menu_banner,
             menu_entry,
@@ -282,6 +300,8 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--materials" {
+                app.open_materials(None);
             } else if arg == "--parts" {
                 app.open_parts(parts_window::Tab::Remove);
             } else if arg == "--add-parts" {
@@ -303,6 +323,12 @@ impl App {
                 }
             } else if arg == "--mod-details" {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
+            } else if arg == "--sound-sets" {
+                app.open_sound_sets(None);
+            } else if arg == "--report-bug" {
+                app.open_bug_report(false);
+            } else if arg == "--staging" {
+                app.open_staging(None);
             } else if arg == "--hub" {
                 app.hub = Some(HubWindow::new(&app.cfg));
             } else if arg == "--deps" || arg == "--export" {
@@ -328,6 +354,10 @@ impl App {
             ws.add_mods_dir(m);
         }
         if let Some(s) = cfg.staging_area().filter(|s| !cfg.mods_dirs.contains(s)) {
+            ws.add_mods_dir(&s);
+        }
+        // Your own copy of a mod wins over the one the game has.
+        if let Some(s) = cfg.game_staging_area() {
             ws.add_mods_dir(&s);
         }
         // Mod Hub mods only fill gaps, so they go in before the folders you located
@@ -422,6 +452,10 @@ impl App {
                     self.hub = Some(HubWindow::new(&self.cfg));
                 }
             }
+            Cmd::StagingAreas => {
+                let root = self.mod_root.clone();
+                self.open_staging(root.as_deref());
+            }
             Cmd::Dependencies | Cmd::ExportMod => {
                 let tab = if cmd == Cmd::ExportMod {
                     DepsTab::Export
@@ -448,6 +482,7 @@ impl App {
                 }
             }
             Cmd::ModelDetails => self.open_model_edit(),
+            Cmd::SoundSets => self.open_sound_sets(None),
             Cmd::ModDetails => match self.mod_root.clone() {
                 Some(r) => self.open_mod_details(&r),
                 None => self.status = "Open a mod first to edit its name and description.".into(),
@@ -463,6 +498,7 @@ impl App {
                             .into();
                 }
             }
+            Cmd::Materials => self.open_materials(None),
             Cmd::PanWell => self.open_pan_well(),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
@@ -482,6 +518,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 platform::open(&dir);
             }
+            Cmd::ReportBug => self.open_bug_report(false),
             Cmd::Welcome => self.first_start = Some(FirstStart::new(&self.cfg)),
             Cmd::Tour => {
                 // The Problems panel is one of its stops.
@@ -516,6 +553,19 @@ impl App {
             .and_then(Path::parent)
             .filter(|r| r.join("mod.json").is_file())
             .map(Path::to_path_buf);
+        if tpf3_formats::soundset::is_sound_set(&path.to_string_lossy()) {
+            match &mod_root {
+                Some(r) if self.mod_root.as_ref() != Some(r) => self.open_path(r),
+                Some(_) => {}
+                None => {
+                    self.status =
+                        "This sound set isn't inside a mod, so it can't be opened.".into();
+                    return;
+                }
+            }
+            self.open_sound_sets(Some(path));
+            return;
+        }
         self.mod_root = mod_root.clone();
         self.refresh_workspace();
         let at = mod_root
@@ -670,6 +720,9 @@ impl App {
             && self.wizard.is_none()
             && self.file_op.is_none()
             && self.mod_details.is_none()
+            && self.sound_sets.is_none()
+            && self.staging.is_none()
+            && !self.bug_report.as_ref().is_some_and(|(_, open)| *open)
             && !self.settings_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -779,6 +832,7 @@ impl App {
                     };
                     item(ui, Cmd::Tour, &mut cmd);
                     item(ui, Cmd::Welcome, &mut cmd);
+                    item(ui, Cmd::ReportBug, &mut cmd);
                     item(ui, Cmd::OpenCrashLogs, &mut cmd);
                     theme::menu_gap(ui);
                     match &self.menu_entry {
@@ -891,11 +945,14 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.colored_label(
                             theme::p().warn,
-                            "⚠ The editor crashed last time. A detailed log was saved:",
+                            "The editor crashed last time. A detailed log was saved:",
                         );
                         ui.monospace(log.display().to_string());
                         theme::button_group(ui, |ui| {
-if theme::button(ui, "Open log").clicked() {
+if theme::button(ui, "Report it…").clicked() {
+                            self.open_bug_report(true);
+                        }
+                        if theme::button(ui, "Open log").clicked() {
                             platform::open(&log);
                         }
                         if theme::button(ui, "Dismiss").clicked() {
@@ -1122,6 +1179,10 @@ if theme::button(ui, "Resume").clicked() {
                 self.hub = Some(HubWindow::for_mod(&self.cfg, &root));
                 None
             }
+            Nav::Staging(root) => {
+                self.open_staging(Some(&root));
+                None
+            }
             Nav::AddModsFolder => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     if !self.cfg.mods_dirs.contains(&d) {
@@ -1209,6 +1270,15 @@ if theme::button(ui, "Resume").clicked() {
                 }
             }
             let staging = self.cfg.staging_area();
+            // The workspace knows one folder per mod id, but here both copies count.
+            let game_staging = self.cfg.game_staging_area();
+            for e in game_staging.iter().flat_map(std::fs::read_dir).flatten() {
+                let Ok(e) = e else { continue };
+                let p = e.path();
+                if p.join("mod.json").is_file() && !mods.contains(&p) {
+                    mods.push(p);
+                }
+            }
             let game = self.cfg.game_dir.clone();
             let mut rows: Vec<ModRow> = mods
                 .into_iter()
@@ -1219,6 +1289,8 @@ if theme::button(ui, "Resume").clicked() {
                         ModGroup::Hub
                     } else if staging.as_ref().is_some_and(|s| p.starts_with(s)) {
                         ModGroup::Staging
+                    } else if game_staging.as_ref().is_some_and(|s| p.starts_with(s)) {
+                        ModGroup::GameStaging
                     } else if game.as_ref().is_some_and(|g| p.starts_with(g)) {
                         ModGroup::Game
                     } else {
@@ -1362,6 +1434,15 @@ if theme::button(ui, "Add mods folder…")
                             *nav = Nav::ModDetails(m.path.clone());
                             ui.close();
                         }
+                        let text = match m.group {
+                            ModGroup::Staging => "Compare with the game's staging area…",
+                            ModGroup::GameStaging => "Compare with your staging area…",
+                            _ => return,
+                        };
+                        if theme::menu_item(ui, text, "").clicked() {
+                            *nav = Nav::Staging(m.path.clone());
+                            ui.close();
+                        }
                     });
                 }
                 if r.clicked() {
@@ -1411,12 +1492,24 @@ if theme::button(ui, "Add mods folder…")
             ui.add_space(4.0);
         }
         if !read_only {
-            if theme::button(ui, "Mod details…")
-                .on_hover_text("Change this mod's name, description and creators")
-                .clicked()
-            {
-                *nav = Nav::ModDetails(root.clone());
-            }
+            let dirs = [self.cfg.staging_area(), self.cfg.game_staging_area()];
+            ui.horizontal(|ui| {
+                theme::button_group(ui, |ui| {
+                    if theme::button(ui, "Mod details…")
+                        .on_hover_text("Change this mod's name, description and creators")
+                        .clicked()
+                    {
+                        *nav = Nav::ModDetails(root.clone());
+                    }
+                    if dirs.iter().flatten().any(|d| root.starts_with(d))
+                        && theme::button(ui, "Staging areas…")
+                            .on_hover_text("Compare your copy of this mod with the game's, and update either one")
+                            .clicked()
+                    {
+                        *nav = Nav::Staging(root.clone());
+                    }
+                });
+            });
             ui.add_space(4.0);
         }
         let open_unit = self.unit.as_ref().map(|u| (u.file.clone(), u.is_dirty()));
@@ -1854,25 +1947,12 @@ if theme::button(ui, "Add mods folder…")
 
     fn model_summary_inner(&mut self, ui: &mut egui::Ui, pending: &mut Option<(Op, PathBuf)>) {
         let editable = self.editable_model();
-        let mut open_edit = false;
-        let mut open_parts = false;
-        let mut open_decals = false;
-        self.model_summary_head(
-            ui,
-            pending,
-            editable,
-            &mut open_edit,
-            &mut open_parts,
-            &mut open_decals,
-        );
-        if open_parts {
-            self.open_parts(parts_window::Tab::Remove);
-        }
-        if open_decals {
-            self.open_decals();
-        }
-        if open_edit {
-            self.open_model_edit();
+        match self.model_summary_head(ui, pending, editable) {
+            Some(Cmd::Parts) => self.open_parts(parts_window::Tab::Remove),
+            Some(Cmd::Decals) => self.open_decals(),
+            Some(Cmd::Materials) => self.open_materials(None),
+            Some(Cmd::ModelDetails) => self.open_model_edit(),
+            _ => {}
         }
         self.model_summary_body(ui, pending, editable);
     }
@@ -1882,11 +1962,9 @@ if theme::button(ui, "Add mods folder…")
         ui: &mut egui::Ui,
         pending: &mut Option<(Op, PathBuf)>,
         editable: bool,
-        open_edit: &mut bool,
-        open_parts: &mut bool,
-        open_decals: &mut bool,
-    ) {
-        let Some(m) = &self.model else { return };
+    ) -> Option<Cmd> {
+        let m = self.model.as_ref()?;
+        let mut open = None;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(
@@ -1920,7 +1998,7 @@ if theme::button(ui, "Rename…")
                         .on_hover_text("Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+M)")
                         .clicked()
                     {
-                        *open_edit = true;
+                        open = Some(Cmd::ModelDetails);
                     }
 });
                 });
@@ -1930,7 +2008,7 @@ if theme::button(ui, "Rename…")
                         .on_hover_text("Look at this model's name, years, power, capacity, particles and every other value (Ctrl+M). It can't be changed here.")
                         .clicked()
                     {
-                        *open_edit = true;
+                        open = Some(Cmd::ModelDetails);
                     }
                 });
             }
@@ -1947,17 +2025,24 @@ if theme::button(ui, "Rename…")
                         .on_hover_text("Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)")
                         .clicked()
                     {
-                        *open_decals = true;
+                        open = Some(Cmd::Decals);
                     }
                     if theme::button(ui, "Parts…")
                         .on_hover_text("Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)")
                         .clicked()
                     {
-                        *open_parts = true;
+                        open = Some(Cmd::Parts);
+                    }
+                    if theme::button(ui, "Materials…")
+                        .on_hover_text("Change a material's type, textures and settings, or make a new material (Ctrl+Shift+T)")
+                        .clicked()
+                    {
+                        open = Some(Cmd::Materials);
                     }
                 });
             });
         }
+        open
     }
 
     fn model_summary_body(
@@ -2233,8 +2318,8 @@ if theme::button(ui, "Rename…")
 
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
-        // The Parts and Pan well panels take its place.
-        let taken = self.parts.is_some() || self.pan_well.is_some();
+        // The Parts, Pan well and Materials panels take its place.
+        let taken = self.parts.is_some() || self.pan_well.is_some() || self.materials.is_some();
         if self.selection == Selection::None || self.model.is_none() || taken {
             return;
         }
@@ -2250,6 +2335,7 @@ if theme::button(ui, "Rename…")
             let from = m.at.clone();
             let mut browser_event = BrowserEvent::None;
             let mut undo = false;
+            let mut to_materials = None;
             egui::ScrollArea::vertical().id_salt("details-scroll").show(ui, |ui| {
             match self.selection.clone() {
                 Selection::None => {}
@@ -2286,6 +2372,12 @@ if theme::button(ui, "Rename…")
                         MaterialDetail::Read { kind, file, at, textures } => {
                             land.line(ui, 2);
                             ui.label(format!("Type: {kind}"));
+                            if theme::button(ui, "Change type and settings…")
+                                .on_hover_text("Open this material in the Materials panel, to change its type, textures and settings, or make a new one from it")
+                                .clicked()
+                            {
+                                to_materials = Some(p.clone());
+                            }
                             ui.weak("Click a texture to swap it for another file.");
                             ui.add_space(4.0);
                             let mut toggle = None;
@@ -2394,6 +2486,9 @@ if theme::button(ui, "Rename…")
             if undo {
                 self.undo_swap();
             }
+            if let Some(p) = to_materials {
+                self.open_materials(Some(p));
+            }
         });
     }
 
@@ -2416,6 +2511,7 @@ if theme::button(ui, "Rename…")
         self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
         self.close_parts();
         self.close_pan_well();
+        self.materials = None;
         self.decals_gen = self.ws_gen;
     }
 
@@ -2593,6 +2689,209 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Why sound sets can't be saved in the open mod, if they can't.
+    fn mod_locked(&self) -> Option<String> {
+        match &self.mod_root {
+            None => Some("Open a mod first; sound sets are saved in it.".into()),
+            Some(r)
+                if self.is_hub_mod(r)
+                    || tpf3_formats::write::is_protected(r, &self.cfg.protected_dirs()) =>
+            {
+                Some("This mod is in the game or Mod Hub folder, which the editor never writes to. Copy it somewhere editable first.".into())
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// The open model, as the Sound sets window sees it.
+    fn sound_model(&self) -> Option<sound_sets::OpenModel> {
+        let m = self.model.as_ref()?;
+        let set = m
+            .mdl
+            .as_ref()
+            .ok()?
+            .table()
+            .get_table("metadata")
+            .and_then(|t| t.get_table("soundConfig")?.get_table("soundSet"))
+            .and_then(|t| t.get_str("name"))
+            .map(String::from);
+        let locked = if !self.editable_model() {
+            Some("The open model isn't in a mod of your own. Copy it into one first (Livery Wizard, Ctrl+L, or Copy to edit).")
+        } else if self.model_edit.as_ref().is_some_and(|w| w.is_dirty()) {
+            Some("Save or undo your changes in the Model details window first.")
+        } else {
+            None
+        };
+        let mut at = m.at.clone()?;
+        // The open mod may also be known by its own id.
+        if self.ws.is_current(&at.scope) {
+            at.scope = Scope::Current;
+        }
+        Some(sound_sets::OpenModel {
+            file: m.file.clone(),
+            at,
+            set,
+            locked,
+        })
+    }
+
+    /// Open the Sound sets window on `file`, or on what the open model uses.
+    fn open_sound_sets(&mut self, file: Option<&Path>) {
+        let model = self.sound_model();
+        if self.sound_sets.is_none() {
+            let w = SoundSetsWindow::new(self.ws.clone(), self.mod_locked(), model.as_ref());
+            self.sound_sets = Some((w, self.ws_gen));
+        }
+        let at = file.and_then(|f| self.ws.resolve_file(f)).map(|mut at| {
+            if self.ws.is_current(&at.scope) {
+                at.scope = Scope::Current;
+            }
+            at
+        });
+        if let (Some((w, _)), Some(at)) = (self.sound_sets.as_mut(), at) {
+            w.ask_for(at);
+        }
+    }
+
+    /// Open the Staging areas window, on the mod in `root` if there is one.
+    fn open_staging(&mut self, root: Option<&Path>) {
+        match (self.staging.as_mut(), root) {
+            (Some((w, _)), Some(r)) => w.show_mod(r),
+            (Some(_), None) => {}
+            (None, _) => {
+                self.staging = Some((StagingWindow::new(&self.cfg, root), self.ws_gen));
+            }
+        }
+    }
+
+    fn open_bug_report(&mut self, about_crash: bool) {
+        match self.bug_report.as_mut() {
+            Some((r, open)) => {
+                r.reopen(about_crash);
+                *open = true;
+            }
+            None => {
+                let app = bug_report::App {
+                    name: "Model editor",
+                    version: env!("CARGO_PKG_VERSION"),
+                    crashes: crashlog::default_dir(),
+                    sent_by: "command: report_bug",
+                };
+                self.bug_report = Some((BugReport::new(app, about_crash), true));
+            }
+        }
+    }
+
+    fn bug_report_window(&mut self, ctx: &egui::Context) {
+        let Some((r, open)) = self.bug_report.as_mut().filter(|(_, open)| *open) else {
+            return;
+        };
+        match r.show(ctx) {
+            ReportEvent::None => {}
+            ReportEvent::Close => *open = false,
+            ReportEvent::CrashReported(log) => {
+                // The banner has done its work.
+                self.crash_banner = None;
+                self.cfg.last_seen_crash = Some(log);
+                self.save_config();
+            }
+        }
+    }
+
+    /// What in the open mod isn't in its files yet.
+    fn unsaved(&self) -> Option<(PathBuf, &'static str)> {
+        let root = self.mod_root.clone()?;
+        let what = if self.model_edit.as_ref().is_some_and(|w| w.is_dirty()) {
+            "The Model details window"
+        } else if self.materials.as_ref().is_some_and(|w| w.is_dirty()) {
+            "The Materials panel"
+        } else if self.mod_details.as_ref().is_some_and(|w| w.is_dirty()) {
+            "The Mod details window"
+        } else if self.unit.as_ref().is_some_and(|u| u.is_dirty()) {
+            "The open multiple unit"
+        } else {
+            return None;
+        };
+        Some((root, what))
+    }
+
+    fn staging_window(&mut self, ctx: &egui::Context) {
+        let Some((mut w, seen)) = self.staging.take() else {
+            return;
+        };
+        if seen != self.ws_gen {
+            w.refresh(&self.cfg);
+        }
+        let mut seen = self.ws_gen;
+        let unsaved = self.unsaved();
+        match w.show(ctx, &self.cfg, unsaved.as_ref()) {
+            StagingEvent::None => {}
+            StagingEvent::Close => return,
+            StagingEvent::SetMine(d) => {
+                self.cfg.staging_dir = Some(d);
+                self.save_config();
+                self.refresh_workspace();
+            }
+            StagingEvent::SetGame(d) => {
+                self.cfg.game_staging_dir = Some(d);
+                self.save_config();
+                self.refresh_workspace();
+            }
+            StagingEvent::Open(root) => self.open_path(&root),
+            StagingEvent::Changed(roots, text) => {
+                self.status = text;
+                if self.mod_root.as_ref().is_some_and(|r| roots.contains(r)) {
+                    // Loads the model again, unless that would lose changes to it.
+                    if unsaved.is_none() {
+                        self.after_file_change(None);
+                    }
+                } else {
+                    self.refresh_workspace();
+                }
+                // The window compares again by itself.
+                seen = self.ws_gen;
+            }
+        }
+        self.staging = Some((w, seen));
+    }
+
+    fn sound_sets_window(&mut self, ctx: &egui::Context) {
+        let Some((mut w, seen)) = self.sound_sets.take() else {
+            return;
+        };
+        if seen != self.ws_gen {
+            w.refresh(self.ws.clone(), self.mod_locked());
+        }
+        let model = self.sound_model();
+        match w.show(ctx, model.as_ref()) {
+            SoundEvent::None => {}
+            SoundEvent::Close => return,
+            SoundEvent::Write(x) => {
+                crashlog::action(format!("{}: {} files", x.message, x.files.len()));
+                match fileops::write_files(
+                    x.message,
+                    x.files,
+                    &config::backup_dir(),
+                    self.cfg.protected_dirs(),
+                ) {
+                    Ok(done) => {
+                        self.status = done.message.clone();
+                        self.last_file_op = Some(done);
+                        if x.model {
+                            self.after_file_change(None);
+                        }
+                        self.validate();
+                        if let Some(at) = x.show {
+                            w.written(self.ws.clone(), self.mod_locked(), at);
+                        }
+                    }
+                    Err(e) => w.fail(format!("Couldn't save: {e}")),
+                }
+            }
+        }
+        self.sound_sets = Some((w, self.ws_gen));
+    }
+
     fn open_pan_well(&mut self) {
         // A train set opened earlier stays in memory, so only the lack of an open
         // model says that the set is what's on screen.
@@ -2614,8 +2913,9 @@ if theme::button(ui, "Rename…")
         }
         crashlog::action(format!("pan well window: {}", m.file.display()));
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
-        // All three take the same place and the same clicks.
+        // They all take the same place, and most the same clicks.
         self.close_parts();
+        self.materials = None;
         self.viewport.decal_tool = None;
     }
 
@@ -2680,6 +2980,7 @@ if theme::button(ui, "Rename…")
             // Both take the same place and the same clicks.
             self.viewport.decal_tool = None;
             self.close_pan_well();
+            self.materials = None;
         }
     }
 
@@ -2728,6 +3029,104 @@ if theme::button(ui, "Rename…")
                 self.after_file_change(None);
                 // Its node numbers are out of date.
                 self.model_edit = None;
+            }
+        }
+    }
+
+    /// Open the Materials panel on `pick` (a material as the model names it), or on
+    /// the one selected.
+    fn open_materials(&mut self, pick: Option<String>) {
+        let Some(m) = &self.model else {
+            self.status = "Open a model first to change its materials.".into();
+            return;
+        };
+        if self
+            .materials
+            .as_ref()
+            .is_some_and(|w| w.file == m.file && w.is_dirty())
+        {
+            return;
+        }
+        if !self.editable_model() {
+            self.status = "Materials can only be changed in a mod of your own. Copy this one somewhere editable first (Copy to edit, or the Livery Wizard).".into();
+            return;
+        }
+        let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) else {
+            self.status = "This model can't be read, so its materials can't be changed.".into();
+            return;
+        };
+        crashlog::action(format!("materials panel: {}", m.file.display()));
+        let pick = pick.or_else(|| match &self.selection {
+            Selection::Material(p) => Some(p.clone()),
+            _ => None,
+        });
+        self.materials = Some(MaterialWindow::new(
+            &self.ws,
+            &m.file,
+            at.clone(),
+            mdl,
+            pick,
+            &self.cfg.protected_dirs(),
+        ));
+        self.tex_browser = None;
+        self.viewport.decal_tool = None;
+        self.close_parts();
+        self.close_pan_well();
+    }
+
+    /// Read the Materials panel's material again after Undo changed the files, so that
+    /// it doesn't show what was undone. Unsaved changes in it are kept.
+    fn reread_materials(&mut self) {
+        let Some(w) = self.materials.take_if(|w| !w.is_dirty()) else {
+            return;
+        };
+        let Some(OpenModel { mdl: Ok(mdl), .. }) = self.model.as_ref() else {
+            return;
+        };
+        // A material made just now is gone from the model, so show its first one.
+        let pick = mdl
+            .material_refs()
+            .into_iter()
+            .map(|r| r.path)
+            .find(|p| w.picked() == Some(p));
+        self.open_materials(pick);
+    }
+
+    fn materials_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.materials.as_mut() else {
+            return;
+        };
+        let Some(OpenModel { mdl: Ok(mdl), .. }) = self.model.as_ref().filter(|m| m.file == w.file)
+        else {
+            self.materials = None;
+            return;
+        };
+        let selected = match &self.selection {
+            Selection::Material(p) => Some(p.as_str()),
+            _ => None,
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            selected,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            MaterialEvent::None => {}
+            MaterialEvent::Close => self.materials = None,
+            MaterialEvent::Picked(p) => self.selection = Selection::Material(p),
+            MaterialEvent::Saved(done, select) => {
+                self.materials = None;
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                // Carry on with the same material, read again from disk.
+                if let Some(p) = select {
+                    self.selection = Selection::Material(p.clone());
+                    self.open_materials(Some(p));
+                }
+                self.validate();
             }
         }
     }
@@ -2859,6 +3258,7 @@ if theme::button(ui, "Rename…")
             Ok(_) => {
                 self.status = format!("Undone: {}", done.message);
                 self.after_file_change(None);
+                self.reread_materials();
                 self.status = format!("Undone: {}", done.message);
             }
             Err(e) => self.status = format!("Couldn't undo: {e}"),
@@ -2952,6 +3352,7 @@ if theme::button(ui, "Rename…")
                 self.tex_browser = None;
                 self.material_detail = None;
                 self.viewport.refresh();
+                self.reread_materials();
             }
             Err(e) => self.status = format!("Couldn't undo: {e}"),
         }
@@ -3099,6 +3500,12 @@ if theme::button(ui, "Rename…")
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            game_staging_dir: self
+                .cfg
+                .game_staging_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             author: self.cfg.author.clone(),
             art_app: self.cfg.art_app.clone(),
             keys: Cmd::ALL
@@ -3112,6 +3519,13 @@ if theme::button(ui, "Rename…")
             c.staging_area()
                 .map(|p| format!("found: {}", p.display()))
                 .unwrap_or_else(|| "…/staging_area".into())
+        };
+        let game_staging_hint = {
+            let mut c = self.cfg.clone();
+            c.game_staging_dir = None;
+            c.game_staging_area()
+                .map(|p| format!("found: {}", p.display()))
+                .unwrap_or_else(|| "…/3493540/local/staging_area".into())
         };
         let mut open = true;
         let mut save = false;
@@ -3207,6 +3621,21 @@ if theme::button(ui, "Rename…")
                             }
                         });
                         ui.end_row();
+                        ui.label("Game's staging area")
+                            .on_hover_text("The staging area the game itself reads, if it isn't the one above. Tools › Staging areas compares the two.");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.game_staging_dir)
+                                    .desired_width(300.0)
+                                    .hint_text(&game_staging_hint),
+                            );
+                            if theme::button(ui, "Browse…").clicked() {
+                                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                    form.game_staging_dir = d.display().to_string();
+                                }
+                            }
+                        });
+                        ui.end_row();
                         ui.label("Your name");
                         ui.text_edit_singleline(&mut form.author);
                         ui.end_row();
@@ -3283,6 +3712,9 @@ if theme::button(ui, "Rename…")
                 .map(PathBuf::from)
                 .collect();
             self.cfg.staging_dir = Some(f.staging_dir.trim())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            self.cfg.game_staging_dir = Some(f.game_staging_dir.trim())
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
             self.cfg.author = f.author.trim().to_string();
@@ -3371,6 +3803,7 @@ impl eframe::App for App {
         } else {
             self.pan_well_panel(ui);
             self.parts_panel(ui);
+            self.materials_panel(ui);
             self.details_panel(ui);
         }
         self.preview_panel(ui);
@@ -3389,6 +3822,9 @@ impl eframe::App for App {
             .map(|w| w.marks())
             .unwrap_or_default();
         self.mod_details_window(&ctx);
+        self.sound_sets_window(&ctx);
+        self.staging_window(&ctx);
+        self.bug_report_window(&ctx);
 
         if let Some(w) = self.wizard.as_mut() {
             match w.show(&ctx, &self.ws, &self.cfg) {
@@ -3529,17 +3965,25 @@ fn material_detail(ws: &Workspace, p: &str, from: &Resolved) -> MaterialDetail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ModGroup {
     Staging = 0,
-    Folders = 1,
-    Hub = 2,
-    Game = 3,
+    GameStaging = 1,
+    Folders = 2,
+    Hub = 3,
+    Game = 4,
 }
 
 impl ModGroup {
-    const ALL: [ModGroup; 4] = [Self::Staging, Self::Folders, Self::Hub, Self::Game];
+    const ALL: [ModGroup; 5] = [
+        Self::Staging,
+        Self::GameStaging,
+        Self::Folders,
+        Self::Hub,
+        Self::Game,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Staging => "Staging area",
+            Self::GameStaging => "Game's staging area",
             Self::Folders => "Mods folders",
             Self::Hub => "Mod Hub",
             Self::Game => "Game & DLC",
@@ -3551,6 +3995,7 @@ impl ModGroup {
             Self::Staging => {
                 "Mods you're working on, in the staging area set in Settings. Click to fold."
             }
+            Self::GameStaging => "Mods in the staging area the game itself reads. Click to fold.",
             Self::Folders => "Mods in your other mods folders. Click to fold.",
             Self::Hub => {
                 "Downloaded from the Mod Hub. Read only: copy one to edit it. Click to fold."

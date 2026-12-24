@@ -31,7 +31,7 @@ struct State {
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
-/// Default folder for crash logs.
+/// The model editor's folder for crash logs.
 pub fn default_dir() -> PathBuf {
     let state = platform::state_dir().unwrap_or_else(std::env::temp_dir);
     platform::model_editor_dir(&state).join("crashes")
@@ -49,6 +49,7 @@ pub fn install(app: &str, version: &str, dir: Option<PathBuf>) {
     if STATE.set(Mutex::new(state)).is_err() {
         return; // already installed
     }
+    let name = app.to_string();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
@@ -59,7 +60,7 @@ pub fn install(app: &str, version: &str, dir: Option<PathBuf>) {
             .unwrap_or_default();
         match write_log(&message, &location, &backtrace.to_string()) {
             Some(path) => eprintln!(
-                "\nThe editor crashed. A detailed log was saved to:\n  {}\n",
+                "\n{name} crashed. A detailed log was saved to:\n  {}\n",
                 path.display()
             ),
             None => previous(info),
@@ -89,6 +90,15 @@ pub fn action(what: impl Into<String>) {
                 .push_back(format!("{} {}", timestamp(), what.into()));
         }
     }
+}
+
+/// The last `n` recorded actions, oldest first.
+pub fn recent_actions(n: usize) -> Vec<String> {
+    let Some(s) = STATE.get().and_then(|m| m.lock().ok()) else {
+        return Vec::new();
+    };
+    let from = s.actions.len().saturating_sub(n);
+    s.actions.iter().skip(from).cloned().collect()
 }
 
 /// Tell the crash log which files are open right now.
@@ -344,6 +354,8 @@ mod tests {
             action(format!("step {i}"));
         }
         set_open_files(vec![PathBuf::from("/mods/x/content/a.mdl")]);
+        let recent = recent_actions(2);
+        assert!(recent[0].ends_with("step 203") && recent[1].ends_with("step 204"));
         let r = std::panic::catch_unwind(|| panic!("boom in test"));
         assert!(r.is_err());
         let log = latest_crash_log(Some(dir.path())).expect("a log was written");

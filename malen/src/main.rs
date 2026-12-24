@@ -7,6 +7,7 @@
 mod adjust;
 mod app;
 mod canvas;
+mod clipboard;
 mod desktop;
 mod dialogs;
 mod doc;
@@ -38,39 +39,13 @@ pub fn crash_log_dir() -> PathBuf {
     base.join("malen")
 }
 
-/// Write a detailed crash log (message, location, full backtrace, versions)
-/// before the default panic output.
-fn install_crash_logger() {
-    let default = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let bt = std::backtrace::Backtrace::force_capture();
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let thread = std::thread::current();
-        let report = format!(
-            "Malen.org {} crashed\nunix time: {secs}\nthread: {}\nos: {} {}\nwayland: {}\n\n{info}\n\nbacktrace:\n{bt}\n",
-            env!("CARGO_PKG_VERSION"),
-            thread.name().unwrap_or("unnamed"),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "no".into()),
-        );
-        let dir = crash_log_dir();
-        let path = dir.join(format!("crash-{secs}.log"));
-        if std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(&path, &report))
-            .is_ok()
-        {
-            eprintln!("malen: crash log written to {}", path.display());
-        }
-        default(info);
-    }));
-}
-
 fn main() -> eframe::Result<()> {
-    install_crash_logger();
+    crashlog::install(
+        "Malen.org",
+        env!("CARGO_PKG_VERSION"),
+        Some(crash_log_dir()),
+    );
+    crashlog::action("start");
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
     // Keep an app menu entry Malen made pointing at this AppImage after updates.

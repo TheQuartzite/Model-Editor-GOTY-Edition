@@ -40,6 +40,7 @@ TPF3's official Model Editor is still needed alongside them.
 | Multiple units | Shows a fixed train set as a whole, and changes its cars and their order. |
 | Icon Maker | Renders the vehicle's in-game icons from the 3D preview. |
 | Validate | Lists missing files, wrong paths and broken rules of the official modding docs. |
+| Staging areas | Compares the staging area you work in with the one the game reads, and copies the newer files either way. |
 | Dependencies and Export | Finds the mods a mod needs, and writes a copy without the files it shares with them. |
 
 | | |
@@ -64,6 +65,12 @@ TPF3's official Model Editor is still needed alongside them.
 ![Malen.org with a texture and its model in the Wrapped View](malen/docs/screenshots/wrapped-view.png)
 
 [Everything Malen.org does, and how to build it](malen/README.md)
+
+## Reporting a bug
+
+In either app, choose **Help → Report a bug**: it fills in the details for you. If the app
+doesn't start, write an
+[issue](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/issues/new) yourself.
 
 ## About
 

@@ -423,3 +423,66 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+#[test]
+fn sound_sets_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    base_mod(root, "someone_bus");
+    let with = |set: &str| {
+        MDL.replace(
+            "metadata = {",
+            &format!("metadata = {{ soundConfig = {{ soundSet = {{ name = \"{set}\" }}, effects = {{ horn = {{ \"horn.wav\" }} }} }},"),
+        )
+    };
+    let wav = tpf3_formats::audio::Clip {
+        rate: 48_000,
+        samples: vec![0.1; 100],
+    };
+    let put = |rel: &str, b: Vec<u8>| {
+        fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+        fs::write(root.join(rel), b).unwrap();
+    };
+    write(root, "content/vehicle/bus/bus.mdl", &with("sound/bus.snd"));
+    put("content/vehicle/bus/horn.wav", wav.to_wav());
+    put("content/vehicle/bus/sound/run.wav", wav.to_wav());
+    let set = "local u = require \"::/scripts/soundsetutil.lua\"\nfunction data()\nlocal data = u.makeSoundSet()\nu.addTrackDefault(data, \"run.wav\", 5)\nreturn data\nend\n";
+    write(root, "content/vehicle/bus/sound/bus.snd.lua", set);
+    let r = validate(&Workspace::new(root));
+    assert!(r.issues.is_empty(), "{:#?}", r.issues);
+
+    write(
+        root,
+        "content/vehicle/bus/bus.mdl",
+        &with("/sound/none.snd"),
+    );
+    fs::remove_file(root.join("content/vehicle/bus/horn.wav")).unwrap();
+    write(
+        root,
+        "content/vehicle/bus/sound/bus.snd.lua",
+        &set.replace("run.wav", "gone.wav"),
+    );
+    let slow = tpf3_formats::audio::Clip {
+        rate: 22_050,
+        ..wav
+    };
+    put("content/vehicle/bus/sound/run.wav", slow.to_wav());
+    let r = validate(&Workspace::new(root));
+    let has = |s: Severity, m: &str| {
+        assert!(
+            r.issues
+                .iter()
+                .any(|i| i.severity == s && i.message.contains(m)),
+            "{m}: {:#?}",
+            r.issues
+        )
+    };
+    has(
+        Severity::Error,
+        "sound set \"/sound/none.snd.lua\" not found",
+    );
+    has(Severity::Error, "sound \"horn.wav\" not found");
+    has(Severity::Error, "sound \"gone.wav\" not found");
+    has(Severity::Warning, "22050 Hz");
+    assert_eq!(r.issues.len(), 4, "{:#?}", r.issues);
+}

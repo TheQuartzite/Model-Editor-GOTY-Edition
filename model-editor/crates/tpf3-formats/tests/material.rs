@@ -1,0 +1,256 @@
+//! Changing a material's type, its textures and settings, and reading the types
+//! from (made-up copies of) the game's own files.
+
+use std::fs;
+use std::path::PathBuf;
+
+use tpf3_formats::material::{self, setting, Catalog, Group, Known, TypeInfo, SETTINGS};
+use tpf3_formats::mtl::Mtl;
+use tpf3_formats::path::{Resolved, Scope};
+use tpf3_formats::workspace::Workspace;
+
+const BODY: &str = r#"function data()
+return {
+	-- The body.
+	order = 0,
+	params = {
+		map_albedo = {
+			fragmentSamplers = {
+				albedoTex = { fileName = "tex/body_alb.dds", type = "TWOD", wrapS = "CLAMP_TO_EDGE", },
+			},
+		},
+		map_metal_gloss_ao = { fragmentSamplers = { metalGlossAoTex = { fileName = "tex/body_mga.dds", }, }, },
+		map_normal = { fragmentSamplers = { normalTex = { fileName = "tex/body_nrm.dds", redGreen = true, }, }, }, -- detail
+		two_sided = { fragmentProperties = { { twoSided = true, }, }, },
+	},
+	type = "PHYSICAL_NRML_MAP",
+}
+end
+"#;
+
+fn maps(src: &str) -> Vec<(String, String, String)> {
+    let mut v: Vec<_> = Mtl::parse(src)
+        .unwrap()
+        .textures()
+        .into_iter()
+        .map(|t| (t.map, t.sampler, t.path))
+        .collect();
+    v.sort();
+    v
+}
+
+fn to(src: &str, original: &str, name: &str) -> String {
+    let c = Catalog::default();
+    let out = material::change_type(src, original, c.get(name).unwrap(), &c).unwrap();
+    assert_eq!(
+        Mtl::parse(out.as_str()).unwrap().material_type(),
+        Some(name)
+    );
+    out
+}
+
+#[test]
+fn glass_reads_its_colour_from_another_slot() {
+    let glass = to(BODY, BODY, "PHYS_TRANSPARENT");
+    assert_eq!(
+        maps(&glass),
+        [
+            ("map_albedo_opacity", "albedoOpacityTex", "tex/body_alb.dds"),
+            ("map_metal_gloss_ao", "metalGlossAoTex", "tex/body_mga.dds"),
+        ]
+        .map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
+    );
+    // The texture's options, the settings and the comments stay.
+    assert!(glass.contains("CLAMP_TO_EDGE") && glass.contains("-- The body."));
+    assert!(glass.contains("twoSided = true"));
+}
+
+#[test]
+fn trying_types_loses_nothing() {
+    let glass = to(BODY, BODY, "PHYS_TRANSPARENT");
+    let back = to(&glass, BODY, "PHYSICAL_NRML_MAP");
+    assert_eq!(maps(&back), maps(BODY));
+    assert!(back.contains("redGreen = true"));
+    // Every type can be reached from every other.
+    let c = Catalog::default();
+    for a in &c.types {
+        let s = to(BODY, BODY, &a.name);
+        for m in maps(&s) {
+            assert!(a.takes(&m.0), "{} keeps {}", a.name, m.0);
+        }
+        assert_eq!(
+            maps(&to(&s, BODY, "PHYSICAL_NRML_MAP")),
+            maps(BODY),
+            "{}",
+            a.name
+        );
+    }
+}
+
+#[test]
+fn a_texture_chosen_meanwhile_is_kept_and_a_cleared_one_stays_away() {
+    let c = Catalog::default();
+    let glass = to(BODY, BODY, "PHYS_TRANSPARENT");
+    let glass = material::set_texture(&glass, "map_albedo_opacity", "tex/new.dds", &c).unwrap();
+    let back = to(&glass, BODY, "PHYSICAL_NRML_MAP");
+    assert_eq!(maps(&back)[0].2, "tex/new.dds");
+    let cleared = material::remove_param(BODY, "map_normal").unwrap();
+    let next = to(&cleared, BODY, "PHYSICAL_NRML_MAP_CBLEND");
+    assert!(!maps(&next).iter().any(|m| m.0 == "map_normal"));
+}
+
+#[test]
+fn settings_are_written_the_way_the_game_does() {
+    let s = setting("alpha_test").unwrap();
+    let out = material::set_value(BODY, s, "cutout", Some("true")).unwrap();
+    let flat: String = out.split_whitespace().collect();
+    assert!(
+        flat.contains("alpha_test={fragmentProperties={{cutout=true,},},}"),
+        "{out}"
+    );
+    let m = Mtl::parse(out.as_str()).unwrap();
+    assert!(material::value(&m, "alpha_test", "cutout").is_some());
+    // Taking the only value out takes the setting out.
+    let gone = material::set_value(&out, s, "cutout", None).unwrap();
+    assert!(!gone.contains("alpha_test"));
+    let fade = setting("fade_out_range").unwrap();
+    let out = material::set_value(BODY, fade, "fadeOutEndDist", Some("500")).unwrap();
+    assert!(out.contains("vertexProperties"));
+    // A second value joins the first, also in the flat form some mods use.
+    let two = setting("two_sided").unwrap();
+    for src in [
+        BODY.to_string(),
+        BODY.replace("{ { twoSided = true, }, }", "{ twoSided = true }"),
+    ] {
+        let out = material::set_value(&src, two, "flipNormal", Some("true")).unwrap();
+        let m = Mtl::parse(out.as_str()).unwrap();
+        assert!(material::value(&m, "two_sided", "flipNormal").is_some());
+        assert!(material::value(&m, "two_sided", "twoSided").is_some());
+        assert_eq!(out.matches("two_sided").count(), 1);
+    }
+}
+
+#[test]
+fn every_setting_can_be_written_into_a_new_material() {
+    let c = Catalog::default();
+    for t in &c.types {
+        let mut s = material::blank(&t.name);
+        for m in &t.maps {
+            s = material::set_texture(&s, m, "tex/a.dds", &c).unwrap();
+        }
+        for set in SETTINGS.iter().filter(|x| t.takes_setting(x.name)) {
+            for f in set.fields {
+                s = material::set_value(&s, set, f.key, Some("1")).unwrap();
+            }
+        }
+        let m = Mtl::parse(s.as_str()).unwrap();
+        assert_eq!(m.textures().len(), t.maps.len(), "{s}");
+        assert_eq!(material::unused(&m, t), Vec::<String>::new());
+        assert!(t.about().ends_with('.'));
+    }
+}
+
+#[test]
+fn texture_options() {
+    let m = Mtl::parse(BODY).unwrap();
+    assert_eq!(
+        material::texture_option(&m, "map_normal", "redGreen").as_deref(),
+        Some("true")
+    );
+    let out = material::set_texture_option(BODY, "map_normal", "redGreen", None).unwrap();
+    assert!(!out.contains("redGreen"));
+    let c = Catalog::default();
+    let out = material::set_texture(BODY, "map_id", "tex/id.tga", &c).unwrap();
+    let m = Mtl::parse(out.as_str()).unwrap();
+    assert_eq!(
+        material::texture_option(&m, "map_id", "minFilter").as_deref(),
+        Some("\"NEAREST\"")
+    );
+}
+
+#[test]
+fn tf2_layout_is_kept() {
+    let src = r#"function data() return { params = {
+        map_albedo = { fileName = "vehicle/x.dds", type = "TWOD" },
+    }, type = "PHYSICAL" } end"#;
+    let c = Catalog::default();
+    let out = to(src, src, "PHYS_TRANSPARENT");
+    let out = material::set_texture(&out, "map_metal_gloss_ao", "vehicle/m.dds", &c).unwrap();
+    assert_eq!(maps(&out).len(), 2);
+    assert!(!out.contains("fragmentSamplers"));
+}
+
+#[test]
+fn copies_keep_their_textures() {
+    let at = |s: Scope, p: &str| Resolved {
+        scope: s,
+        content_path: p.into(),
+    };
+    let out = material::text_for_copy(
+        BODY,
+        &at(Scope::BaseGame, "vehicle/bus/mat/body.mtl"),
+        &at(Scope::Current, "vehicle/mine/mat/new.mtl"),
+    )
+    .unwrap();
+    assert_eq!(maps(&out)[0].2, "::/vehicle/bus/mat/tex/body_alb.dds");
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("tpf3-material-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn the_games_own_files_win() {
+    let d = temp("game");
+    let r = d.join("game/base/content/rendering");
+    fs::create_dir_all(r.join("properties")).unwrap();
+    fs::create_dir_all(d.join("mod/content/a")).unwrap();
+    let mat = |maps: &str| {
+        format!("function data() return {{ needsTangentVertexAttrib = true, prefix = \"X\", properties = {{ {maps} }}, order = 10 }} end")
+    };
+    fs::write(
+        r.join("physical_op.mat.lua"),
+        mat(r#"{ name = "map_albedo", id = "properties/map_albedo.prop" }, { name = "map_op_1", id = "x" }, { name = "texcoord_scale", id = "x" }"#),
+    )
+    .unwrap();
+    fs::write(
+        r.join("phys_transparent_new.mat.lua"),
+        mat(r#"{ name = "map_albedo_opacity", id = "x" }"#),
+    )
+    .unwrap();
+    fs::write(
+        r.join("properties/map_op_1.prop.lua"),
+        "function data() return { params = { { id = \"operationOneTex\", type = \"SAMPLER\" } } } end",
+    )
+    .unwrap();
+    // Learned from a material, as no property file names it.
+    fs::write(
+        d.join("mod/content/a/b.mtl"),
+        r#"function data() return { params = { map_lgt = { fragmentSamplers = { lightTex = { fileName = "l.dds" } } } }, type = "X" } end"#,
+    )
+    .unwrap();
+    let mut ws = Workspace::new(d.join("mod"));
+    assert!(ws.set_game_dir(&d.join("game")));
+    let c = Catalog::load(&ws);
+    assert_eq!(c.from_game, 2);
+    let op: &TypeInfo = c.get("PHYSICAL_OP").unwrap();
+    assert_eq!(op.maps, ["map_albedo", "map_op_1"]);
+    assert!(op.takes_setting("texcoord_scale") && !op.takes_setting("operation_1"));
+    assert_eq!(op.needs_tangent, Some(true));
+    assert_eq!(
+        c.get("PHYS_TRANSPARENT_NEW").unwrap().group,
+        Group::SeeThrough
+    );
+    assert_eq!(
+        c.sampler("map_op_1"),
+        ("operationOneTex".into(), Known::Yes)
+    );
+    assert_eq!(c.sampler("map_lgt"), ("lightTex".into(), Known::Yes));
+    assert_eq!(
+        c.sampler("map_dirt_normal"),
+        ("dirtNormalTex".into(), Known::Guess)
+    );
+    let _ = fs::remove_dir_all(&d);
+}

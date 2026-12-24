@@ -66,6 +66,31 @@ Download `TPF3-Model-Editor.exe` from the Releases page and run it; see the
 
 To build the `.exe` yourself: `packaging/windows/build-exe.sh model-editor` in Git Bash.
 
+## Staging areas
+
+Tools → Staging areas, or Ctrl+Shift+G (`tpf3-model-editor --staging` opens it directly).
+For when you work in a staging area of your own (such as `~/Documents/tpf3/staging_area`)
+and the game reads another: `<steam>/userdata/<account>/3493540/local/staging_area`. The
+game's is found by itself, in Flatpak Steam too; **Change…** or Settings sets it by hand.
+
+![The Staging areas window](docs/screenshots/staging-areas.png)
+
+- The list shows every mod in either folder, and which copy is newer.
+- **Newest of each file** copies each file from where it was saved last to the other
+  folder. **Yours to the game's** and **The game's to yours** go one way, and can remove
+  files the other copy doesn't have. The list beside each file changes what happens to it.
+- A file that's only in the game's copy stays there unless you say otherwise, since you
+  may have renamed or deleted yours. Files in `_metadata/` are copied to yours.
+- `_metadata/mod.io_fileid.txt`, which the game writes after the first upload, is never
+  replaced or removed unless you pick that for the file itself. Without it, the next
+  upload would make a second mod.io entry.
+- **Update all** does *Newest of each file* for every mod that's in both.
+- Replaced and removed files are kept in `~/.local/state/tpf3-model-editor/backups/`.
+  Files and folders whose name starts with a dot are left out.
+
+The Mods panel lists the game's staging area as its own group. Right-click a mod in either
+staging area to compare it with the other.
+
 ## First start
 
 The first start after installing plays a short animation (any key or click skips it),
@@ -541,6 +566,35 @@ upside down, tick **Store the texture upside down**.
 
 ![Placing a decal](docs/screenshots/decals.png)
 
+### Material types
+
+**Materials…** by the model's name, **Tools › Materials…** (Ctrl+Shift+T) or
+**Change type and settings…** on a selected material opens the Materials panel.
+
+![The Materials panel](docs/screenshots/materials.png)
+
+- **Change a material** picks any type the docs list, grouped as solid, glass, lit,
+  skinned and other, with a sentence on what each is. The colour texture moves to the
+  slot the new type reads (`map_albedo` for solid types, `map_albedo_opacity` for
+  see-through ones), what the new type doesn't use is taken out, and trying one type
+  after another brings it back. The panel says when a type needs something the meshes
+  don't have, such as a second UV set, and how many other models share the material.
+- **New material** starts from one of the model's materials or from nothing, and goes on
+  the parts you tick, in every LOD. This is also how to change a material that belongs to
+  the game or another mod: make a copy.
+- **Textures** lists the slots of the type. **Choose…** opens the texture browser;
+  **Plain one** makes a new texture in a neutral colour.
+- **Settings** covers the parameters in the docs: transparency, lighting, two-sided,
+  recolouring, dirt and rust, overlays, window light, glow, tint, layering, fading and
+  moving textures. Anything else in the file is kept as it is.
+
+Nothing is written until you save, and Undo is in the status bar.
+
+Which textures a type takes comes from the wiki's tables. With the game folder set, the
+editor reads the game's own list instead (`base/content/rendering/*.mat.lua`), and the
+names of the samplers inside each map, which the docs give for only five of them. A name
+it finds nowhere is made up after the pattern of the others, and the panel says so.
+
 ### Copying and renaming models and materials
 
 Right-click a model in the Models list, or a material of the open model, and pick
@@ -640,8 +694,7 @@ and save at once:
 - **Bounding box**: the `boundingInfo` numbers, and **Recalculate**, which measures
   every mesh of every LOD (and, ticked by default, the lights);
 - **Nodes**: a node's transform as move / rotate / scale;
-- **Materials**: draw `order` and the material type (listing the maps the new
-  type probably won't use);
+- Materials have a panel of their own, see [Material types](#material-types).
 - **Store group**: `groupFileName`, and **Make a menu model for a new group**, which
   copies the model to `<name>_group.mdl`, sets the copy to never be sold
   (`multipleUnitOnly = true`, no `groupFileName`) and points this model at it.
@@ -692,6 +745,33 @@ and taking a fused piece out of another model.
 ![Removing headlights](docs/screenshots/parts-remove.png)
 ![Adding a part from another model](docs/screenshots/parts-add.png)
 
+### Sound sets
+
+**Tools → Sound sets…** (Ctrl+Shift+S) edits what a vehicle sounds like. A sound set is
+a `.snd.lua` file that says which sounds play and when; a model names its set in
+`metadata.soundConfig.soundSet`. The list on the left has the sets of the open mod, of
+the other mods and of the game, and marks the one the open model uses.
+
+- **Copy into this mod…** copies a set of the game or of another mod, so that it can be
+  changed. It plays the original's sound files until you choose others.
+- **New sound set…** starts an empty one.
+- **Use on this model** writes the set's name into the open `.mdl`.
+- **Add a sound** adds a loop, an event (horn, doors and so on), brakes, wheel squeal,
+  rail joints, or one of the game's ready-made engines. Each sound opens to show its
+  sound files, reference distance, and what its volume and pitch follow. Volume and pitch
+  curves are edited by dragging their points or typing the numbers.
+- **Choose…** takes a WAV, OGG, MP3, FLAC or AIFF file into the mod, converted to what the
+  game needs: WAV, mono, 16 bit, 48,000 Hz.
+- **Play** plays one sound file. **Test drive** plays the loops together as the vehicle
+  pulls away, runs and slows down. It is the editor's own estimate, without brakes,
+  squeal, rail joints, ready-made engines or scripts.
+
+**Save** rewrites only the sounds that changed, and backs the old file up first. Sounds
+added by code the editor doesn't know, such as a loop, are kept but not listed. A set not
+built with the game's `soundsetutil.lua` can only be opened in a text editor.
+
+![The Sound sets window](docs/screenshots/sound-sets.png)
+
 ### Mod details (name, description, creators)
 
 **Mod details…** above the Models list (or right-click a mod in the Mods list,
@@ -723,6 +803,8 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - animations (`.ani` files and inline keyframes) have as many times as matrices,
   at least one keyframe, and start at 0;
 - the bounding box encloses the lights;
+- a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
+  48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);
 - `mod.json` doesn't set `severityRemove` to `"None"` for a mod that adds models,
   and a texture-only mod is told about `"cosmetic": true`.
@@ -740,22 +822,42 @@ can be changed in Settings → Keyboard shortcuts.
 | Command menu | Ctrl+K |
 | Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
 | Copy / rename model or material | Ctrl+D / F2 |
+| Materials | Ctrl+Shift+T |
 | Mod Hub mods | Ctrl+Shift+M |
+| Staging areas | Ctrl+Shift+G |
 | Livery Wizard | Ctrl+L |
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
 | Recess Cutter | Ctrl+Shift+W |
+| Sound sets | Ctrl+Shift+S |
 | Validate | F5 |
 | Problems list | Ctrl+J |
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 
-Settings (game folder, mods folders, Mod Hub folders, your name, art app, shortcuts) are saved to
+Settings (game folder, mods folders, Mod Hub folders, both staging areas, your name, art app, shortcuts) are saved to
 `~/.config/tpf3-model-editor/config.json`. The game folder is found automatically in
 the usual Steam locations, including Flatpak Steam.
 
 If the editor crashed last time, a banner shows the crash log's path with an
-**Open log** button.
+**Open log** button and **Report it…**, which puts the log in a bug report.
+
+## Reporting a bug
+
+Help → Report a bug (`tpf3-model-editor --report-bug` opens it directly) writes a bug
+report, or an idea, for this project's
+[GitHub issues](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/issues).
+Give it a title and say what went wrong. The editor adds its version, your system's
+details and, if you leave them switched on, the last things you did and the crash log.
+
+![The Report a bug window](docs/screenshots/report-bug.png)
+
+- The right side shows the whole report. GitHub issues are public, so home folders,
+  user names in paths and Steam account numbers are taken out of it.
+- **Continue on GitHub** opens the new issue page with the report filled in. Nothing is
+  posted until you press **Create** there, and the editor itself sends nothing. A report
+  too long for a web address is copied instead, to paste on that page.
+- Posting needs a GitHub account. Without one, **Copy the report** and send it another way.
 
 ## Command line
 
@@ -790,8 +892,8 @@ model-editor/
   crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs), pantographs (panto.rs)
-  crates/crashlog/      verbose crash logs
+                        adding model parts (parts.rs), pantographs (panto.rs), sound sets (soundset.rs)
+                        and sound files (audio.rs)
   crates/tpf3me/         command-line tool
   crates/editor/        the window (egui), Livery Wizard screens, 3D preview (OpenGL)
   flatpak/              Flatpak manifest, desktop entry, icon, build script

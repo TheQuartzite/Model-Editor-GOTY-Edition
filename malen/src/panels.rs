@@ -30,7 +30,7 @@ impl MalenApp {
             let menus = ui.cursor().min;
             ui.menu_button("File", |ui| {
                 if ui.add(egui::Button::new("New…").shortcut_text("Ctrl+N")).clicked() {
-                    self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+                    self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
                 }
                 if ui.add(egui::Button::new("Open…").shortcut_text("Ctrl+O")).clicked() {
                     self.open_dialog();
@@ -85,11 +85,10 @@ impl MalenApp {
                 if ui.add_enabled(has_doc, egui::Button::new("Copy Merged").shortcut_text("Ctrl+Shift+C")).clicked() {
                     self.copy(true);
                 }
-                let can_paste = self.clipboard.is_some();
-                if ui.add_enabled(can_paste, egui::Button::new("Paste Into New Layer").shortcut_text("Ctrl+V")).clicked() {
+                if ui.add(egui::Button::new("Paste Into New Layer").shortcut_text("Ctrl+V")).clicked() {
                     self.paste_new_layer();
                 }
-                if ui.add_enabled(can_paste, egui::Button::new("Paste Into New Image").shortcut_text("Ctrl+Alt+V")).clicked() {
+                if ui.add(egui::Button::new("Paste Into New Image").shortcut_text("Ctrl+Alt+V")).clicked() {
                     self.paste_new_image();
                 }
                 ui.separator();
@@ -275,6 +274,10 @@ impl MalenApp {
                     self.show_welcome();
                     ui.close();
                 }
+                if ui.button("Report a Bug…").clicked() {
+                    self.open_bug_report(false);
+                    ui.close();
+                }
                 match self.menu_entry.clone() {
                     MenuEntry::NotAppImage => {}
                     MenuEntry::Missing => {
@@ -377,7 +380,7 @@ impl MalenApp {
                 .on_hover_text("New image (Ctrl+N)")
                 .clicked()
             {
-                self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+                self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
             }
             if theme::button(ui, "Open")
                 .on_hover_text("Open (Ctrl+O)")
@@ -1024,7 +1027,7 @@ impl MalenApp {
                             self.open_dialog();
                         }
                         if theme::button(ui, "New…").clicked() {
-                            self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+                            self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
                         }
                     });
                 });

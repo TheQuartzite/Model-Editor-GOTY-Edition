@@ -1,0 +1,13 @@
+[package]
+name = "crashlog"
+version = "0.1.0"
+description = "Verbose crash logs for both apps: backtrace, recent actions, open files, system details"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+platform = { path = "../platform" }
+
+[dev-dependencies]
+tempfile = "3"

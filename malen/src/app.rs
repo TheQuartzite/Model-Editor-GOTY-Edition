@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use blueprint as theme;
+use bug_report::{BugReport, ReportEvent};
 use eframe::egui::{self, Key, Modifiers};
 use image::RgbaImage;
 
 use crate::adjust::{self, Adjustment, ChannelOp};
 use crate::canvas::Drag;
+use crate::clipboard::Clipboard;
 use crate::desktop;
 use crate::dialogs::Dialog;
 use crate::doc::{ChannelView, Doc};
@@ -27,7 +29,7 @@ pub struct MalenApp {
     pub settings: Settings,
     pub dialog: Option<Dialog>,
     pub drag: Option<Drag>,
-    pub clipboard: Option<RgbaImage>,
+    pub clipboard: Clipboard,
     /// The V key was seen going down (see `paste_pressed`).
     v_seen: bool,
     pub status: Option<(String, f64)>,
@@ -59,6 +61,10 @@ pub struct MalenApp {
     /// The first-start animation and pages, while they show.
     pub first_start: Option<FirstStart>,
     tour: Option<Tour>,
+    /// The log of a crash not yet told about.
+    crash_banner: Option<PathBuf>,
+    /// The Report a bug window, and whether it's open. Closed, it keeps what was typed.
+    bug_report: Option<(BugReport, bool)>,
 }
 
 impl MalenApp {
@@ -80,7 +86,9 @@ impl MalenApp {
             font_filter: String::new(),
             font_samples: Default::default(),
             shift: false,
-            clipboard: None,
+            clipboard: Default::default(),
+            crash_banner: None,
+            bug_report: None,
             v_seen: false,
             status: None,
             checker: None,
@@ -107,6 +115,8 @@ impl MalenApp {
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             crate::wrap::gpu::Gpu::install(rs);
         }
+        app.crash_banner = crashlog::latest_crash_log(Some(&crate::crash_log_dir()))
+            .filter(|p| app.settings.last_seen_crash.as_ref() != Some(p) && is_new_log(p));
         app.menu_banner =
             app.menu_entry == desktop::MenuEntry::Missing && !app.settings.app_menu_declined;
         // Started with a texture to open: get to it, and leave the welcome for the
@@ -168,7 +178,7 @@ impl MalenApp {
             }
             match w.then {
                 Some(welcome::Then::NewImage) => {
-                    self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+                    self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
                 }
                 Some(welcome::Then::Open) => self.open_dialog(),
                 None => {}
@@ -195,6 +205,7 @@ impl MalenApp {
 
     pub fn error(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
+        crashlog::action(format!("error: {msg}"));
         eprintln!("malen: {msg}");
         self.dialog = Some(Dialog::Message {
             title: "Something went wrong".into(),
@@ -220,6 +231,7 @@ impl MalenApp {
                 .min(doc.state.layers.len().saturating_sub(1));
             doc.redraw_all();
             doc.commit(name);
+            crashlog::action(format!("edit: {name}"));
         }
     }
 
@@ -271,6 +283,7 @@ impl MalenApp {
             self.current = i;
             return;
         }
+        crashlog::action(format!("open {}", path.display()));
         match io::load(path) {
             Ok(loaded) => {
                 let mut doc = Doc::new(loaded.state, file_name(path), "Open Image");
@@ -398,6 +411,7 @@ impl MalenApp {
         let Some(doc) = self.docs.get_mut(idx) else {
             return;
         };
+        crashlog::action(format!("save {}", path.display()));
         let flattened = !kind.keeps_layers() && doc.state.layers.len() > 1;
         match io::save(path, kind, &doc.state, &opts, &doc.labels) {
             Ok(()) => {
@@ -521,13 +535,14 @@ impl MalenApp {
                 p.0[3] = ((p.0[3] as u32 * k) / 255) as u8;
             }
         }
-        self.clipboard = Some(out);
+        crashlog::action(format!("copy {} x {}", out.width(), out.height()));
+        self.clipboard.set(out);
         true
     }
 
     pub fn paste_new_layer(&mut self) {
-        let Some(clip) = self.clipboard.clone() else {
-            self.notify("Nothing copied yet");
+        let Some(clip) = self.clipboard.get() else {
+            self.notify(NO_IMAGE);
             return;
         };
         let Some(doc) = self.doc() else {
@@ -544,7 +559,7 @@ impl MalenApp {
             .map_or((0, 0), |b| (b.0, b.1));
         self.edit("Paste", |st| {
             let mut img = RgbaImage::new(w, h);
-            image::imageops::replace(&mut img, &clip, px as i64, py as i64);
+            image::imageops::replace(&mut img, &*clip, px as i64, py as i64);
             let at = st.active + 1;
             st.layers.insert(at, Layer::new("Pasted", img));
             st.active = at;
@@ -558,14 +573,17 @@ impl MalenApp {
             )));
         });
         self.settings.tool = Tool::MoveSelected;
+        if clip.width() > w || clip.height() > h {
+            self.notify("The pasted image is larger than this one, so its edges were cut off. Paste Into New Image keeps all of it.");
+        }
     }
 
     pub fn paste_new_image(&mut self) {
-        let Some(clip) = self.clipboard.clone() else {
-            self.notify("Nothing copied yet");
+        let Some(clip) = self.clipboard.get() else {
+            self.notify(NO_IMAGE);
             return;
         };
-        let st = DocState::new(Layer::new("Background", clip));
+        let st = DocState::new(Layer::new("Background", (*clip).clone()));
         let n = self.docs.len() + 1;
         self.docs
             .push(Doc::new(st, format!("Pasted {n}"), "Paste Into New Image"));
@@ -836,9 +854,9 @@ impl MalenApp {
 
     /// Whether Ctrl+V was pressed. egui turns the plain copy, cut and paste
     /// keys into events of their own, and sends nothing at all for a paste
-    /// when the system clipboard has nothing it can read. Malen's copied
-    /// pixels aren't on that clipboard, so a V that is let go without having
-    /// been seen going down counts as well.
+    /// when the system clipboard has nothing it can read. Malen's own copy may
+    /// still be there then, so a V that is let go without having been seen
+    /// going down counts as well.
     fn paste_pressed(&mut self, ctx: &egui::Context) -> bool {
         let mut paste = false;
         ctx.input(|i| {
@@ -890,7 +908,7 @@ impl MalenApp {
             self.open_dialog();
         }
         if k(cmd, Key::N) {
-            self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.as_ref()));
+            self.dialog = Some(Dialog::new_image(&self.settings, self.clipboard.get().as_deref()));
         }
         if k(cs, Key::W) {
             self.toggle_wrap();
@@ -910,6 +928,14 @@ impl MalenApp {
                 self.undo();
             }
         }
+        // Without an image open, a paste makes a new one.
+        if k(cs, Key::V) {
+            self.paste_new_layer();
+        } else if k(cmd | Modifiers::ALT, Key::V) {
+            self.paste_new_image();
+        } else if paste && !in_box {
+            self.paste_new_layer();
+        }
         if self.doc().is_none() {
             return;
         }
@@ -920,13 +946,6 @@ impl MalenApp {
         }
         if !in_box && happened(egui::Event::Cut) && self.copy(false) {
             self.erase_selection();
-        }
-        if k(cs, Key::V) {
-            self.paste_new_layer();
-        } else if k(cmd | Modifiers::ALT, Key::V) {
-            self.paste_new_image();
-        } else if paste && !in_box && self.clipboard.is_some() {
-            self.paste_new_layer();
         }
         if !in_box && k(cmd, Key::A) {
             self.select_all();
@@ -1212,6 +1231,64 @@ impl MalenApp {
         }
     }
 
+    pub fn open_bug_report(&mut self, about_crash: bool) {
+        self.place_pending();
+        match self.bug_report.as_mut() {
+            Some((r, open)) => {
+                r.reopen(about_crash);
+                *open = true;
+            }
+            None => {
+                let app = bug_report::App {
+                    name: "Malen.org",
+                    version: env!("CARGO_PKG_VERSION"),
+                    crashes: crate::crash_log_dir(),
+                    sent_by: "report a bug",
+                };
+                self.bug_report = Some((BugReport::new(app, about_crash), true));
+            }
+        }
+    }
+
+    fn bug_report_window(&mut self, ctx: &egui::Context) {
+        let Some((r, open)) = self.bug_report.as_mut().filter(|(_, open)| *open) else {
+            return;
+        };
+        match r.show(ctx) {
+            ReportEvent::None => {}
+            ReportEvent::Close => *open = false,
+            ReportEvent::CrashReported(log) => self.crash_seen(log),
+        }
+    }
+
+    fn crash_seen(&mut self, log: PathBuf) {
+        self.settings.last_seen_crash = Some(log);
+        self.crash_banner = None;
+    }
+
+    fn crash_banner_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(log) = self.crash_banner.clone() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                theme::p().warn,
+                "Malen.org crashed last time. A detailed log was saved.",
+            );
+            theme::button_group(ui, |ui| {
+                if theme::button(ui, "Report it…").clicked() {
+                    self.open_bug_report(true);
+                }
+                if theme::button(ui, "Open log").clicked() {
+                    platform::open(&log);
+                }
+                if theme::button(ui, "Dismiss").clicked() {
+                    self.crash_seen(log);
+                }
+            });
+        });
+    }
+
     fn window_title(&self) -> String {
         match self.doc() {
             Some(d) => format!("{} - Malen.org", d.title()),
@@ -1243,6 +1320,11 @@ impl eframe::App for MalenApp {
         egui::Panel::top("toolbar")
             .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ui, |ui| self.toolbar(ui));
+        if self.crash_banner.is_some() {
+            egui::Panel::top("crash_banner")
+                .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
+                .show(ui, |ui| self.crash_banner_ui(ui));
+        }
         if self.menu_banner {
             egui::Panel::top("menu_banner")
                 .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(10, 6)))
@@ -1287,6 +1369,7 @@ impl eframe::App for MalenApp {
             .show(ui, |ui| self.central(ui));
         tour::mark(&ctx, "canvas", r.response.rect);
 
+        self.bug_report_window(&ctx);
         self.show_dialog(&ctx);
         // A question about closing comes before the tour.
         if self.dialog.is_none()
@@ -1308,6 +1391,15 @@ impl eframe::App for MalenApp {
         self.settings.mods_selected = self.mods.selected.clone();
         eframe::set_value(storage, "settings", &self.settings);
     }
+}
+
+const NO_IMAGE: &str = "There is no copied image to paste";
+
+/// Whether a crash log is from 0.6.7 or later (`crash-<date>-<time>-<ms>.log`). Older
+/// ones may be months old, so they aren't brought up.
+fn is_new_log(p: &Path) -> bool {
+    p.file_name()
+        .is_some_and(|n| n.to_string_lossy().matches('-').count() == 3)
 }
 
 pub fn file_name(p: &Path) -> String {

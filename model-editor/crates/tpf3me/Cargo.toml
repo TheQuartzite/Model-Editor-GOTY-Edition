@@ -12,5 +12,5 @@ path = "src/main.rs"
 [dependencies]
 platform = { path = "../../../shared/platform" }
 tpf3-formats = { path = "../tpf3-formats" }
-crashlog = { path = "../crashlog" }
+crashlog = { path = "../../../shared/crashlog" }
 clap.workspace = true

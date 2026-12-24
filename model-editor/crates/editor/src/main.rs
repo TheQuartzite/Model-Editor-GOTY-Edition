@@ -7,7 +7,6 @@
 
 mod app;
 mod art_app;
-mod bug_report;
 mod commands;
 mod config;
 mod decals;

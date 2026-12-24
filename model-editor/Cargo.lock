@@ -251,6 +251,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bug-report"
+version = "0.1.0"
+dependencies = [
+ "blueprint",
+ "crashlog",
+ "egui",
+ "platform",
+ "regex-lite",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -549,10 +560,9 @@ dependencies = [
 
 [[package]]
 name = "crashlog"
-version = "0.5.41"
+version = "0.1.0"
 dependencies = [
  "platform",
- "tempfile",
 ]
 
 [[package]]
@@ -3150,6 +3160,7 @@ version = "0.5.41"
 dependencies = [
  "ab_glyph",
  "blueprint",
+ "bug-report",
  "crashlog",
  "desktop-entry",
  "eframe",

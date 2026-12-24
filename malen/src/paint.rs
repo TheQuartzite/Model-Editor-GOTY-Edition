@@ -6,6 +6,7 @@
 //! stroke never build up darker than the brush colour (like Paint.NET).
 
 use image::RgbaImage;
+use rayon::prelude::*;
 
 use crate::document::{lerp_px, paint_over};
 use crate::selection::Mask;
@@ -205,15 +206,27 @@ impl Stroke {
     }
 }
 
+/// Change every pixel, on all processor cores. `f` gets its index and value.
+fn each_pixel(layer: &mut RgbaImage, f: impl Fn(usize, [u8; 4]) -> [u8; 4] + Sync) {
+    let row = (layer.width() as usize).max(1);
+    let bytes: &mut [u8] = layer.as_mut();
+    bytes
+        .par_chunks_mut(row * 4)
+        .enumerate()
+        .for_each(|(y, line)| {
+            for (x, p) in line.chunks_exact_mut(4).enumerate() {
+                let new = f(y * row + x, [p[0], p[1], p[2], p[3]]);
+                p.copy_from_slice(&new);
+            }
+        });
+}
+
 /// Fill the masked area of `layer` with `ink` (bucket fill, fill selection).
 pub fn fill_mask(layer: &mut RgbaImage, mask: &Mask, sel: Option<&Mask>, ink: Ink) {
-    for (i, p) in layer.pixels_mut().enumerate() {
+    each_pixel(layer, |i, p| {
         let k = mask.data[i] as f32 / 255.0 * sel.map_or(1.0, |m| m.data[i] as f32 / 255.0);
-        if k <= 0.0 {
-            continue;
-        }
-        p.0 = ink.apply(p.0, k);
-    }
+        if k > 0.0 { ink.apply(p, k) } else { p }
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -263,12 +276,11 @@ pub fn gradient(
     let len2 = (dx * dx + dy * dy).max(1e-6);
     let len = len2.sqrt();
     let w = layer.width();
-    for (i, p) in layer.pixels_mut().enumerate() {
+    each_pixel(layer, |i, _| {
         let k = sel.map_or(1.0, |m| m.data[i] as f32 / 255.0);
         let base = before.as_raw()[i * 4..i * 4 + 4].try_into().unwrap();
         if k <= 0.0 {
-            p.0 = base;
-            continue;
+            return base;
         }
         let x = (i as u32 % w) as f32 + 0.5;
         let y = (i as u32 / w) as f32 + 0.5;
@@ -294,8 +306,8 @@ pub fn gradient(
                 q
             }
         };
-        p.0 = if k >= 1.0 { new } else { lerp_px(base, new, k) };
-    }
+        if k >= 1.0 { new } else { lerp_px(base, new, k) }
+    });
 }
 
 #[cfg(test)]

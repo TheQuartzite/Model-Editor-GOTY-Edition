@@ -1171,7 +1171,9 @@ if theme::button(ui, "Resume").clicked() {
                         if r.issues.is_empty() {
                             ui.colored_label(theme::p().ok, "No problems found.");
                         }
-                        for i in &r.issues {
+                        let at = self.validated_at;
+                        theme::visible_uneven_rows(ui, "problems", at, r.issues.len(), |ui, i| {
+                            let i = &r.issues[i];
                             let (label, col) = match i.severity {
                                 Severity::Error => ("ERROR", theme::p().err),
                                 Severity::Warning => ("WARN ", theme::p().warn),
@@ -1194,7 +1196,7 @@ if theme::button(ui, "Resume").clicked() {
                                     ui.weak(format!("Fix: {h}"));
                                 }
                             });
-                        }
+                        });
                     });
             });
         tour::mark(ui.ctx(), "problems", panel.response.rect);
@@ -2204,16 +2206,9 @@ if theme::button(ui, "Rename…")
             }
         }
         theme::section_label(ui, &format!("Materials ({})", uniq.len()));
-        // Which materials are loose files of this mod, so they can be copied or renamed.
-        let files: Vec<Option<PathBuf>> = uniq
-            .iter()
-            .map(|(p, _)| {
-                self.material_file(p)
-                    .filter(|f| editable && fileops::source_of(&self.ws, f).is_ok())
-            })
-            .collect();
         theme::list_begin(ui, "materials");
-        for ((path, uses), file) in uniq.iter().zip(&files) {
+        let mut clicked = None;
+        for (path, uses) in &uniq {
             let name = path.rsplit('/').next().unwrap_or(path);
             ui.horizontal(|ui| {
                 let sel = Selection::Material(path.clone());
@@ -2227,6 +2222,11 @@ if theme::button(ui, "Rename…")
                 );
                 if editable {
                     theme::context_menu(&r, |ui| {
+                        // Only looked up while the menu is open: finding a file can
+                        // mean going through archives, too slow for every frame.
+                        let file = self
+                            .material_file(path)
+                            .filter(|f| fileops::source_of(&self.ws, f).is_ok());
                         if file.is_none() {
                             theme::menu_note(ui, "This material isn't a loose file of this mod.");
                             return;
@@ -2249,13 +2249,7 @@ if theme::button(ui, "Rename…")
                 }
                 if r.clicked() {
                     // Clicking the selected one again lets go of it.
-                    self.selection = if self.selection == sel {
-                        Selection::None
-                    } else {
-                        sel
-                    };
-                    self.selected_texture = None;
-                    self.tex_browser = None;
+                    clicked = Some(if here { Selection::None } else { sel });
                 }
                 ui.label(
                     RichText::new(format!("{uses} part{}", if *uses == 1 { "" } else { "s" }))
@@ -2263,6 +2257,12 @@ if theme::button(ui, "Rename…")
                         .color(theme::p().muted),
                 );
             });
+        }
+
+        if let Some(sel) = clicked {
+            self.selection = sel;
+            self.selected_texture = None;
+            self.tex_browser = None;
         }
 
         // Meshes: folded away, one line each, for finding a specific part.

@@ -18,6 +18,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -33,6 +34,11 @@ pub fn cache_dir() -> PathBuf {
 /// Where the archives of `content_root` are unpacked to. The folder mirrors
 /// `content_root`, so a content path joins onto it just like onto the real one.
 pub fn shadow_root(content_root: &Path) -> PathBuf {
+    shadow_root_in(&cache_dir(), content_root)
+}
+
+/// [`shadow_root`] with the [`cache_dir`] already known, for many roots at once.
+pub(crate) fn shadow_root_in(cache: &Path, content_root: &Path) -> PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     content_root.hash(&mut h);
     // A readable hint first (the mod's folder name), then the hash for uniqueness.
@@ -51,14 +57,15 @@ pub fn shadow_root(content_root: &Path) -> PathBuf {
         })
         .take(40)
         .collect();
-    cache_dir().join(format!("{hint}-{:016x}", h.finish()))
+    cache.join(format!("{hint}-{:016x}", h.finish()))
 }
 
 /// What one archive holds.
 struct Listing {
     stamp: (Option<SystemTime>, u64),
-    /// Entry names (files only), `/`-separated.
-    files: BTreeSet<String>,
+    /// Entry names (files only), `/`-separated. `None` if the archive can't be
+    /// read: finding that out can mean reading all of it, so it's remembered too.
+    files: Option<BTreeSet<String>>,
 }
 
 fn stamp(p: &Path) -> (Option<SystemTime>, u64) {
@@ -78,22 +85,34 @@ fn listing(zip: &Path) -> Option<Arc<Listing>> {
     let st = stamp(zip);
     if let Some(l) = listings().lock().unwrap().get(zip) {
         if l.stamp == st {
-            return Some(l.clone());
+            return l.files.is_some().then(|| l.clone());
         }
     }
     let file = fs::File::open(zip).ok()?;
-    let ar = zip::ZipArchive::new(io::BufReader::new(file)).ok()?;
-    let files = ar
-        .file_names()
-        .filter(|n| !n.ends_with('/'))
-        .map(|n| n.replace('\\', "/"))
-        .collect();
+    let files = zip::ZipArchive::new(io::BufReader::new(file))
+        .ok()
+        .map(|ar| {
+            ar.file_names()
+                .filter(|n| !n.ends_with('/'))
+                .map(|n| n.replace('\\', "/"))
+                .collect()
+        });
     let l = Arc::new(Listing { stamp: st, files });
     listings()
         .lock()
         .unwrap()
         .insert(zip.to_path_buf(), l.clone());
-    Some(l)
+    l.files.is_some().then_some(l)
+}
+
+impl Listing {
+    fn files(&self) -> impl Iterator<Item = &String> {
+        self.files.iter().flatten()
+    }
+
+    fn holds(&self, entry: &str) -> bool {
+        self.files.as_ref().is_some_and(|f| f.contains(entry))
+    }
 }
 
 /// `.zip` files directly inside `dir`, sorted.
@@ -136,8 +155,7 @@ pub fn find_entry(content_root: &Path, content_path: &str) -> Option<(PathBuf, S
         .find_map(|(zip, prefix)| {
             let entry = content_path.strip_prefix(&prefix)?;
             listing(&zip)?
-                .files
-                .contains(entry)
+                .holds(entry)
                 .then(|| (zip, entry.to_string()))
         })
 }
@@ -179,8 +197,7 @@ pub fn packed_files(content_root: &Path, prefix: &str) -> Vec<String> {
         for zip in zips_in(&dir) {
             if let Some(l) = listing(&zip) {
                 out.extend(
-                    l.files
-                        .iter()
+                    l.files()
                         .map(|e| format!("{rel_slash}{e}"))
                         .filter(|p| p.starts_with(prefix)),
                 );
@@ -226,7 +243,7 @@ pub fn each_file(
         }
         for zip in zips_in(&dir) {
             let any =
-                listing(&zip).is_some_and(|l| l.files.iter().any(|e| wanted(&format!("{rel}{e}"))));
+                listing(&zip).is_some_and(|l| l.files().any(|e| wanted(&format!("{rel}{e}"))));
             if !any {
                 continue;
             }
@@ -257,24 +274,39 @@ pub fn each_file(
     true
 }
 
-fn unpack_lock() -> &'static Mutex<()> {
-    static L: OnceLock<Mutex<()>> = OnceLock::new();
-    L.get_or_init(Default::default)
+/// What this run of the editor did with an archive.
+#[derive(Default)]
+struct Unpacked {
+    /// The archive's stamp when it was unpacked.
+    stamp: Option<String>,
+    /// Entries that couldn't be unpacked, by the file they'd have become.
+    failed: HashMap<PathBuf, String>,
 }
 
-/// Entries that couldn't be unpacked since the editor started, by the file they'd
-/// have become. Keeps a damaged archive from being unpacked again for every file.
-fn failures() -> &'static Mutex<HashMap<PathBuf, String>> {
-    static F: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
-    F.get_or_init(Default::default)
+/// One lock per archive, so that unpacking one never waits for another.
+fn unpacked(zip: &Path) -> Arc<Mutex<Unpacked>> {
+    static U: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<Unpacked>>>>> = OnceLock::new();
+    U.get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(zip.to_path_buf())
+        .or_default()
+        .clone()
 }
+
+/// The first line of the marker of an archive some of whose entries didn't come
+/// out. They're tried again once each time the editor runs.
+const INCOMPLETE: &str = "incomplete ";
 
 /// Unpack `zip` (which sits somewhere below `content_root`) into the shadow
-/// folder. Nothing is done if it already was, hasn't changed since, and `wanted`
-/// (one of its files) is still there. An entry that can't be unpacked is noted in
-/// [`failures`] and doesn't stop the others.
-fn unpack(content_root: &Path, zip: &Path, wanted: &Path) -> io::Result<()> {
-    let _g = unpack_lock().lock().unwrap();
+/// folder, unless it already was, hasn't changed since, and `wanted` (one of its
+/// files) is still there. Returns why `wanted` couldn't be unpacked, if so.
+///
+/// Files that are there already are left alone. The preview reloads when a file it
+/// read changes, so writing them again would make it reload for ever.
+fn unpack(content_root: &Path, zip: &Path, wanted: &Path) -> Result<(), String> {
+    let state = unpacked(zip);
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     let rel_dir = zip
         .parent()
         .and_then(|d| d.strip_prefix(content_root).ok())
@@ -296,54 +328,109 @@ fn unpack(content_root: &Path, zip: &Path, wanted: &Path) -> io::Result<()> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
+    let this_run = state.stamp.as_ref() == Some(&want);
+    if this_run {
+        if let Some(why) = state.failed.get(wanted) {
+            return Err(why.clone());
+        }
+    }
+    let there = fs::read_to_string(&marker).unwrap_or_default();
+    let complete = there == want;
+    let incomplete = there.strip_prefix(INCOMPLETE) == Some(&want);
     // The file is checked too: cleaning tools empty cache folders but may leave
     // the hidden marker behind.
-    if wanted.is_file() && fs::read_to_string(&marker).is_ok_and(|s| s == want) {
+    if wanted.is_file() && (complete || this_run) {
         return Ok(());
     }
-    if failures().lock().unwrap().contains_key(wanted) {
-        return Ok(());
+
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    // With this stamp, whatever is in the folder came from this very archive.
+    let keep = complete || incomplete || this_run;
+    let failed = unpack_entries(zip, &target, keep, threads).map_err(|e| e.to_string())?;
+    state.failed = failed;
+    if !wanted.is_file() {
+        state
+            .failed
+            .entry(wanted.to_path_buf())
+            .or_insert_with(|| "the file didn't come out".into());
     }
-    let file = fs::File::open(zip)?;
-    let mut ar = zip::ZipArchive::new(io::BufReader::new(file)).map_err(io::Error::other)?;
-    let mut all_fine = true;
-    for i in 0..ar.len() {
-        if let Err(e) = unpack_entry(&mut ar, i, &target) {
-            all_fine = false;
-            let name = ar.name_for_index(i).unwrap_or_default();
-            failures()
+    state.stamp = Some(want.clone());
+    let text = if state.failed.is_empty() {
+        want
+    } else {
+        format!("{INCOMPLETE}{want}")
+    };
+    if text != there {
+        let _ = marker.parent().map(fs::create_dir_all);
+        fs::write(&marker, text).map_err(|e| e.to_string())?;
+    }
+    state.failed.get(wanted).map_or(Ok(()), |e| Err(e.clone()))
+}
+
+/// Unpack every entry of `zip` into `target`, a few at a time. With `keep`, files
+/// that are there in the right size stay as they are. An entry that can't be
+/// unpacked doesn't stop the others; the result says why, by the file it'd be.
+fn unpack_entries(
+    zip: &Path,
+    target: &Path,
+    keep: bool,
+    threads: usize,
+) -> io::Result<HashMap<PathBuf, String>> {
+    let open =
+        || zip::ZipArchive::new(io::BufReader::new(fs::File::open(zip)?)).map_err(io::Error::other);
+    let first = open()?;
+    let count = first.len();
+    let next = AtomicUsize::new(0);
+    let failed = Mutex::new(HashMap::new());
+    let work = |mut ar: zip::ZipArchive<io::BufReader<fs::File>>| loop {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        if i >= count {
+            break;
+        }
+        if let Err(e) = unpack_entry(&mut ar, i, target, keep) {
+            let name = ar.name_for_index(i).unwrap_or_default().replace('\\', "/");
+            failed
                 .lock()
                 .unwrap()
-                .insert(target.join(name.replace('\\', "/")), e.to_string());
+                .insert(target.join(name), e.to_string());
         }
-    }
-    if all_fine {
-        if let Some(p) = marker.parent() {
-            fs::create_dir_all(p)?;
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads.min(count) {
+            s.spawn(|| {
+                if let Ok(ar) = open() {
+                    work(ar);
+                }
+            });
         }
-        fs::write(&marker, want)?;
-    }
-    Ok(())
+        work(first);
+    });
+    Ok(failed.into_inner().unwrap())
 }
 
 fn unpack_entry<R: io::Read + io::Seek>(
     ar: &mut zip::ZipArchive<R>,
     i: usize,
     target: &Path,
+    keep: bool,
 ) -> io::Result<()> {
     let mut f = ar.by_index(i).map_err(io::Error::other)?;
     // enclosed_name refuses entries that would land outside the target.
     let Some(rel) = f.enclosed_name() else {
-        return Ok(());
+        return Err(io::Error::other("its name leads outside the archive"));
     };
     let out = target.join(rel);
     if f.is_dir() {
         return fs::create_dir_all(&out);
     }
+    if keep && fs::metadata(&out).is_ok_and(|m| m.is_file() && m.len() == f.size()) {
+        return Ok(());
+    }
     if let Some(p) = out.parent() {
         fs::create_dir_all(p)?;
     }
-    let tmp = out.with_extension("unpacking");
+    // Numbered, because `a.msh` and `a.dds` may be written at the same time.
+    let tmp = out.with_extension(format!("{i}.unpacking"));
     let written = fs::File::create(&tmp)
         .and_then(|mut w| io::copy(&mut f, &mut w))
         .and_then(|_| fs::rename(&tmp, &out));
@@ -386,23 +473,15 @@ pub fn extract(content_root: &Path, content_path: &str) -> Extracted {
         };
     };
     let p = shadow_root(content_root).join(content_path);
-    let unpacked = unpack(content_root, &zip, &p);
-    if p.is_file() {
-        return Extracted::File(p);
+    match unpack(content_root, &zip, &p) {
+        Ok(()) => Extracted::File(p),
+        // An older copy may still be there.
+        Err(_) if p.is_file() => Extracted::File(p),
+        Err(why) => Extracted::Failed(format!(
+            "the archive {} has them but can't be unpacked ({why})",
+            name(&zip)
+        )),
     }
-    let why = match unpacked {
-        Err(e) => e.to_string(),
-        Ok(()) => failures()
-            .lock()
-            .unwrap()
-            .get(&p)
-            .cloned()
-            .unwrap_or_else(|| "the file didn't come out".into()),
-    };
-    Extracted::Failed(format!(
-        "the archive {} has them but can't be unpacked ({why})",
-        name(&zip)
-    ))
 }
 
 /// Like [`find_entry`], but without regard to upper/lower case, and a `.dds` may
@@ -414,7 +493,7 @@ pub fn find_loosely(content_root: &Path, content_path: &str) -> Option<String> {
     let mut other = None;
     for (zip, prefix) in archives_above(content_root, content_path) {
         let Some(l) = listing(&zip) else { continue };
-        for e in &l.files {
+        for e in l.files() {
             let full = format!("{prefix}{e}");
             if full.eq_ignore_ascii_case(content_path) {
                 return Some(full);
@@ -503,6 +582,60 @@ mod tests {
             crate::livery::list_vehicle_models(&content),
             vec!["vehicle/bus/ecitaro/ecitaro.mdl"]
         );
+        damaged_archives_are_unpacked_once(&content);
         std::env::remove_var("TPF3ME_UNPACK_DIR");
+    }
+
+    /// Unpacking an archive again for every file asked for took minutes, and made
+    /// the preview reload for ever because its files kept changing.
+    fn damaged_archives_are_unpacked_once(content: &Path) {
+        let zip = content.join("vehicle/train/el_18.zip");
+        make_zip(
+            &zip,
+            &[
+                ("el_18/a.msh", b"mesh a"),
+                ("el_18/b.msh", b"mesh b"),
+                ("el_18/bad.dds", b""),
+            ],
+        );
+        // An entry packed with bzip2, which the editor has no support for.
+        let mut bytes = fs::read(&zip).unwrap();
+        for (sig, method) in [(b"PK\x03\x04", 8), (b"PK\x01\x02", 10)] {
+            let at = bytes.windows(4).rposition(|w| w == sig).unwrap();
+            bytes[at + method] = 12;
+        }
+        fs::write(&zip, bytes).unwrap();
+
+        let get = |name: &str| extract(content, &format!("vehicle/train/el_18/{name}"));
+        let Extracted::File(a) = get("a.msh") else {
+            panic!("not unpacked")
+        };
+        assert!(matches!(get("bad.dds"), Extracted::Failed(_)));
+        // Same length, so it can only change by being unpacked again.
+        fs::write(&a, b"MESH A").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(get("b.msh"), Extracted::File(_)));
+            assert!(matches!(get("bad.dds"), Extracted::Failed(_)));
+            assert_eq!(get("a.msh"), Extracted::File(a.clone()));
+            assert_eq!(fs::read(&a).unwrap(), b"MESH A");
+            // The second time round, as if the editor had been started again.
+            *unpacked(&zip).lock().unwrap() = Unpacked::default();
+        }
+        // A file that went missing comes back, without touching the others.
+        fs::remove_file(a.with_file_name("b.msh")).unwrap();
+        assert!(matches!(get("b.msh"), Extracted::File(_)));
+        assert_eq!(fs::read(&a).unwrap(), b"MESH A");
+        // A new version of the archive replaces them all.
+        make_zip(&zip, &[("el_18/a.msh", b"another mesh")]);
+        get("a.msh");
+        assert_eq!(fs::read(&a).unwrap(), b"another mesh");
+
+        // An archive that can't be read is only gone through once.
+        let broken = content.join("vehicle/train/broken.zip");
+        fs::write(&broken, b"not a zip").unwrap();
+        assert!(listing(&broken).is_none());
+        assert!(listings().lock().unwrap().contains_key(&broken));
+        assert!(listing(&broken).is_none());
+        fs::remove_file(&broken).unwrap();
     }
 }

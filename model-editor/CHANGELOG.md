@@ -15,6 +15,14 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Fixed · Pantographs · Arms that stay together.** Joints are found from the arms, loose pieces are no longer torn in two, thin rods keep to their ends, and the arms fold flat.
 - **Fixed · Pantographs · At the wire when nothing moves it.** A saved pantograph stood as it was modelled, often too high. It now stands at the wire. Save older ones again.
 
+## 0.5.47 (2026-12-24)
+
+- **Fixed · 3D preview · Models that never finished loading.** If a game archive had one file that can't be unpacked, the archive was unpacked again for every part of a model borrowed from it.
+- **Fixed · 3D preview · Reloading over and over.** Unpacking an archive again changed its files, so the preview reloaded the model each time. Unpacked files are now left alone.
+- **Changed · 3D preview · Archives unpack faster.** Files in the game's archives are unpacked several at a time, and one archive no longer waits for another.
+- **Fixed · Materials · Lag with a model open.** The list of materials looked up every file each time the window was drawn. It now does so only when you right-click a material.
+- **Changed · Validate · Checking a mod is faster.** A file that many models use is looked up once per check, and a long list of problems no longer slows the window down.
+
 ## 0.5.46 (2026-12-24)
 
 - **New · Port a mod · Turn TPF1 and TPF2 trains into a TPF3 mod.** File › Port a mod reads a folder or ZIP and writes the vehicles you tick, with their train sets, into your staging area.

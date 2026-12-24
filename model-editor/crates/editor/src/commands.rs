@@ -33,6 +33,7 @@ pub enum Cmd {
     OpenInArtApp,
     Settings,
     OpenCrashLogs,
+    ReportBug,
     Welcome,
     Tour,
     Quit,
@@ -64,6 +65,7 @@ impl Cmd {
         Cmd::OpenInArtApp,
         Cmd::Settings,
         Cmd::OpenCrashLogs,
+        Cmd::ReportBug,
         Cmd::Welcome,
         Cmd::Tour,
         Cmd::Quit,
@@ -96,6 +98,7 @@ impl Cmd {
             Cmd::OpenInArtApp => "open_in_art_app",
             Cmd::Settings => "settings",
             Cmd::OpenCrashLogs => "open_crash_logs",
+            Cmd::ReportBug => "report_bug",
             Cmd::Welcome => "welcome",
             Cmd::Tour => "tour",
             Cmd::Quit => "quit",
@@ -128,6 +131,7 @@ impl Cmd {
             Cmd::OpenInArtApp => "Open in art app",
             Cmd::Settings => "Settings…",
             Cmd::OpenCrashLogs => "Crash logs",
+            Cmd::ReportBug => "Report a bug…",
             Cmd::Welcome => "First-start setup…",
             Cmd::Tour => "Tour of the window",
             Cmd::Quit => "Quit",
@@ -157,6 +161,7 @@ impl Cmd {
             Cmd::StagingAreas => "sync update copy mods to the game",
             Cmd::ToggleProblems => "show hide problems",
             Cmd::OpenCrashLogs => "open crash logs folder",
+            Cmd::ReportBug => "issue ticket idea feedback github",
             _ => "",
         }
     }
@@ -204,6 +209,9 @@ impl Cmd {
             Cmd::OpenInArtApp => "Open the selected texture in your art app.",
             Cmd::Settings => "Set the folders, shortcuts and animations.",
             Cmd::OpenCrashLogs => "Open the folder where the editor saves its crash logs.",
+            Cmd::ReportBug => {
+                "Write a bug report or an idea, and post it on the editor's GitHub page."
+            }
             Cmd::Welcome => "Go through the questions of the first start again.",
             Cmd::Tour => "Point out each part of the window in turn.",
             Cmd::Quit => "Close the editor.",
@@ -237,6 +245,7 @@ impl Cmd {
             Cmd::StagingAreas => ToolIcon::Swap,
             Cmd::ToggleProblems => ToolIcon::Warning,
             Cmd::OpenCrashLogs => ToolIcon::Fault,
+            Cmd::ReportBug => ToolIcon::Bug,
             Cmd::Welcome => ToolIcon::Flag,
             Cmd::Tour => ToolIcon::Compass,
             Cmd::Quit => ToolIcon::Door,
@@ -297,6 +306,7 @@ impl Cmd {
             Cmd::OpenInArtApp => "Ctrl+E",
             Cmd::Settings => "Ctrl+Comma",
             Cmd::OpenCrashLogs => "",
+            Cmd::ReportBug => "",
             Cmd::Welcome => "",
             Cmd::Tour => "",
             Cmd::Quit => "Ctrl+Q",

@@ -66,6 +66,12 @@ TPF3's official Model Editor is still needed alongside them.
 
 [Everything Malen.org does, and how to build it](malen/README.md)
 
+## Reporting a bug
+
+In the model editor, choose **Help → Report a bug**: it fills in the details for you. For
+Malen.org, or if the editor doesn't start, write an
+[issue](https://github.com/TheQuartzite/Model-Editor-GOTY-Edition/issues/new) yourself.
+
 ## About
 
 Both apps are written in Rust. They are personal tools, shared as they are.

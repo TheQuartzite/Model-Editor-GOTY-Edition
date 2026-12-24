@@ -15,6 +15,7 @@ pub enum Cmd {
     FindModel,
     CopyFile,
     RenameFile,
+    ImportFbx,
     ModHub,
     StagingAreas,
     LiveryWizard,
@@ -51,6 +52,7 @@ impl Cmd {
         Cmd::FindModel,
         Cmd::CopyFile,
         Cmd::RenameFile,
+        Cmd::ImportFbx,
         Cmd::ModHub,
         Cmd::StagingAreas,
         Cmd::LiveryWizard,
@@ -88,6 +90,7 @@ impl Cmd {
             Cmd::FindModel => "find_model",
             Cmd::CopyFile => "copy_file",
             Cmd::RenameFile => "rename_file",
+            Cmd::ImportFbx => "import_fbx",
             Cmd::ModHub => "mod_hub",
             Cmd::StagingAreas => "staging_areas",
             Cmd::LiveryWizard => "livery_wizard",
@@ -125,6 +128,7 @@ impl Cmd {
             Cmd::FindModel => "Find a model",
             Cmd::CopyFile => "Copy file…",
             Cmd::RenameFile => "Rename file…",
+            Cmd::ImportFbx => "Import FBX…",
             Cmd::ModHub => "Mod Hub mods…",
             Cmd::StagingAreas => "Staging areas…",
             Cmd::LiveryWizard => "Livery Wizard…",
@@ -178,6 +182,7 @@ impl Cmd {
             Cmd::ExportMod => "without dependency files",
             Cmd::CopyFile => "duplicate model selected material",
             Cmd::RenameFile => "model selected material",
+            Cmd::ImportFbx => "blender 3d model mesh new vehicle convert msh",
             Cmd::ModHub => "mod.io",
             Cmd::StagingAreas => "sync update copy mods to the game",
             Cmd::ToggleProblems => "show hide problems",
@@ -208,6 +213,9 @@ impl Cmd {
             Cmd::CopyFile => "Copy the selected material, or the open model if none is selected.",
             Cmd::RenameFile => {
                 "Rename the selected material, or the open model, and correct every path to it."
+            }
+            Cmd::ImportFbx => {
+                "Turn an .fbx from Blender into a new model, or parts of the open one."
             }
             Cmd::ModHub => "List the mods installed from mod.io, to open or copy.",
             Cmd::StagingAreas => {
@@ -274,6 +282,7 @@ impl Cmd {
             Cmd::FindModel => ToolIcon::Magnifier,
             Cmd::CopyFile => ToolIcon::Copies,
             Cmd::RenameFile => ToolIcon::TextBox,
+            Cmd::ImportFbx => ToolIcon::Import,
             Cmd::ModHub => ToolIcon::Download,
             Cmd::StagingAreas => ToolIcon::Swap,
             Cmd::ToggleProblems => ToolIcon::Warning,
@@ -289,7 +298,7 @@ impl Cmd {
     /// The File menu, group by group. Recent files go after the second.
     pub const FILE: &'static [&'static [Cmd]] = &[
         &[Cmd::OpenModel, Cmd::OpenMod, Cmd::FindModel, Cmd::ModHub],
-        &[Cmd::CopyFile, Cmd::RenameFile],
+        &[Cmd::ImportFbx, Cmd::CopyFile, Cmd::RenameFile],
     ];
 
     /// The Help menu's commands, before what belongs to the desktop.
@@ -360,6 +369,7 @@ impl Cmd {
             Cmd::FindModel => "Ctrl+F",
             Cmd::CopyFile => "Ctrl+D",
             Cmd::RenameFile => "F2",
+            Cmd::ImportFbx => "Ctrl+Shift+F",
             Cmd::ModHub => "Ctrl+Shift+M",
             Cmd::StagingAreas => "Ctrl+Shift+G",
             Cmd::LiveryWizard => "Ctrl+L",

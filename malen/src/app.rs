@@ -761,6 +761,19 @@ impl MalenApp {
         }
     }
 
+    /// Move the selected pixels, or everything on the layer, to the middle of
+    /// the image.
+    pub fn centre(&mut self, whole_layer: bool) {
+        self.place_pending();
+        let idx = self.current;
+        let Some(doc) = self.docs.get_mut(idx) else {
+            return;
+        };
+        if !crate::lift::centre(idx, doc, whole_layer) {
+            self.notify("Nothing to move: it is in the middle already, or empty");
+        }
+    }
+
     pub fn flip_layer(&mut self, horizontal: bool) {
         self.edit(
             if horizontal {

@@ -217,6 +217,13 @@ impl MalenApp {
                         self.import_layer();
                     }
                     ui.separator();
+                    if ui
+                        .button("Centre Layer")
+                        .on_hover_text(CENTRE_LAYER)
+                        .clicked()
+                    {
+                        self.centre(true);
+                    }
                     if ui.button("Flip Layer Horizontal").clicked() {
                         self.flip_layer(true);
                     }
@@ -668,6 +675,9 @@ impl MalenApp {
         if !c.held {
             self.finish_lift();
         }
+        if c.centre {
+            self.centre(false);
+        }
     }
 
     pub fn tool_column(&mut self, ui: &mut egui::Ui) {
@@ -871,6 +881,13 @@ impl MalenApp {
                 .clicked()
             {
                 self.move_layer(false);
+            }
+            if ui
+                .small_button("Centre")
+                .on_hover_text(CENTRE_LAYER)
+                .clicked()
+            {
+                self.centre(true);
             }
             if ui.small_button("Properties").clicked() {
                 self.dialog = self.doc().map(Dialog::layer_props);
@@ -1276,6 +1293,9 @@ fn font_sample(ctx: &egui::Context, font: &str) -> egui::TextureHandle {
     ctx.load_texture(format!("font-{font}"), img, egui::TextureOptions::LINEAR)
 }
 
+const CENTRE_LAYER: &str =
+    "Move everything on this layer to the middle of the image. Transparent edges don't count.";
+
 /// What was changed in the Move Selected Pixels options.
 #[derive(Default)]
 struct LiftChange {
@@ -1284,6 +1304,7 @@ struct LiftChange {
     sampling: bool,
     /// A number is still being dragged.
     held: bool,
+    centre: bool,
 }
 
 fn lift_options(
@@ -1322,6 +1343,10 @@ fn lift_options(
             .changed();
     }
     ui.separator();
+    out.centre = ui
+        .button("Centre")
+        .on_hover_text("Move the pasted or selected pixels to the middle of the image. With nothing selected, it centres what can be seen on the layer.")
+        .clicked();
     out
 }
 

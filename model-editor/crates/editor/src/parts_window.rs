@@ -32,6 +32,7 @@ use crate::theme;
 use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
 use crate::viewport::{Extra, Pick, Viewport};
 
+mod lamps;
 mod pantograph;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -137,6 +138,8 @@ pub struct PartsWindow {
     faces_side: bool,
     bring_lights: bool,
     lods: Vec<bool>,
+    /// The headlights and taillights to go with it.
+    lamps: lamps::Setup,
     /// What was last added, so the same thing isn't added twice by accident.
     added: Option<String>,
     /// The model text before the last change, to notice when it's undone.
@@ -188,6 +191,7 @@ impl PartsWindow {
             faces_side: false,
             bring_lights: true,
             lods: Vec::new(),
+            lamps: lamps::Setup::default(),
             added: None,
             before: None,
         }
@@ -284,6 +288,9 @@ impl PartsWindow {
                     change = self.added_parts(ws, mdl);
                 }
             });
+        if self.tab == Tab::Add && self.lamps.window(&ctx) {
+            self.dirty = true;
+        }
 
         if std::mem::take(&mut self.dirty) {
             let extras = match self.tab {
@@ -736,6 +743,7 @@ impl PartsWindow {
         self.geometry = PartGeometry::default();
         self.placed = false;
         self.models_open = false;
+        self.lamps = lamps::Setup::default();
         self.message = None;
         self.notes.clear();
         self.dirty = true;
@@ -750,9 +758,20 @@ impl PartsWindow {
                 self.use_source(Source { file, at, mdl });
                 if self.tab == Tab::Pantograph {
                     self.find_pantographs(ws);
+                } else if let Some(only) = self.only_part() {
+                    self.source_nodes.insert(only);
+                    self.reload_geometry(ws);
                 }
             }
             Err(e) => self.message = Some((false, format!("Can't read that model: {e}"))),
+        }
+    }
+
+    /// The part of the chosen model, if it's a model of just one.
+    fn only_part(&self) -> Option<usize> {
+        match &self.source.as_ref()?.mdl.placed_nodes(0)[..] {
+            [one] => Some(one.node),
+            _ => None,
         }
     }
 
@@ -769,6 +788,7 @@ impl PartsWindow {
             self.pos = self.geometry.center().map(round);
         }
         self.dirty = true;
+        self.look_for_lamps(ws);
     }
 
     fn placement(&self) -> [f64; 16] {
@@ -817,6 +837,7 @@ impl PartsWindow {
                 self.places(),
                 &self.parent,
                 &self.lods,
+                self.lamps.key(),
             )
         )
     }
@@ -828,6 +849,7 @@ impl PartsWindow {
     }
 
     fn ghost(&self) -> Vec<Extra> {
+        let lamps = self.lamps.ghost(&self.places());
         self.places()
             .into_iter()
             .map(|(_, _, m)| Extra {
@@ -840,6 +862,7 @@ impl PartsWindow {
                 color: theme::p().accent,
                 alpha: 0.9,
             })
+            .chain(lamps)
             .collect()
     }
 
@@ -1028,6 +1051,7 @@ impl PartsWindow {
         if self.source.is_some() {
             self.parts_ui(ui, ws);
             if !self.source_nodes.is_empty() {
+                self.lamps_ui(ui, ws);
                 self.place_ui(ui, mdl);
             }
         }
@@ -1087,7 +1111,7 @@ impl PartsWindow {
     }
 
     fn place_ui(&mut self, ui: &mut egui::Ui, mdl: &Mdl) {
-        step(ui, "3  Place them");
+        step(ui, "4  Place them");
         wrapped(
             ui,
             "Click the spot on the model in the 3D view, or type the position. The blue shape shows where it goes.",
@@ -1272,7 +1296,11 @@ impl PartsWindow {
             copies: self.copies(mdl),
             lights: self.bring_lights,
         };
-        Some(parts::add_parts(ws, &self.at, mdl, &spec))
+        let change = parts::add_parts(ws, &self.at, mdl, &spec);
+        if self.tab != Tab::Add {
+            return Some(change);
+        }
+        Some(change.and_then(|c| self.lamps.add(&self.file, &spec.copies, c)))
     }
 }
 

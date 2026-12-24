@@ -165,7 +165,7 @@ impl MalenApp {
             ),
             Color32::WHITE,
         );
-        let tex = doc.texture(&ctx).id();
+        let tex = doc.texture(&ctx, self.mixer.as_ref());
         painter.image(
             tex,
             img_rect,
@@ -553,7 +553,7 @@ impl MalenApp {
                 let (x, y) = (ip.0 as u32, ip.1 as u32);
                 let px = match ts.sample {
                     SampleFrom::Layer => doc.state.active_layer().pixels.get_pixel(x, y).0,
-                    SampleFrom::Image => doc.composite().get_pixel(x, y).0,
+                    SampleFrom::Image => doc.pixel(x, y),
                 };
                 if secondary {
                     self.settings.secondary = px;

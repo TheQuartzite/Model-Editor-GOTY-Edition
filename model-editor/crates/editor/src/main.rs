@@ -30,6 +30,7 @@ mod sound_sets;
 mod staging_window;
 mod tex_browser;
 mod theme;
+mod tilt_window;
 mod tool_icons;
 mod unit_panel;
 mod view;

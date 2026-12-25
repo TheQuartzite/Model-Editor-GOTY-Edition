@@ -3261,7 +3261,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tpf3-formats"
-version = "7.0.4"
+version = "7.0.10"
 dependencies = [
  "bcdec_rs",
  "earcut",
@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "tpf3-model-editor"
-version = "7.0.4"
+version = "7.0.10"
 dependencies = [
  "ab_glyph",
  "blueprint",
@@ -3303,7 +3303,7 @@ dependencies = [
 
 [[package]]
 name = "tpf3me"
-version = "7.0.4"
+version = "7.0.10"
 dependencies = [
  "clap",
  "crashlog",

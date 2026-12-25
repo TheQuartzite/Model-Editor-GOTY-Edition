@@ -7,6 +7,13 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.10 (2026-12-25)
+
+- **Changed · Materials · Albedo scale with sliders.** Red, green and blue each have a slider and a number, and can go above 1. Before, it was a colour called Tint that stopped at 1.
+- **Changed · Materials · The game's names and order.** Settings are listed as in the game's own Materials Editor, on a tab of their own beside the textures.
+- **New · Materials · Reset arrows.** Put back one value, a whole setting or a texture. A setting that is reset is taken out of the file, so the game uses its own values.
+- **Fixed · Materials · Panel folds up after saving.** The settings you had open now stay open when you save.
+
 ## 7.0.4 (2026-12-25)
 
 - **New · Model Splicer · A wall behind a spliced cab.** The Wall tab closes the body where a piece was joined on, so the saloon no longer shows through the windscreen.

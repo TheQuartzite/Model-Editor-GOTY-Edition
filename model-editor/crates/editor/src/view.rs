@@ -83,6 +83,8 @@ pub struct ViewSettings {
     // Graphics
     /// Darken by the ambient occlusion baked into each material's metal/gloss/AO map.
     pub ambient_occlusion: bool,
+    /// Shine, roughness, metal and normal maps, with surroundings to reflect.
+    pub reflections: bool,
     /// A shadow on the ground under the model.
     pub shadow: bool,
     /// Multisampling: 0 (off), 2, 4 or 8. Takes effect after a restart.
@@ -153,6 +155,8 @@ pub struct ViewSettings {
     pub time_of_day: f32,
 }
 
+pub const REFLECTIONS_HINT: &str = "Show how shiny, rough or metallic each surface is, with a sky and landscape to reflect. Uses the material's metal/gloss/AO map, normal map and scales. Works in the Lit view.";
+
 /// The preview's background before anyone changes it (theme viewport #0C1424).
 pub const BACKGROUND: [u8; 3] = [12, 20, 36];
 
@@ -201,6 +205,7 @@ impl Default for ViewSettings {
         ViewSettings {
             mode: ViewMode::Lit,
             ambient_occlusion: true,
+            reflections: true,
             shadow: true,
             anti_aliasing: 4,
             axes: false,
@@ -442,6 +447,7 @@ pub fn options_window(
                 ui.checkbox(&mut v.ambient_occlusion, "Ambient occlusion").on_hover_text(
                     "Darken creases and insides by the AO baked into each material's metal/gloss/AO map",
                 );
+                ui.checkbox(&mut v.reflections, "Reflections").on_hover_text(REFLECTIONS_HINT);
                 ui.checkbox(&mut v.shadow, "Ground shadow");
                 ui.checkbox(&mut v.load_animation, "Load animation")
                     .on_hover_text("When a model opens, draw its wireframe first and build the surfaces over it");
@@ -475,7 +481,7 @@ pub fn options_window(
                 if !wire_ok {
                     ui.weak("Wire view isn't available with this graphics driver (OpenGL ES).");
                 }
-                ui.weak("Bloom, reflections and screen-space effects aren't part of the preview.");
+                ui.weak("The model reflects a made-up landscape, not itself. Bloom and screen-space effects aren't part of the preview.");
             }
             ui.add_space(8.0);
             if theme::button(ui, "Reset to default").clicked() {

@@ -544,8 +544,13 @@ needs its own tilt.
   (`ani/tilt_6.ani`), so that needs the game folder in Settings.
 - **Faster through curves** sets `curveSpeedScale` to 1.25, as two of the game's tilting
   trains have. The modding docs don't explain that setting.
-- **Tick the parts that lean.** Wheels and bogies always stay level. Pantographs start
-  unticked, so that they stay under the overhead line.
+- **Pantographs** stay on the wire: they keep upright and the roof moves under them, as on
+  a Pendolino, where a cradle turns the pantograph back as the body tilts. The game's
+  wire is drawn in yellow. In the `.mdl`, a pantograph that hangs on the body moves out to
+  beside it, at the same place. **Lean with the body** shows how far the head would swing
+  off the wire. A pantograph that is one mesh with the body has to be made a part first,
+  with the Pantographs tool.
+- **Tick the parts that lean.** Wheels and bogies always stay level.
 - **Try it** leans the model in the 3D view before anything is saved.
 - **Remove the tilt** puts the parts back.
 - Pantographs that the Pantographs tool made rise go on moving, whichever of the two is
@@ -596,27 +601,39 @@ part of the model.
 
 ![The Pantographs panel](docs/screenshots/pantographs.png)
 
-1. **Choose the pantograph.** Parts named as one are listed. If yours isn't, click its arm
-   in the 3D view; it may be part of the body's mesh.
-2. **How it works in game.**
-   - *Rises and lowers* cuts the mesh at its joints into base, lower arm, upper arm and
-     head, and gives each an animation. A script beside the model plays them by the
-     height of the wire, and still runs the script the model had. The game folder has to
-     be set in Settings, because that script is read from it. A model can have four.
-   - *Stays up* writes one fixed shape at the height you choose, with no script.
-   - The heights are of the top of its head above the rails. **Match the wire** sets
-     them so that it touches the wire, whatever height the roof puts its base at. The
-     wire's height is read from the game's standard track (5.917 m above the rails).
-   - **Used** says which way the vehicle has to run for it to be raised.
-   - **Preview** plays the movement, or shows any height between.
-3. **Check its joints.** They are found from its shape, and marked red. If a part turns
-   on the wrong spot, move its joint. A diamond has two arms on each side of the head.
+- **Pantograph** lists the parts named as one. If yours isn't there, click its arm in the
+  3D view; it may be part of the body's mesh.
+- **In game**
+  - *Rises and lowers* splits it into base, arms, rods and head, each with an animation.
+    A script beside the model plays them by the height of the wire, and still runs the
+    script the model had. The game folder has to be set in Settings, because that script
+    is read from it. A model can have four.
+  - *Stays up* writes one fixed shape, with no script.
+  - **Up when** says which way the vehicle has to run for it to be raised.
+- **Wire** says whether its raised head touches the overhead wire, the yellow line in the
+  3D view. That height is set for you, whatever height the roof puts the base at. The
+  wire's own height is read from the game's standard track (5.917 m above the rails).
+  *Other heights* has the numbers.
+- **Try it** at the bottom moves it between down and up, or plays that.
 
-The new meshes, animations and script are saved in your mod, and the original meshes stay
-as they are. **Undo** in the status bar takes it all back. A pantograph that has its own
-animation isn't cut: it only gets the script.
+The joints are found from the arms themselves. Loose pieces, such as a knuckle or a
+spring, go whole with the part they sit on, and the thin rods beside the arms keep to
+their own ends. If something comes apart or turns on the wrong spot, **Correct the arms…**
+shows it from the side with every part in its own colour:
 
-The movement hasn't been tried in the game yet. *Stays up* uses nothing but a mesh, as the
+![Correcting the arms](docs/screenshots/pantographs-arms.png)
+
+- *Joints*: choose the hinge, elbow or head, and click the pin it turns on.
+- *Pieces*: choose a part, and click the pieces that belong to it.
+- *Shape*: a diamond has two arms on each side of the head.
+
+Saving puts the new meshes, animations and script in your mod, and the original meshes
+stay as they are. All of a pantograph is then under one part of the model, which stands
+raised at the wire when nothing moves it. Open the panel again to play it, change it or
+correct it. **Undo** in the status bar takes it all back. A pantograph that has its own
+animation isn't split: it only gets the script.
+
+The movement hasn't been tried in the game yet. *Stays up* uses nothing but meshes, as the
 Recess Cutter does.
 
 ## The window

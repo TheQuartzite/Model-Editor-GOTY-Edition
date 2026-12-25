@@ -8,7 +8,8 @@
 --   pantograph1Wire    it never goes higher than this
 --   pantograph1Offset  how far in front of the middle of the vehicle it stands
 --   pantograph1When    "ALWAYS", or the only way it is raised: "FORWARD" or "BACKWARD"
--- and so on up to pantograph4.
+-- and so on up to pantograph4. pantograph1Joints and pantograph1Node are only for the
+-- editor: its joints seen from the side, and the part that holds all of it.
 
 --REQUIRES--
 

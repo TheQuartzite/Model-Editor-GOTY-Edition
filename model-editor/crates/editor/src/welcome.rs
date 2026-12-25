@@ -158,7 +158,7 @@ impl FirstStart {
         FirstStart {
             welcome: Welcome::new(Brand {
                 name: "Modular Creation Engine",
-                tagline: "MCE: a model editor for Transport Fever 3 mods",
+                tagline: "MCE: model editor for Transport Fever 3",
                 version: env!("CARGO_PKG_VERSION"),
                 art: Drawing::train(),
                 pages: PAGES,

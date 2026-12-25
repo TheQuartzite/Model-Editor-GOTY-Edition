@@ -10,6 +10,7 @@ platform = { path = "../../../shared/platform" }
 serde.workspace = true
 serde_json.workspace = true
 bcdec_rs = "0.2"
+earcut = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["tga", "png", "jpeg", "webp", "bmp"] }
 texpresso = { version = "2", default-features = false }

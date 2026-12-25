@@ -7,10 +7,13 @@
 //! [`files`] writes it into the mod: a mesh per LOD, one material, two textures
 //! and a node in the `.mdl`. The settings are kept in the material, so a decal
 //! can be opened and changed later.
+//!
+//! With [`Decal::plate`] set it's a [`plate`] with depth instead: a nameplate or badge.
 
 pub mod art;
 pub mod files;
 pub mod geom;
+pub mod plate;
 pub mod test_sheet;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,51 @@ pub enum Fit {
     Surface,
     /// One smooth sheet that bridges door gaps and narrow grooves.
     Sheet,
+}
+
+/// The outline of a plate made from text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outline {
+    Square,
+    Rounded,
+    Oval,
+    /// No plate behind them: each letter is a piece of its own.
+    LettersOnly,
+}
+
+/// Text that a plate's picture is drawn from, instead of an image file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lettering {
+    /// One line or more.
+    pub text: String,
+    /// The font's name in the font list.
+    pub font: String,
+    pub outline: Outline,
+    pub letter_colour: [u8; 3],
+    pub plate_colour: [u8; 3],
+    /// Width of the raised rim, as a share of the first line's letter size.
+    pub rim: f32,
+    /// Size of the lines after the first, as a share of it.
+    pub small: f32,
+    /// Extra space between letters, as a share of their size.
+    pub spacing: f32,
+}
+
+impl Default for Lettering {
+    fn default() -> Self {
+        Lettering {
+            text: "NAMEPLATE".into(),
+            font: String::new(),
+            outline: Outline::Rounded,
+            letter_colour: [214, 178, 94],
+            plate_colour: [140, 18, 22],
+            rim: 0.1,
+            small: 0.5,
+            spacing: 0.04,
+        }
+    }
 }
 
 /// Everything needed to make a decal again.
@@ -54,6 +102,10 @@ pub struct Decal {
     pub reach: f32,
     /// 0 matte to 1 shiny.
     pub gloss: f32,
+    /// Makes it a plate with depth instead of a flat picture.
+    pub plate: Option<plate::Plate>,
+    /// Draws the picture from text; `image` isn't used then.
+    pub lettering: Option<Lettering>,
 }
 
 impl Default for Decal {
@@ -73,6 +125,8 @@ impl Default for Decal {
             offset: 0.005,
             reach: 0.3,
             gloss: 0.5,
+            plate: None,
+            lettering: None,
         }
     }
 }

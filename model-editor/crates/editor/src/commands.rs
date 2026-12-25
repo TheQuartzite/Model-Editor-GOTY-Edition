@@ -167,7 +167,9 @@ impl Cmd {
     fn also(self) -> &'static str {
         match self {
             Cmd::LiveryWizard => "repaint a vehicle",
-            Cmd::Decals => "put images on the model",
+            Cmd::Decals => {
+                "put images on the model nameplate plaque badge insignia raised letters text"
+            }
             Cmd::OpenInArtApp => "paint selected texture malen",
             Cmd::Parts => "add a pantograph headlights taillights",
             Cmd::Materials => "change material type new mtl glass emissive",
@@ -238,7 +240,9 @@ impl Cmd {
             Cmd::Pantographs => {
                 "Make a pantograph rise to the overhead wire and fold away without one."
             }
-            Cmd::Decals => "Put an image on the model's surface.",
+            Cmd::Decals => {
+                "Put an image on the model's surface, or a nameplate or badge with depth."
+            }
             Cmd::Parts => "Take parts off, or add parts and pantographs from other models.",
             Cmd::ModelDetails => {
                 "Edit the model's name, years, particles and every other value in its file."

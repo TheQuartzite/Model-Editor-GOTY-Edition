@@ -144,6 +144,7 @@ version between yours and the new one, before you install it.
 
 All of this comes from [CHANGELOG.md](CHANGELOG.md), which also fills in the release's page
 on GitHub. A new version needs its notes at the top of that file; a test fails without them.
+Malen and the model editor share one version number, so a new version is always made of both.
 
 ## Reporting a bug
 

@@ -10,6 +10,7 @@ mod art_app;
 mod asset_menus;
 mod commands;
 mod config;
+mod decal_sheet;
 mod decals;
 mod deps_window;
 mod desktop;

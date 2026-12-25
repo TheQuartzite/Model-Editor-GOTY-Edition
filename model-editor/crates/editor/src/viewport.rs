@@ -1457,6 +1457,7 @@ if theme::button(ui, "Frame")
                     });
                     (d.verts.clone(), runs.collect())
                 }),
+                decal_solid: decal.as_ref().is_some_and(|d| d.finish.is_some()),
                 label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
@@ -2109,6 +2110,7 @@ if theme::button(ui, "Frame")
             lines: Arc::new(Vec::new()),
             hidden: Arc::new(self.hidden.clone()),
             decal: None,
+            decal_solid: false,
             label_pose: None,
             see_through: true,
             mask,
@@ -2514,6 +2516,8 @@ struct Frame {
     /// The decal being placed: position, normal, uv per vertex, and where the
     /// animation has moved each run of vertices.
     decal: Option<DecalDraw>,
+    /// It's a raised plate: a solid, not a picture laid over what's behind.
+    decal_solid: bool,
     /// Icons: clear to fully see-through instead of the background colour.
     see_through: bool,
     /// Icons: draw the recolour mask instead of the model's colours.
@@ -2600,6 +2604,8 @@ pub struct Renderer {
     decal: Option<(glow::VertexArray, glow::Buffer)>,
     /// Its picture, and which one that is.
     decal_picture: Option<(glow::Texture, u64)>,
+    /// Its metal, gloss and AO, when it's a raised plate.
+    decal_finish: Option<glow::Texture>,
     /// OpenGL ES has no wireframe mode.
     pub is_es: bool,
     /// Compressed texture formats the GPU takes as they are.
@@ -2813,6 +2819,7 @@ impl Renderer {
                 lines: None,
                 decal: None,
                 decal_picture: None,
+                decal_finish: None,
                 is_es: sv.version_declaration().contains(" es"),
                 gpu_formats: gpu_formats(gl),
                 uniforms: Default::default(),
@@ -3105,6 +3112,9 @@ impl Renderer {
                 gl.delete_vertex_array(vao);
                 gl.delete_buffer(vbo);
             }
+            if let Some(t) = self.decal_finish.take() {
+                gl.delete_texture(t);
+            }
             if let Some((t, _)) = self.decal_picture.take() {
                 gl.delete_texture(t);
             }
@@ -3214,6 +3224,14 @@ impl Renderer {
                 }
             }
             Err(e) => crashlog::action(format!("decal picture: {e}")),
+        }
+        let finish = d.finish.as_ref().and_then(|f| {
+            unsafe { upload_texture(gl, f) }
+                .map_err(|e| crashlog::action(format!("decal finish: {e}")))
+                .ok()
+        });
+        if let Some(old) = std::mem::replace(&mut self.decal_finish, finish) {
+            unsafe { gl.delete_texture(old) };
         }
     }
 
@@ -3729,8 +3747,13 @@ impl Renderer {
             if let (Some((v, runs)), Some((vao, vbo)), Some((tex, _))) =
                 (&f.decal, &self.decal, &self.decal_picture)
             {
-                gl.enable(glow::POLYGON_OFFSET_FILL);
-                gl.polygon_offset(-1.0, -2.0);
+                if f.decal_solid {
+                    gl.disable(glow::BLEND);
+                    gl.depth_mask(true);
+                } else {
+                    gl.enable(glow::POLYGON_OFFSET_FILL);
+                    gl.polygon_offset(-1.0, -2.0);
+                }
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(*vbo));
                 let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
@@ -3739,11 +3762,21 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
                 gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
                 gl.uniform_4_f32(u("u_tint").as_ref(), 1.0, 1.0, 1.0, 1.0);
-                gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
+                let finish = self.decal_finish.filter(|_| f.decal_solid);
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(finish.unwrap_or(self.white)));
+                let has_finish = if finish.is_some() { 1.0 } else { 0.0 };
+                gl.uniform_1_f32(u("u_has_mga").as_ref(), has_finish);
                 gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_flip").as_ref(), 0.0);
-                gl.uniform_1_f32(u("u_alpha_min").as_ref(), 0.004);
+                // A solid's texture is clear around its outline, which doesn't count.
+                let alpha_min = if f.decal_solid { -1.0 } else { 0.004 };
+                gl.uniform_1_f32(u("u_alpha_min").as_ref(), alpha_min);
+                gl.uniform_1_f32(
+                    u("u_opaque").as_ref(),
+                    if f.decal_solid { 1.0 } else { 0.0 },
+                );
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
@@ -3755,6 +3788,9 @@ impl Renderer {
                     first += *n as i32;
                 }
                 gl.disable(glow::POLYGON_OFFSET_FILL);
+                gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+                gl.enable(glow::BLEND);
+                gl.depth_mask(false);
                 gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
             }
             if wire {

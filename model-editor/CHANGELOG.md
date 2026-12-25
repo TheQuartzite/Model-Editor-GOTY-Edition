@@ -7,12 +7,19 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
-## 0.5.50 (2026-12-25)
+## 0.5.52 (2026-12-25)
 
 - **New · Model Splicer · Cut or copy a piece of a model.** Put a box round it in the 3D view. Surfaces are cut at the box, in every LOD. In the Tools menu, or Ctrl+Shift+X.
 - **New · Model Splicer · A clipboard for pieces.** They stay after you open another model or restart the app, until you delete them.
 - **New · Model Splicer · Paste into this or another model.** Move, turn and scale the piece in the 3D view before it is saved. Other end puts it on the other end of the vehicle.
 - **New · Model Splicer · Cut out what is in its place.** A tick box while placing: the 3D view shows the model with the hole. The model can keep its own bogies and wheels.
+
+## 0.5.51 (2026-12-25)
+
+- **New · Decals · Nameplates with depth.** Make a nameplate turns text into a solid plate with raised letters and a rim. Choose the font, outline, colours, depth, metal and shine.
+- **New · Decals · Plaques and badges from an image.** Raised plate gives an image a thickness along its outline, and its light or dark parts stand out from the face.
+- **New · Decals · Plates fit the bodyside.** A plate stays flat with edges that reach back to the side, or bends evenly with it. Plates are not yet tried in the game.
+- **Changed · Decals · Save stays in view.** Save to the model and Cancel are at the foot of the panel, however long the settings get.
 
 ## 0.5.49 (2026-12-24)
 

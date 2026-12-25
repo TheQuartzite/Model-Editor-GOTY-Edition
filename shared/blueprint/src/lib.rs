@@ -1,4 +1,4 @@
-//! The look shared by the TPF3 model editor and Malen.org: "Blueprint", a deep navy dark theme with a cyan accent,
+//! The look shared by Modular Creation Engine and Malen.org: "Blueprint", a deep navy dark theme with a cyan accent,
 //! square corners and IBM Plex type. Colours live in one [`Palette`] so the rest
 //! of the code never hard-codes them.
 //!

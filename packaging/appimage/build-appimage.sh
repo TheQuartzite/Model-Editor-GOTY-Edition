@@ -39,7 +39,7 @@ case "$APP" in
   model-editor)
     SRC="$ROOT/model-editor"
     APP_ID="io.github.thequartzite.TF3ModelEditor"
-    NAME="TPF3-Model-Editor"
+    NAME="Modular-Creation-Engine"
     MAIN_BIN="tpf3-model-editor"
     BINS="tpf3-model-editor tpf3me"
     CARGO_ARGS="-p tpf3-model-editor -p tpf3me"

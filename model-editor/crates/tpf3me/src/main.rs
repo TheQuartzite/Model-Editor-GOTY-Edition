@@ -1,4 +1,4 @@
-//! `tpf3me`: the command-line side of the TPF3 model editor.
+//! `tpf3me`: the command-line side of Modular Creation Engine.
 //!
 //! ```text
 //! tpf3me validate ~/mods/quarter_br218_red_1 --game ~/.steam/steam/steamapps/common/"Transport Fever 3"
@@ -22,7 +22,7 @@ use tpf3_formats::workspace::Workspace;
 #[command(
     name = "tpf3me",
     version,
-    about = "Transport Fever 3 model editor tools"
+    about = "Modular Creation Engine (MCE): tools for Transport Fever 3 mods"
 )]
 struct Cli {
     #[command(subcommand)]

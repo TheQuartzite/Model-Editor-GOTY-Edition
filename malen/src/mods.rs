@@ -170,7 +170,7 @@ impl ModGroup {
     fn hover(self) -> &'static str {
         match self {
             Self::Staging => {
-                "Mods you're working on, in the staging area set in the model editor. Click to fold."
+                "Mods you're working on, in the staging area set in Modular Creation Engine. Click to fold."
             }
             Self::Folders => "Mods in your other mods folders. Click to fold.",
             Self::Hub => {
@@ -341,7 +341,7 @@ impl ModsPanel {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .small_button("Refresh")
-                    .on_hover_text("Read the model editor's folders and every mod again")
+                    .on_hover_text("Read Modular Creation Engine's folders and every mod again")
                     .clicked()
                 {
                     self.refresh();
@@ -352,7 +352,7 @@ impl ModsPanel {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "No mods found. Malen lists the folders set in the model editor's Settings \
+                    "No mods found. Malen lists the folders set in Modular Creation Engine's Settings \
                      (game, mods folders, Mod Hub, staging area).",
                 )
                 .weak(),

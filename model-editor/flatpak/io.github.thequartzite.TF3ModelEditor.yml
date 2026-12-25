@@ -1,4 +1,4 @@
-# Flatpak build for the TPF3 model editor. Build and install for your user with:
+# Flatpak build for Modular Creation Engine. Build and install for your user with:
 #   ./flatpak/build.sh
 # The build downloads Rust crates, so it needs network access (fine for a
 # personal build; not suitable for Flathub as-is).

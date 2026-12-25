@@ -354,9 +354,9 @@ impl App {
             viewport: Viewport::new(cc.gl.clone()),
             updates: updater::ui::Updates::new(
                 &cc.egui_ctx,
-                "TPF3 model editor",
+                "Modular Creation Engine",
                 "model-editor",
-                "TPF3-Model-Editor-",
+                "Modular-Creation-Engine-",
                 env!("CARGO_PKG_VERSION"),
             ),
             log,
@@ -928,7 +928,7 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 theme::tag(ui, "brand", 0, "TPF3", theme::p().accent);
                 ui.label(
-                    RichText::new("TPF3 Model Editor")
+                    RichText::new("Modular Creation Engine")
                         .family(theme::semibold())
                         .color(theme::p().text),
                 );
@@ -1011,7 +1011,7 @@ impl App {
                     if other(ui, ToolIcon::Refresh, "Check for updates…", about) {
                         check_updates = true;
                     }
-                    theme::menu_note(ui, format!("TPF3 model editor {}", env!("CARGO_PKG_VERSION")));
+                    theme::menu_note(ui, format!("Modular Creation Engine {}", env!("CARGO_PKG_VERSION")));
                 });
                 let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
                 tour::mark(ui.ctx(), "menus", egui::Rect::from_min_max(menus, end).expand(4.0));
@@ -1118,7 +1118,7 @@ if theme::button(ui, "Report it…").clicked() {
                 if self.menu_banner {
                     ui.horizontal(|ui| {
                         ui.label(
-                            "Add TPF3 Model Editor to your app menu, with its own icon in the launcher and taskbar?",
+                            "Add Modular Creation Engine to your app menu, with its own icon in the launcher and taskbar?",
                         );
                         if theme::primary(ui, "Add to app menu").clicked() {
                             self.add_to_app_menu();
@@ -2459,7 +2459,7 @@ if theme::button(ui, "Rename…")
             if self.model.is_none() && self.unit.is_none() && !importing {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    ui.heading("TPF3 Model Editor");
+                    ui.heading("Modular Creation Engine");
                     ui.label("Open a model with Ctrl+O, or repaint a vehicle with the Livery Wizard (Ctrl+L).");
                     ui.label("Press Ctrl+K to search every command.");
                 });
@@ -3013,7 +3013,7 @@ if theme::button(ui, "Rename…")
             }
             None => {
                 let app = bug_report::App {
-                    name: "Model editor",
+                    name: "Modular Creation Engine",
                     version: env!("CARGO_PKG_VERSION"),
                     crashes: crashlog::default_dir(),
                     sent_by: "command: report_bug",

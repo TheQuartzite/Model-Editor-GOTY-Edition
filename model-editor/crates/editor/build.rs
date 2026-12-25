@@ -4,8 +4,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icon/icon.ico")
-            .set("ProductName", "TPF3 Model Editor")
-            .set("FileDescription", "TPF3 Model Editor")
+            .set("ProductName", "Modular Creation Engine")
+            .set("FileDescription", "Modular Creation Engine")
             .compile()
             .expect("the Windows icon didn't compile");
     }

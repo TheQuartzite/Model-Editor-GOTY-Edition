@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>io.github.thequartzite.TF3ModelEditor</id>
-  <name>TPF3 Model Editor</name>
+  <name>Modular Creation Engine</name>
   <summary>Repaint Transport Fever 3 vehicles with the Livery Wizard</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <description>
-    <p>A personal model editor for Transport Fever 3 reskins. The Livery Wizard writes
+    <p>Modular Creation Engine (MCE) is a personal model editor for Transport Fever 3 reskins. The Livery Wizard writes
     every file a repaint needs, and the validator lists every problem at once.</p>
   </description>
   <launchable type="desktop-id">io.github.thequartzite.TF3ModelEditor.desktop</launchable>

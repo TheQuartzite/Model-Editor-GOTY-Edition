@@ -11,6 +11,7 @@ use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::{friendly_map_name, Mtl};
 use tpf3_formats::path::{ResPath, Resolved, Scope};
+use tpf3_formats::repair::Repair;
 use tpf3_formats::validate::{validate, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
@@ -138,6 +139,8 @@ pub struct App {
     /// The last copy or rename, for Undo.
     last_file_op: Option<fileops::Done>,
     report: Option<Report>,
+    /// A repair of the mod's files running in the background: how many it changed.
+    repairing: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     /// A validation running in the background, and whether to say so when it ends.
     validating: Option<(std::sync::mpsc::Receiver<Report>, bool)>,
     /// The open mod's .mdl files, scanned once per mod.
@@ -316,6 +319,7 @@ impl App {
             last_file_op: None,
             report: None,
             validating: None,
+            repairing: None,
             mod_models: None,
             model_tree: Default::default(),
             model_tree_open: Default::default(),
@@ -1152,6 +1156,8 @@ if theme::button(ui, "Resume").clicked() {
             return;
         }
         let mut open_file = None;
+        let mut repair = None;
+        let may_repair = self.repairing.is_none() && self.mod_locked().is_none();
         let panel = egui::Panel::bottom("problems")
             .resizable(true)
             .default_size(160.0)
@@ -1226,6 +1232,14 @@ if theme::button(ui, "Resume").clicked() {
                                 if let Some(h) = &i.hint {
                                     ui.weak(format!("Fix: {h}"));
                                 }
+                                if let Some(how) = i.repair.filter(|_| may_repair) {
+                                    if theme::small_button(ui, "Fix")
+                                        .on_hover_text(how.about())
+                                        .clicked()
+                                    {
+                                        repair = Some(how);
+                                    }
+                                }
                             });
                         });
                     });
@@ -1234,6 +1248,54 @@ if theme::button(ui, "Resume").clicked() {
         if let (Some(f), Some(root)) = (open_file, self.mod_root.clone()) {
             self.open_path(&root.join(f));
         }
+        if let Some(how) = repair {
+            self.repair(how);
+        }
+    }
+
+    /// Put right what Validate found, in the whole mod.
+    fn repair(&mut self, how: Repair) {
+        crashlog::action(format!("repair {how:?}"));
+        let opts = tpf3_formats::write::CommitOptions {
+            allow_overwrite: true,
+            backup_dir: Some(config::backup_dir()),
+            protected: self.cfg.protected_dirs(),
+        };
+        let folder = self.ws.current.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Many large textures take a while.
+        std::thread::spawn(move || {
+            let done = how
+                .plan(&folder)
+                .and_then(|p| p.commit(&opts).map_err(|e| e.to_string()));
+            let _ = tx.send(done.map(|r| r.written.len()));
+        });
+        self.repairing = Some(rx);
+        self.status = "Correcting the files…".into();
+    }
+
+    fn poll_repair(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.repairing else {
+            return;
+        };
+        let done = match rx.try_recv() {
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("it stopped unexpectedly".into()),
+            Ok(done) => done,
+        };
+        self.repairing = None;
+        self.status = match done {
+            Ok(n) => {
+                self.viewport.refresh();
+                format!("Files corrected: {n}. The old ones are backed up.")
+            }
+            Err(e) => format!("Couldn't fix it: {e}"),
+        };
+        self.validate();
     }
 
     fn tree_panel(&mut self, ui: &mut egui::Ui) -> Option<Cmd> {
@@ -4448,6 +4510,7 @@ impl eframe::App for App {
             self.handle_shortcuts(&ctx);
         }
         self.poll_validate(&ctx);
+        self.poll_repair(&ctx);
         self.check_dependencies(&ctx);
         if let Some(c) = self.top_bar(ui) {
             self.run(c, &ctx);

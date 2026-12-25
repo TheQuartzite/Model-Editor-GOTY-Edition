@@ -1123,6 +1123,10 @@ top of that file**; a test fails without them. When the release is published, it
 GitHub is filled in from the same file (`packaging/release-notes.sh`), and that page is
 where older copies of the app read what is new.
 
+The editor and Malen share one version number. To make a new version, set it in both
+`Cargo.toml` files and add notes to both `CHANGELOG.md` files, also for an app that didn't
+change. `packaging/check-versions.sh` stops the release if the numbers differ.
+
 ## Reporting a bug
 
 Help → Report a bug (`tpf3-model-editor --report-bug` opens it directly) writes a bug

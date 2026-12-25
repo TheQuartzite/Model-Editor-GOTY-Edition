@@ -5,8 +5,10 @@
 #   release yet is built and released on this repo's Releases page, tagged
 #   `model-editor-vX.Y.Z` or `malen-vX.Y.Z`, with its AppImage, .zsync
 #   file and .exe. The apps update themselves from there, and so does Gear Lever.
-#   So: bump the version in a PR, add its notes to the app's CHANGELOG.md, merge it,
-#   and the release follows, with those notes on its page.
+#   So: bump the version in a PR, add its notes to CHANGELOG.md, merge it, and the
+#   release follows, with those notes on its page.
+# - Both apps share one version number, so a bump is always made to both, with
+#   notes in both CHANGELOG.md files. Nothing is built while the numbers differ.
 # - On a pull request that touches packaging, the updater or an app's version,
 #   or run by hand from the Actions
 #   tab, both apps are only built; download them from the run's "Artifacts".
@@ -30,6 +32,7 @@ on:
       - "packaging/appimage/**"
       - "packaging/windows/**"
       - "packaging/release-notes.sh"
+      - "packaging/check-versions.sh"
       - ".github/workflows/appimage.yml"
   workflow_dispatch:
 
@@ -45,6 +48,8 @@ jobs:
       apps: ${{ steps.plan.outputs.apps }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check that both apps have the same version
+        run: packaging/check-versions.sh
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}

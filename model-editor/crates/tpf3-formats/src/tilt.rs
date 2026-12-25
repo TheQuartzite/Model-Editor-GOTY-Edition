@@ -13,7 +13,12 @@
 //! pivot's offset, so nothing moves while the train is upright. Wheels, bogies and
 //! nodes the game places on the track (`fakeBogies`) stay where they are.
 //!
-//! The game's `tilt.ani` leans about 9 degrees at most. For another angle, a copy
+//! A pantograph has to stay under the overhead wire. On a real tilting train it stands
+//! on a frame that is tied to the bogie, or driven against the tilt, so the roof moves
+//! under it. Here its node goes beside the leaning ones, however deep in the body it
+//! was: it keeps its place, and what raises it goes on as if the train were upright.
+//!
+//! The game's `tilt.ani` leans about 8 degrees at most. For another angle, a copy
 //! with its rotations scaled is written beside the model. It is always made from the
 //! game's file, so that which end leans to which side never has to be guessed.
 
@@ -43,7 +48,7 @@ const SCRIPT_BEFORE: &str = "scriptBeforeTilt";
 /// What the game's own faster tilting trains use for `curveSpeedScale`.
 pub const FAST_CURVES: f64 = 1.25;
 /// The game's own lean, for when its file can't be read.
-pub const GAME_ANGLE: f64 = 9.0;
+pub const GAME_ANGLE: f64 = 8.0;
 
 const PIVOT: &str = "tilt_pivot";
 const BODY: &str = "tilt_body";
@@ -209,6 +214,8 @@ struct Layout {
     containers: Vec<usize>,
     /// Children of those: (node, leans unless told otherwise).
     free: Vec<(usize, bool)>,
+    /// The pantographs among those, which are not chosen one by one.
+    pantographs: Vec<usize>,
     /// Containers that draw something themselves, which can't lean.
     drawing: Vec<usize>,
 }
@@ -275,7 +282,7 @@ fn layout(mdl: &Mdl, lod: usize) -> Layout {
     let name = |i: usize| leaf(&nodes[i].node_path);
     let axle: Vec<bool> = (0..nodes.len()).map(|i| axles.contains(name(i))).collect();
     let total = axle.iter().filter(|a| **a).count();
-    let pantographs: HashSet<usize> = panto::find(mdl).into_iter().filter(|_| lod == 0).collect();
+    let pantographs = pantographs_in(mdl, lod).0;
     let draws = |i: usize| {
         tables[i]
             .as_table()
@@ -298,11 +305,11 @@ fn layout(mdl: &Mdl, lod: usize) -> Layout {
                         .as_table()
                         .is_some_and(|t| t.get("skin").is_some())
                 });
-                let lean = !skinned
-                    && !sounds_like_running_gear(name(k))
-                    && !pantographs.contains(&k)
-                    && !name(k).to_lowercase().starts_with("panto");
-                out.free.push((k, lean));
+                if pantographs.contains(&k) {
+                    out.pantographs.push(k);
+                }
+                out.free
+                    .push((k, !skinned && !sounds_like_running_gear(name(k))));
                 continue;
             }
             let bogie = sounds_like_running_gear(name(k))
@@ -317,11 +324,95 @@ fn layout(mdl: &Mdl, lod: usize) -> Layout {
     out
 }
 
+/// The pantographs of one LOD, wherever they hang, each by the node that holds all of
+/// it. And the nodes that hold a split pantograph but aren't one: 0.5.44 left the arms
+/// on the body when it cut a pantograph out of the body's mesh.
+fn pantographs_in(mdl: &Mdl, lod: usize) -> (Vec<usize>, Vec<usize>) {
+    let nodes = mdl.nodes(lod);
+    let name = |i: usize| leaf(&nodes[i].node_path).to_lowercase();
+    // The Pantographs tool writes down which part each of its moving ones is.
+    let params = metadata(mdl, "transformatorConfig").and_then(|c| c.get_table("params"));
+    let told: Vec<String> = (1..=script::MOST)
+        .filter_map(|n| params?.get_str(&format!("pantograph{n}Node")))
+        .map(without_lod)
+        .collect();
+    let told = |i: usize| told.contains(&without_lod(&name(i)));
+    let looks_like_body = |i: usize| {
+        let other = children(&nodes, i).any(|k| !name(k).starts_with("pantograph"));
+        let n = name(i);
+        other
+            || ["body", "kasten", "shell", "hull", "roof"]
+                .iter()
+                .any(|w| n.contains(w))
+    };
+    let (rigs, bodies): (Vec<usize>, Vec<usize>) = rise::rigs(mdl, lod)
+        .into_iter()
+        .partition(|i| told(*i) || name(*i).contains("panto") || !looks_like_body(*i));
+    let mut all: BTreeSet<usize> = (0..nodes.len()).filter(|i| told(*i)).collect();
+    all.extend(rigs);
+    let on_body = |i: usize| nodes[i].parent.is_some_and(|p| bodies.contains(&p));
+    all.extend(
+        panto::find_in(mdl, lod)
+            .into_iter()
+            .filter(|i| !on_body(*i)),
+    );
+    let under = |mut i: usize| {
+        std::iter::from_fn(|| {
+            i = nodes[i].parent?;
+            Some(i)
+        })
+        .any(|p| all.contains(&p))
+    };
+    let tops = all.iter().copied().filter(|i| !under(*i)).collect();
+    (tops, bodies)
+}
+
+/// Whether a pantograph is still partly in the body's mesh, so that it can't stay
+/// level until the Pantographs tool has set it up again.
+pub fn pantograph_in_body(mdl: &Mdl) -> bool {
+    !pantographs_in(mdl, 0).1.is_empty()
+}
+
+/// The names of the model's pantographs, wherever they hang. They are kept out of
+/// [`candidates`], as they lean or stay level all together.
+pub fn pantographs(mdl: &Mdl) -> Vec<String> {
+    let nodes = mdl.nodes(0);
+    pantographs_in(mdl, 0)
+        .0
+        .into_iter()
+        .map(|i| leaf(&nodes[i].node_path).to_string())
+        .collect()
+}
+
+/// Whether any pantograph of the model as it is leans with the body.
+pub fn pantographs_lean(mdl: &Mdl) -> bool {
+    let nodes = mdl.nodes(0);
+    pantographs_in(mdl, 0)
+        .0
+        .into_iter()
+        .any(|p| pivot_above(&nodes, p).is_some())
+}
+
+/// The nearest of our pivots that `i` hangs on.
+fn pivot_above(nodes: &[NodeInfo], mut i: usize) -> Option<usize> {
+    while let Some(p) = nodes[i].parent {
+        if is_ours(nodes, p) {
+            return Some(p);
+        }
+        i = p;
+    }
+    None
+}
+
 /// The parts of an upright model that can lean, in file order.
 pub fn candidates(upright: &Mdl) -> Vec<Candidate> {
     let nodes = upright.nodes(0);
     let mut out: Vec<Candidate> = Vec::new();
-    for (i, lean) in layout(upright, 0).free {
+    let l = layout(upright, 0);
+    for (i, lean) in l.free {
+        if l.pantographs.contains(&i) {
+            continue;
+        }
         let name = leaf(&nodes[i].node_path);
         match out.iter_mut().find(|c| c.name == name) {
             Some(c) => c.count += 1,
@@ -351,14 +442,17 @@ fn chosen(choices: &Choices, name: &str) -> Option<bool> {
 }
 
 /// The nodes of `lod` that lean, each with everything on it.
-fn leaning_tops(upright: &Mdl, lod: usize, choices: &Choices) -> Vec<usize> {
+fn leaning_tops(upright: &Mdl, lod: usize, s: &Settings) -> Vec<usize> {
     let nodes = upright.nodes(lod);
-    layout(upright, lod)
-        .free
+    let l = layout(upright, lod);
+    l.free
         .into_iter()
         .filter(|(i, lean)| {
+            if l.pantographs.contains(i) {
+                return !s.level_pantographs;
+            }
             let name = leaf(&nodes[*i].node_path);
-            let told = chosen(choices, name).filter(|_| lod == 0 || !name.starts_with('#'));
+            let told = chosen(&s.choices, name).filter(|_| lod == 0 || !name.starts_with('#'));
             told.unwrap_or(*lean)
         })
         .map(|(i, _)| i)
@@ -366,12 +460,19 @@ fn leaning_tops(upright: &Mdl, lod: usize, choices: &Choices) -> Vec<usize> {
 }
 
 /// Every node of `lod` that leans, for the preview.
-pub fn leaning(upright: &Mdl, lod: usize, choices: &Choices) -> Vec<bool> {
+pub fn leaning(upright: &Mdl, lod: usize, s: &Settings) -> Vec<bool> {
     let nodes = upright.nodes(lod);
     let mut out = vec![false; nodes.len()];
-    for t in leaning_tops(upright, lod, choices) {
+    for t in leaning_tops(upright, lod, s) {
         for i in subtree(&nodes, t) {
             out[i] = true;
+        }
+    }
+    if s.level_pantographs {
+        for (p, _) in to_lift(upright, lod).0 {
+            for i in subtree(&nodes, p) {
+                out[i] = false;
+            }
         }
     }
     out
@@ -437,6 +538,118 @@ fn scaled_ani(game: &MatrixKeys, angle: f64) -> String {
     )
 }
 
+// ---- Pantographs ----
+
+/// The pantographs that hang on a part that leans or may lean: each with the node to
+/// hang it on instead, which stays upright. And those that can't be moved there, as a
+/// part they hang on has an animation of its own.
+fn to_lift(mdl: &Mdl, lod: usize) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let nodes = mdl.nodes(lod);
+    let l = layout(mdl, lod);
+    let (mut lift, mut stuck) = (Vec::new(), Vec::new());
+    for p in pantographs_in(mdl, lod).0 {
+        // In a model that leans, the parts below the pivot; else the top part it is on.
+        let pivot = pivot_above(&nodes, p);
+        let mut i = p;
+        let mut animated = false;
+        let target = loop {
+            let Some(up) = nodes[i].parent else {
+                break None;
+            };
+            if pivot == Some(up) || (pivot.is_none() && l.containers.contains(&up)) {
+                break if pivot.is_some() {
+                    nodes[up].parent
+                } else {
+                    Some(up)
+                };
+            }
+            animated |= !nodes[up].animations.is_empty();
+            i = up;
+        };
+        match target {
+            // Beside the parts that lean already, or on a bogie.
+            Some(_) if i == p && pivot.is_none() => {}
+            Some(_) if pivot.is_none() && !l.free.iter().any(|(f, _)| *f == i) => {}
+            Some(_) if animated => stuck.push(p),
+            Some(t) => lift.push((p, t)),
+            None => {}
+        }
+    }
+    (lift, stuck)
+}
+
+/// Hang the pantographs on nodes that don't lean, where they are in the model now.
+/// `None` if there is nothing to move.
+fn lifted(mdl: &Mdl, notes: &mut Vec<String>) -> Result<Option<Mdl>, String> {
+    let src = &mdl.file.src;
+    let mut e = Edits::new();
+    let mut numbers: BTreeMap<usize, usize> = BTreeMap::new();
+    for lod in 0..mdl.lods().len() {
+        let nodes = mdl.nodes(lod);
+        let (lift, stuck) = to_lift(mdl, lod);
+        if lod == 0 {
+            for p in stuck {
+                notes.push(format!(
+                    "\"{}\" hangs on a part with an animation of its own, so it leans with the body.",
+                    leaf(&nodes[p].node_path)
+                ));
+            }
+        }
+        if lift.is_empty() {
+            continue;
+        }
+        let tables = lod_node_tables(mdl, lod);
+        for (p, target) in &lift {
+            let back = invert(&world_of(mdl, lod, *target)).ok_or_else(|| {
+                format!(
+                    "\"{}\" is squashed flat, so nothing can hang on it",
+                    leaf(&nodes[*target].node_path)
+                )
+            })?;
+            let span = tables[*p].span;
+            let mut own = Edits::new();
+            let place = mat_mul(&back, &world_of(mdl, lod, *p));
+            set_field(&mut own, src, tables[*p], "transf", &matrix(&place));
+            let text = edited(src, span, &own)?;
+            remove_entry(&mut e, src, span.start, span.end);
+            let list = tables[*target]
+                .as_table()
+                .and_then(|t| t.get("children"))
+                .filter(|c| c.as_table().is_some())
+                .ok_or("the model lists its parts in a script, which the editor can't change")?;
+            crate::mdl_edit::insert_entry(&mut e, src, list, &text);
+        }
+        if lod == 0 {
+            let mut order = Vec::new();
+            let mut todo = vec![0];
+            while let Some(i) = todo.pop() {
+                order.push(i);
+                let mut kids: Vec<usize> = children(&nodes, i)
+                    .filter(|k| !lift.iter().any(|(p, _)| p == k))
+                    .collect();
+                kids.extend(lift.iter().filter(|(_, t)| *t == i).map(|(p, _)| *p));
+                todo.extend(kids.into_iter().rev());
+            }
+            numbers.extend(order.into_iter().enumerate().map(|(new, old)| (old, new)));
+        }
+    }
+    if e.is_empty() {
+        return Ok(None);
+    }
+    reattach(mdl, &mut e, &|_| None, &|i| numbers.get(&i).copied());
+    let text = checked(e, src)?;
+    Mdl::parse(text).map(Some).map_err(|e| e.to_string())
+}
+
+/// For a tool that has put a pantograph on the model: the model's text with its
+/// pantographs clear of the leaning body, if it has one and they are on it.
+pub fn keep_level(mdl: &Mdl) -> Result<Option<String>, String> {
+    if !matches!(now(mdl), Now::Ours { .. }) || !pantographs_lean(mdl) {
+        return Ok(None);
+    }
+    Ok(lifted(mdl, &mut Vec::new())?.map(|m| m.file.src))
+}
+
 // ---- Adding ----
 
 /// How a model should lean.
@@ -447,6 +660,8 @@ pub struct Settings {
     pub angle: Option<f64>,
     /// Height above the rail that the body turns about, in metres.
     pub height: f64,
+    /// Keep the pantographs upright under the wire while the body leans.
+    pub level_pantographs: bool,
     /// `curveSpeedScale`; `None` leaves it out of the file.
     pub curve_speed: Option<f64>,
 }
@@ -765,12 +980,17 @@ pub fn plan(
             n.join(", ")
         ));
     }
-    let up = upright(mdl)?.mdl;
     let (ani, file) = animation_for(ws, loc, s.angle)?;
     let mut change = Change {
         files: file.into_iter().collect(),
         ..Default::default()
     };
+    let mut up = upright(mdl)?.mdl;
+    if s.level_pantographs {
+        if let Some(m) = lifted(&up, &mut change.notes)? {
+            up = m;
+        }
+    }
     let src = &up.file.src;
     let mut e = Edits::new();
     let mut renamed: BTreeMap<String, String> = BTreeMap::new();
@@ -787,7 +1007,7 @@ pub fn plan(
             continue;
         }
         let l = layout(&up, lod);
-        let tops: HashSet<usize> = leaning_tops(&up, lod, &s.choices).into_iter().collect();
+        let tops: HashSet<usize> = leaning_tops(&up, lod, s).into_iter().collect();
         if lod == 0 {
             leans = tops.len();
             for d in &l.drawing {

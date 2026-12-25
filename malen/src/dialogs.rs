@@ -348,7 +348,8 @@ impl MalenApp {
                                 });
                                 ui.end_row();
                                 ui.label("Mipmaps");
-                                ui.checkbox(&mut d.mipmaps, "Generate mipmaps");
+                                ui.checkbox(&mut d.mipmaps, "Generate mipmaps")
+                                    .on_hover_text("Transport Fever 3 reports an error for a texture without them. This is ticked again for the next image.");
                                 ui.end_row();
                                 ui.label("Header");
                                 ui.add_enabled_ui(matches!(d.format, DdsFormat::Bc1 | DdsFormat::Bc3 | DdsFormat::Rgba8 | DdsFormat::Bgra8), |ui| {

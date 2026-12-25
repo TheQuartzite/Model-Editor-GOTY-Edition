@@ -1833,7 +1833,7 @@ pub struct WellTextures {
     pub cblend: Rgba,
 }
 
-fn plain(size: [u32; 2], px: [u8; 4]) -> Rgba {
+pub(crate) fn plain(size: [u32; 2], px: [u8; 4]) -> Rgba {
     Rgba {
         width: size[0],
         height: size[1],
@@ -2123,7 +2123,7 @@ pub fn plan(
 /// The well's `.mtl`: the roof's own material with every texture swapped for the
 /// well's, so it has the shape the game already accepts for this vehicle. Falls
 /// back to a plain material when the roof's needs things the well hasn't got.
-fn own_material(
+pub(crate) fn own_material(
     ws: &Workspace,
     model: &ModelLocation,
     host: &NodeMesh,
@@ -2182,11 +2182,11 @@ fn own_material(
 
 /// `alb.dds` and so on. The game wants `.dds` for models. A flat normal map stays a
 /// `.tga`: compressing it would tilt the surface a little.
-fn texture_file(name: &str) -> String {
+pub(crate) fn texture_file(name: &str) -> String {
     format!("{name}.{}", if name == "nrm" { "tga" } else { "dds" })
 }
 
-fn encode(name: &str, img: &Rgba) -> Vec<u8> {
+pub(crate) fn encode(name: &str, img: &Rgba) -> Vec<u8> {
     match image::RgbaImage::from_raw(img.width, img.height, img.pixels.clone()) {
         Some(i) if name != "nrm" => to_dds(&i),
         _ => encode_tga(img),

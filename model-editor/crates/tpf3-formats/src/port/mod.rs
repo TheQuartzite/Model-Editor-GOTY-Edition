@@ -18,8 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use serde_json::json;
-
 use crate::modjson::{Author, ModInfo, ModJson, MAX_NAME_LEN};
 use convert::{Job, Porter, Work};
 use look::{group_of, key, OldMod, Vehicle};
@@ -106,8 +104,9 @@ pub struct Report {
     /// See-through materials that had nothing to see through.
     pub made_solid: usize,
     pub game_dirt: bool,
-    /// Pictures that changed from `.tga`, were compressed anew, or resized.
-    pub pictures: [usize; 3],
+    /// Pictures that changed from `.tga`, were compressed anew, resized, or got
+    /// the smaller sizes they lacked.
+    pub pictures: [usize; 4],
     pub files: usize,
     pub bytes: u64,
     /// The old mod's files that nothing chosen needs.
@@ -323,10 +322,7 @@ fn work(m: &OldMod, job: &Job) -> Result<(Vec<u8>, usize), String> {
 
 /// `mod.json`, `modinfo.json`, the translations and the cover.
 fn about_the_mod(m: &OldMod, opt: &Options, texts: &BTreeSet<String>) -> Vec<(String, Vec<u8>)> {
-    let mut mod_json = ModJson::new(&opt.mod_id);
-    for k in ["severityAdd", "severityRemove"] {
-        mod_json.extra.insert(k.into(), json!("WARNING"));
-    }
+    let mod_json = ModJson::new(&opt.mod_id);
     let info = ModInfo {
         name: opt.name.chars().take(MAX_NAME_LEN).collect(),
         summary: None,

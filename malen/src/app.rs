@@ -117,10 +117,12 @@ pub const FIRST_START: &str = "First start";
 impl MalenApp {
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         theme::apply(&cc.egui_ctx);
-        let settings: Settings = cc
+        let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, "settings"))
             .unwrap_or_default();
+        // An image saved without them by an older version must not decide for the next.
+        settings.save.dds.mipmaps = true;
         let log = changelog::Log::new(
             CHANGELOG,
             env!("CARGO_PKG_VERSION"),
@@ -359,6 +361,7 @@ impl MalenApp {
                 if let Some(fmt) = loaded.dds_format {
                     doc.dds = Some(io::dds::DdsOptions {
                         format: fmt,
+                        mipmaps: true,
                         ..self.settings.save.dds
                     });
                 }
@@ -531,6 +534,8 @@ impl MalenApp {
                 }
                 doc.mark_saved();
                 self.settings.save = opts;
+                // Only for this image: the game refuses a texture without them.
+                self.settings.save.dds.mipmaps = true;
                 self.remember(path);
                 let mut msg = format!("Saved {}", path.display());
                 if flattened {

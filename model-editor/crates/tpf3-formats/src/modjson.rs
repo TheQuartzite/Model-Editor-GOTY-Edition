@@ -4,7 +4,7 @@
 //! anything the editor doesn't know about.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,7 +15,7 @@ pub struct ModJson {
     #[serde(
         default,
         deserialize_with = "null_as_empty",
-        skip_serializing_if = "Vec::is_empty"
+        serialize_with = "empty_as_null"
     )]
     pub dependencies: Vec<Dependency>,
     #[serde(flatten)]
@@ -24,6 +24,10 @@ pub struct ModJson {
 
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Dependency>, D::Error> {
     Ok(Option::<Vec<Dependency>>::deserialize(d)?.unwrap_or_default())
+}
+
+fn empty_as_null<S: serde::Serializer>(d: &[Dependency], s: S) -> Result<S::Ok, S::Error> {
+    (!d.is_empty()).then_some(d).serialize(s)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,12 +70,24 @@ pub struct DependencyInfo {
 }
 
 impl ModJson {
+    /// With every field that the game's own mods have, in their spelling.
     pub fn new(mod_id: impl Into<String>) -> Self {
+        let script = || json!({ "fileName": "" });
+        let extra = [
+            ("incompatibilities", Value::Null),
+            ("options", Value::Null),
+            ("params", json!([])),
+            ("postRunScript", script()),
+            ("preRunScript", script()),
+            ("runScript", script()),
+            ("severityAdd", json!("None")),
+            ("severityRemove", json!("Warning")),
+        ];
         ModJson {
             mod_id: mod_id.into(),
             revision: 1,
             dependencies: Vec::new(),
-            extra: Map::new(),
+            extra: extra.map(|(k, v)| (k.to_string(), v)).into_iter().collect(),
         }
     }
 
@@ -106,6 +122,10 @@ impl ModJson {
         pretty(self)
     }
 }
+
+/// What `severityAdd` and `severityRemove` may be, spelt like this (docs: Mod structure).
+pub const SEVERITIES: [&str; 3] = ["None", "Warning", "Critical"];
+pub const SEVERITY_KEYS: [&str; 2] = ["severityAdd", "severityRemove"];
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_SUMMARY_LEN: usize = 100;
@@ -167,6 +187,15 @@ pub fn check_mod_json(v: &Value) -> Vec<String> {
         None => out.push("revision is missing (use 1 for a first release)".into()),
         Some(r) if r.as_u64().is_none() => out.push("revision must be a whole number".into()),
         _ => {}
+    }
+    for k in SEVERITY_KEYS {
+        match obj.get(k) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) if SEVERITIES.contains(&s.as_str()) => {}
+            Some(v) => out.push(format!(
+                "{k} is {v}, but the game only knows \"None\", \"Warning\" and \"Critical\", and may not find the mod otherwise"
+            )),
+        }
     }
     if let Some(deps) = obj.get("dependencies").filter(|d| !d.is_null()) {
         match deps.as_array() {
@@ -241,7 +270,7 @@ mod tests {
     const EXAMPLE: &str = r#"{
   "modId": "quarter_br218_red",
   "revision": 1,
-  "severityAdd": "NONE",
+  "severityAdd": "None",
   "dependencies": [
     { "mod": { "modId": "someone_br218", "revisionMin": 2 }, "modInfo": { "displayName": "BR 218" }, "loadBefore": true }
   ],
@@ -255,7 +284,7 @@ mod tests {
         assert!(m.depends_on("someone_br218"));
         let again: ModJson = serde_json::from_str(&m.to_json()).unwrap();
         assert_eq!(again, m);
-        assert!(m.to_json().contains("\"severityAdd\": \"NONE\""));
+        assert!(m.to_json().contains("\"severityAdd\": \"None\""));
     }
 
     #[test]

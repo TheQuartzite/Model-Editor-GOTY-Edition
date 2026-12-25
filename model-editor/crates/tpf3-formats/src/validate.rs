@@ -10,11 +10,13 @@ use serde_json::Value;
 
 use crate::lua::{line_col, ParseError, Span};
 use crate::mdl::Mdl;
-use crate::modjson::{check_mod_info, check_mod_json};
+use crate::modjson::{check_mod_info, check_mod_json, SEVERITY_KEYS};
 use crate::msh;
 use crate::mtl::Mtl;
 use crate::names::content_path_problems;
 use crate::path::{ResPath, Resolved, Scope};
+use crate::repair::{self, Repair};
+use crate::texture::levels_for;
 use crate::workspace::{Location, Workspace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -46,6 +48,8 @@ pub struct Issue {
     pub message: String,
     /// What to do about it, when there's something obvious.
     pub hint: Option<String>,
+    /// The editor can put it right.
+    pub repair: Option<Repair>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -63,6 +67,12 @@ impl Report {
     pub fn has_errors(&self) -> bool {
         self.count(Severity::Error) > 0
     }
+    /// The last issue can be put right by the editor.
+    fn repairable(&mut self, how: Repair) {
+        if let Some(i) = self.issues.last_mut() {
+            i.repair = Some(how);
+        }
+    }
     fn push(
         &mut self,
         severity: Severity,
@@ -77,6 +87,7 @@ impl Report {
             line,
             message: message.into(),
             hint: hint.map(str::to_string),
+            repair: None,
         });
     }
 }
@@ -181,6 +192,10 @@ pub fn validate(ws: &Workspace) -> Report {
         cx.check_wav(f);
     }
 
+    for f in &files {
+        cx.check_texture_levels(f);
+    }
+
     // Materials and meshes nothing points to.
     for f in files
         .iter()
@@ -275,6 +290,26 @@ impl Ctx<'_> {
         }
     }
 
+    /// The game refuses a texture without all its mip levels.
+    fn check_texture_levels(&mut self, rel: &str) {
+        if !self.referenced.contains(rel) {
+            return;
+        }
+        if let Some((w, h, have)) =
+            repair::short_of_levels(&self.ws.current.content_dir().join(rel))
+        {
+            let want = levels_for(w, h);
+            self.report.push(
+                Severity::Error,
+                Some(&format!("content/{rel}")),
+                None,
+                format!("has {have} mipmap(s), expected {want} for {w}x{h}"),
+                None,
+            );
+            self.report.repairable(Repair::Mipmaps);
+        }
+    }
+
     fn check_mod_json(&mut self) {
         let path = self.ws.current.mod_json_path();
         let Some(v) = self.read_json(
@@ -285,8 +320,12 @@ impl Ctx<'_> {
             return;
         };
         for p in check_mod_json(&v) {
+            let severity = SEVERITY_KEYS.iter().any(|k| p.starts_with(k));
             self.report
                 .push(Severity::Error, Some("mod.json"), None, p, None);
+            if severity {
+                self.report.repairable(Repair::Severity);
+            }
         }
         if let Some(list) = v.get("dependencies").and_then(Value::as_array) {
             for d in list {
@@ -557,6 +596,7 @@ impl Ctx<'_> {
                 line: f.line,
                 message: f.message,
                 hint: f.hint,
+                repair: None,
             });
         }
         self.check_mesh_attributes(rel, &src, &mdl);

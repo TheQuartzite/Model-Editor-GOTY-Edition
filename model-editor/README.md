@@ -769,12 +769,14 @@ problem's file opens that model. Selecting a material shows its textures by plai
 name. Select one and press Ctrl+E to open it in your art app (set the command in
 Settings).
 
-### Embellishments
+### Discord
 
 *Settings › Discord* can show MCE on your Discord profile. It is off until you switch it
 on, and then you choose what is shown: what you're doing, the names of the file and mod
 (off until you tick it), the time, and a button to the GitHub page. MCE talks only to the
 Discord on the same computer.
+
+### Embellishments
 
 *Settings › Embellishments* has a switch for every animation. Changes show at once
 and are saved as you click; none of them changes what the editor does.

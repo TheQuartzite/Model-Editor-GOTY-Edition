@@ -827,9 +827,20 @@ model and cut to the shape of the surface underneath, live as you move it.
   (a bodyside carrying on over a doorway, say) are looked through. The panel lists
   the parts it sticks to after **On:**.
 
+To put the same decal in more places:
+
+- **Copy here** saves a copy where the decal is now and keeps it in hand for the next
+  spot. A saved decal you opened with **Change…** stays where it was. **Done** ends it.
+- **Duplicate** saves the decal and goes on with a second one beside it, with the same
+  settings.
+- Both are also in the list of saved decals. There **Copy here** puts the copy in the
+  middle of the view, so look at the new spot first.
+
+Every copy is a decal of its own, with its own files, and can be changed or removed alone.
+
 **Save to the model** writes a thin mesh per LOD, a material and two textures
 (`decal_<name>…`) into the mod and adds them to the `.mdl`. Saved decals are listed in the
-panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
+panel, where **Change…**, **Duplicate**, **Copy here** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
 
 #### Decal sheets
@@ -875,6 +886,19 @@ light parts stand out. **Stands out** switches that to the dark parts or to noth
   them. Everything else works as for flat decals, **Change…** included.
 
 Plates are real geometry in a solid `PHYSICAL` material.
+
+#### The meshes
+
+Decals and plates hold triangles only, with no many-sided faces and no corners halfway
+along a neighbour's edge. What lies in one plane is joined first, so the model's own
+triangles underneath leave no cuts, and a picture that isn't square is cut along its
+outline. A plate's raised parts are cut out of its face and share their corners with it,
+and each wall is made of four-cornered pieces, two triangles each. Flat faces get
+only the few extra corners that keep splinters away; most triangles go into the outlines. Decals and plates from
+before 7.0.5 keep their old mesh until you save them again (**Change…**, then **Save to
+the model**).
+
+![The triangles of a nameplate and a plaque, before and after 7.0.5](docs/screenshots/decal-mesh.png)
 
 ![A nameplate with raised letters](docs/screenshots/nameplate.png)
 

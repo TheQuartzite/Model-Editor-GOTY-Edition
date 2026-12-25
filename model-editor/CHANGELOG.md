@@ -15,7 +15,7 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · Decals · Copy here.** Saves a copy where the decal is now and keeps it in hand for the next spot. On a saved decal it puts a copy in the middle of the view.
 - **New · Decals · Duplicate.** Starts a second decal beside the first with the same settings, ready to drag into place. Works for pictures, sheets and nameplates.
 - **Changed · Decals · Cleaner meshes.** No many-sided faces and no loose corners along edges. On a flat side a picture is two triangles, or follows its outline instead of steps.
-- **Changed · Decals · Cleaner nameplates.** Even triangles instead of long splinters, and raised letters share their corners with the plate. Save an older plate again to get this.
+- **Changed · Decals · Cleaner nameplates.** Raised letters share their corners with the plate, with few triangles and hardly any splinters. Save an older plate again to get this.
 - **New · Model Splicer · Shorten a vehicle.** Choose a section along it. The section goes, its two ends are drawn together, and bogies, doors, lights and labels move along.
 - **New · Model Splicer · See it closed up first.** On the Shorten tab, the 3D view can show the vehicle at its new length before anything is written.
 - **New · Model Splicer · Delete a piece.** Takes what is in the box out of the model and leaves the clipboard as it is, for a coupler or a gangway.
@@ -29,6 +29,7 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · 3D preview · Material scales.** albedo_scale and alpha_scale from the .mtl change the colour and opacity in the preview, as they do in the game.
 - **Changed · Materials · Albedo scale with sliders.** Red, green and blue each have a slider and a number, and can go above 1. Before, it was a colour called Tint that stopped at 1.
 - **Changed · Materials · The game's names and order.** Settings are listed as in the game's own Materials Editor, on a tab of their own beside the textures.
+- **New · Materials · See changes as you make them.** The 3D view follows albedo, alpha, normal and emissive scale before you save.
 - **New · Materials · Reset arrows.** Put back one value, a whole setting or a texture. A setting that is reset is taken out of the file, so the game uses its own values.
 - **New · Materials · The game's templates.** Alpha test, dirt/rust and light receiver can be filled in with the values the game's own editor offers, such as Interior / Exterior Glass.
 - **Fixed · Materials · Overlay textures.** New overlays were written under a made-up name, op1Tex. They now use the game's own, opTex1 and opTex2.

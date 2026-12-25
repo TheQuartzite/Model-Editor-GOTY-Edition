@@ -8,12 +8,16 @@
 //! and a node in the `.mdl`. The settings are kept in the material, so a decal
 //! can be opened and changed later.
 //!
+//! An image can be a [`sheet`] of many decals: [`Decal::area`] says which part of it
+//! this one shows.
+//!
 //! With [`Decal::plate`] set it's a [`plate`] with depth instead: a nameplate or badge.
 
 pub mod art;
 pub mod files;
 pub mod geom;
 pub mod plate;
+pub mod sheet;
 pub mod test_sheet;
 
 use serde::{Deserialize, Serialize};
@@ -80,6 +84,8 @@ pub struct Decal {
     pub name: String,
     /// The picture it was made from.
     pub image: std::path::PathBuf,
+    /// The part of the picture it shows, in pixels, or `None` for all of it.
+    pub area: Option<sheet::Area>,
     /// Middle of the decal, in model space (metres).
     pub center: [f32; 3],
     /// Which way it faces, away from the surface.
@@ -113,6 +119,7 @@ impl Default for Decal {
         Decal {
             name: "decal".into(),
             image: Default::default(),
+            area: None,
             center: [0.0; 3],
             normal: [0.0, -1.0, 0.0],
             width: 1.0,

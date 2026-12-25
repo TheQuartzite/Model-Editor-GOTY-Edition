@@ -151,6 +151,8 @@ fn decal() -> Decal {
         width: 2.0,
         height: 1.0,
         fit: Fit::Surface,
+        // Kept with the other settings.
+        area: Some([10, 20, 200, 100]),
         ..Default::default()
     }
 }

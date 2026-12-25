@@ -42,6 +42,8 @@ pub struct Config {
     pub last_seen_crash: Option<PathBuf>,
     /// Recently opened models, newest first.
     pub recent: Vec<PathBuf>,
+    /// Decal sheets you opened, newest first.
+    pub decal_sheets: Vec<PathBuf>,
     /// You said "Not now" to adding the AppImage to the app menu.
     pub app_menu_declined: bool,
     /// The first-start animation and set-up have been shown. Settings saved before

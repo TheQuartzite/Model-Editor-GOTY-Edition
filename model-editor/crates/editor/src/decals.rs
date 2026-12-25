@@ -6,6 +6,9 @@
 //! preview. Drag the decal to move it over the model, a corner to scale it, the
 //! round handle to turn it. Dragging anywhere else still turns the model.
 //!
+//! The image can be a sheet with many decals on it: each decal shows one part, picked
+//! in [`crate::decal_sheet`].
+//!
 //! A decal can also be a raised plate: a nameplate, a depot plaque or a badge, made
 //! from an image or from text ([`crate::nameplate`]).
 
@@ -19,17 +22,23 @@ use tpf3_formats::decal::art::Art;
 use tpf3_formats::decal::files::{self, Saved};
 use tpf3_formats::decal::geom::{self, Frame, Tri, V3};
 use tpf3_formats::decal::plate::{self, Finish, Plate, Raised, Shape};
+use tpf3_formats::decal::sheet::Area;
 use tpf3_formats::decal::{test_sheet, Decal, Fit, Lettering, Outline};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::scene::{self, ModelLocation};
 use tpf3_formats::texture::Rgba;
 use tpf3_formats::workspace::Workspace;
 
+use crate::decal_sheet::{SheetEvent, SheetWindow};
 use crate::tool_icons::{form_row, numbers};
 use crate::{nameplate, theme};
 
 /// Longest side of the picture the preview shows while placing.
 const PREVIEW_SIDE: u32 = 2048;
+/// How many decal sheets are remembered.
+const SHEETS_KEPT: usize = 8;
+/// A decal's smallest and largest side in metres.
+const SIDES: std::ops::RangeInclusive<f32> = 0.02..=40.0;
 
 pub enum DecalEvent {
     None,
@@ -76,6 +85,49 @@ struct Editing {
     keep_shape: bool,
 }
 
+impl Editing {
+    /// Show another picture.
+    fn set_art(&mut self, art: Art) {
+        if let Some(p) = &mut self.decal.plate {
+            let new = Plate::for_art(&art);
+            (p.raised, p.level) = (new.raised, new.level);
+        }
+        self.art = art;
+        self.pictured = None;
+        self.pressed = None;
+    }
+}
+
+/// The size a picture starts at: a metre and a half long, but no taller than a metre.
+fn first_size(art: &Art) -> (f32, f32) {
+    let width = 1.5f32.min(art.aspect());
+    (width, width / art.aspect())
+}
+
+/// The size of `art` at the scale that decal `d` shows `other` in.
+fn size_like(art: &Art, other: &Art, d: &Decal) -> (f32, f32) {
+    let (w, h) = art.image.dimensions();
+    let (ow, oh) = other.image.dimensions();
+    let w = w as f32 * d.width / ow as f32;
+    let h = h as f32 * d.height / oh as f32;
+    let k = 1f32
+        .max(SIDES.start() / w.min(h))
+        .min(SIDES.end() / w.max(h));
+    (w * k, h * k)
+}
+
+/// The sheets to list in the panel.
+fn offered(recent: &[PathBuf], saved: &[Saved]) -> Vec<PathBuf> {
+    let used = saved.iter().filter(|s| s.decal.area.is_some());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in used.map(|s| &s.decal.image).chain(recent) {
+        if !out.contains(p) && p.is_file() {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
 /// What a plate's outlines depend on besides the picture: its mirroring, which parts
 /// stand out and from what level, and the proportions. Not the size: they scale along.
 type ShapeKey = (bool, Raised, u32, i32);
@@ -119,12 +171,20 @@ pub struct DecalTool {
     square: bool,
     message: Option<(bool, String)>,
     next_picture: u64,
+    /// The open decal sheet. It stays open after a save, for the next decal.
+    sheet: Option<SheetWindow>,
+    /// Sheets opened lately, newest first. The app keeps them in its settings.
+    pub sheets: Vec<PathBuf>,
+    /// The ones offered in the panel: those and the sheets this model's decals are
+    /// from, as far as their files are still there.
+    offered: Vec<PathBuf>,
 }
 
 impl DecalTool {
-    pub fn new(ws: Workspace, file: &Path, mdl: Mdl) -> Self {
+    pub fn new(ws: Workspace, file: &Path, mdl: Mdl, sheets: Vec<PathBuf>) -> Self {
         let model = ModelLocation::find(&ws, file);
         let saved = files::list(&ws, &model, &mdl);
+        let offered = offered(&sheets, &saved);
         DecalTool {
             ws,
             model,
@@ -139,6 +199,9 @@ impl DecalTool {
             square: true,
             message: None,
             next_picture: 1,
+            sheet: None,
+            sheets,
+            offered,
         }
     }
 
@@ -151,6 +214,7 @@ impl DecalTool {
         let file = self.model.file.clone();
         self.model = ModelLocation::find(&ws, &file);
         self.saved = files::list(&ws, &self.model, &mdl);
+        self.offered = offered(&self.sheets, &self.saved);
         self.ws = ws;
         self.mdl = mdl;
         self.surface = None;
@@ -189,13 +253,11 @@ impl DecalTool {
     pub fn start(&mut self, image: &Path) {
         crashlog::action(format!("decal: image {}", image.display()));
         self.message = None;
-        let art = match Art::load(image) {
+        let art = match Art::load(image, None) {
             Ok(a) => a,
             Err(e) => return self.fail(format!("Can't use that image: {e}")),
         };
-        let aspect = art.aspect();
-        // A metre and a half long, but no taller than a metre.
-        let width = 1.5f32.min(aspect);
+        let (width, height) = first_size(&art);
         let decal = Decal {
             name: image
                 .file_stem()
@@ -203,7 +265,90 @@ impl DecalTool {
                 .unwrap_or_else(|| "decal".into()),
             image: image.to_path_buf(),
             width,
-            height: width / aspect,
+            height,
+            ..Default::default()
+        };
+        self.edit(decal, art, None);
+    }
+
+    /// Open a decal sheet to pick from.
+    pub fn open_sheet(&mut self, image: &Path) {
+        crashlog::action(format!("decal: sheet {}", image.display()));
+        match SheetWindow::open(image) {
+            Ok(s) => {
+                self.message = None;
+                self.sheet = Some(s);
+                self.sheets.retain(|p| p != image);
+                self.sheets.insert(0, image.to_path_buf());
+                self.sheets.truncate(SHEETS_KEPT);
+                self.offered = offered(&self.sheets, &self.saved);
+            }
+            Err(e) => self.fail(format!("Can't open that sheet: {e}.")),
+        }
+    }
+
+    /// The sheet's window, and what is picked there.
+    fn show_sheet(&mut self, ctx: &egui::Context) {
+        // Only for the decal that uses it.
+        let placing = self.editing.as_ref().map(|e| &e.decal);
+        let other =
+            |s: &SheetWindow| placing.is_some_and(|d| d.lettering.is_some() || d.image != s.path);
+        if self.sheet.as_ref().is_some_and(other) {
+            self.sheet = None;
+        }
+        let Some(s) = &mut self.sheet else { return };
+        match s.show(ctx, placing.and_then(|d| d.area), placing.is_some()) {
+            SheetEvent::None => {}
+            SheetEvent::Close => self.sheet = None,
+            SheetEvent::Pick(_) if self.saving.is_some() => {}
+            SheetEvent::Pick(area) => self.pick(area),
+        }
+    }
+
+    /// Show this part of the open sheet: on the decal being placed, or on a new one.
+    fn pick(&mut self, area: Option<Area>) {
+        let Some(s) = &self.sheet else { return };
+        let get = |area: Option<Area>| match area {
+            Some(a) => Art::from_sheet(&s.image, a),
+            None => Art::new(s.image.clone()),
+        };
+        let art = match get(area) {
+            Ok(a) => a,
+            Err(e) => return self.fail(format!("Can't use that part: {e}.")),
+        };
+        self.message = None;
+        if let Some(e) = &mut self.editing {
+            let size = match (e.decal.area, area) {
+                (Some(_), Some(_)) => size_like(&art, &e.art, &e.decal),
+                _ => first_size(&art),
+            };
+            (e.decal.width, e.decal.height) = size;
+            e.decal.area = area;
+            e.set_art(art);
+            return;
+        }
+        // As big as the last one from this sheet, so the figures of a number match.
+        let last = self
+            .saved
+            .iter()
+            .rev()
+            .map(|s| &s.decal)
+            .find(|d| d.image == s.path && d.area.is_some())
+            .filter(|_| area.is_some());
+        let size = last
+            .and_then(|d| Some(size_like(&art, &get(d.area).ok()?, d)))
+            .unwrap_or_else(|| first_size(&art));
+        let base = s.path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = (1..)
+            .map(|i| format!("{base} {i}"))
+            .find(|n| self.saved.iter().all(|s| s.decal.name != *n))
+            .unwrap_or_default();
+        let decal = Decal {
+            name,
+            image: s.path.clone(),
+            area,
+            width: size.0,
+            height: size.1,
             ..Default::default()
         };
         self.edit(decal, art, None);
@@ -261,7 +406,7 @@ impl DecalTool {
 
     /// Swap the image of the decal being placed, keeping its place and width.
     fn swap_image(&mut self, image: &Path) {
-        let art = match Art::load(image) {
+        let art = match Art::load(image, None) {
             Ok(a) => a,
             Err(e) => return self.fail(format!("Can't use that image: {e}")),
         };
@@ -270,13 +415,12 @@ impl DecalTool {
         e.decal.height = e.decal.width / art.aspect();
         e.decal.image = image.to_path_buf();
         e.decal.lettering = None;
-        if let Some(p) = &mut e.decal.plate {
-            let new = Plate::for_art(&art);
-            (p.raised, p.level) = (new.raised, new.level);
+        let was_part = e.decal.area.take().is_some();
+        e.set_art(art);
+        if was_part {
+            // Another sheet, most likely.
+            self.open_sheet(image);
         }
-        e.art = art;
-        e.pictured = None;
-        e.pressed = None;
     }
 
     /// Change a decal that's already on the model.
@@ -301,17 +445,18 @@ impl DecalTool {
             }
             return;
         }
-        let art: Result<Art, String> = Art::load(&decal.image).or_else(|first| {
+        let art: Result<Art, String> = Art::load(&decal.image, decal.area).or_else(|first| {
             if decal.plate.is_some() {
                 // The texture of a plate doesn't keep its outline.
                 return Err(first);
             }
             let stem = s.mtl_file.file_stem().unwrap_or_default().to_string_lossy();
             let tex = s.mtl_file.with_file_name(format!("tex/{stem}_alb.dds"));
-            let mut a = Art::load(&tex).map_err(|_| first)?;
+            let mut a = Art::load(&tex, None).map_err(|_| first)?;
             // That one was mirrored and turned over when it was written.
             a.turn_over(decal.mirror, decal.flip_v);
             decal.image = tex;
+            decal.area = None;
             Ok(a)
         });
         match art {
@@ -675,6 +820,7 @@ impl DecalTool {
         if let Some(f) = dropped {
             match self.editing {
                 Some(_) => self.swap_image(&f),
+                None if self.sheet.is_some() => self.open_sheet(&f),
                 None => self.start(&f),
             }
         }
@@ -716,6 +862,7 @@ impl DecalTool {
                 }
             }
         }
+        self.show_sheet(ui.ctx());
         if self.editing.is_some() {
             ui.add_enabled_ui(self.saving.is_none(), |ui| self.settings(ui, hidden));
         } else if let Some(e) = self.saved_list(ui) {
@@ -737,6 +884,34 @@ impl DecalTool {
             }
         }
         ui.weak("PNG, JPG, WebP, BMP, TGA or DDS. See-through parts stay see-through. You can also drop a file here.");
+        ui.add_space(6.0);
+        if theme::button(ui, "Use a decal sheet…")
+            .on_hover_text("Open one image with many decals on it")
+            .clicked()
+        {
+            if let Some(f) = pick_image() {
+                self.open_sheet(&f);
+            }
+        }
+        ui.weak("One image with many logos or numbers. Pick which part of it each decal shows.");
+        let mut sheet = None;
+        for p in &self.offered {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::button(ui, "Open").clicked() {
+                        sheet = Some(p.clone());
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let n = p.file_name().unwrap_or_default().to_string_lossy();
+                        ui.add(egui::Label::new(n).truncate())
+                            .on_hover_text(p.display().to_string());
+                    });
+                });
+            });
+        }
+        if let Some(p) = sheet {
+            self.open_sheet(&p);
+        }
         ui.add_space(6.0);
         if theme::button(ui, "Make a nameplate…")
             .on_hover_text("Type a name and get a plate with raised letters")
@@ -824,6 +999,7 @@ impl DecalTool {
 
     fn settings(&mut self, ui: &mut egui::Ui, hidden: &HashSet<String>) {
         let mut new_image = None;
+        let mut sheet = None;
         let mut test = false;
         let square_before = self.square;
         let Some(e) = &mut self.editing else { return };
@@ -871,10 +1047,25 @@ impl DecalTool {
                             .on_hover_text(d.image.display().to_string());
                     });
                     ui.end_row();
+                    ui.label("Shows")
+                        .on_hover_text("Which part of the image this decal shows");
+                    ui.horizontal(|ui| {
+                        if theme::button(ui, "Pick…")
+                            .on_hover_text("Open the image as a sheet and pick the part to show")
+                            .clicked()
+                        {
+                            sheet = Some(d.image.clone());
+                        }
+                        ui.weak(match d.area {
+                            Some([_, _, w, h]) => format!("{w} × {h} px of it"),
+                            None => "all of it".into(),
+                        });
+                    });
+                    ui.end_row();
                 }
                 ui.label("Width");
                 let mut w = d.width;
-                if ui.add(metres(&mut w, 0.02..=40.0)).changed() {
+                if ui.add(metres(&mut w, SIDES)).changed() {
                     if e.keep_shape {
                         d.height *= w / d.width;
                     }
@@ -883,7 +1074,7 @@ impl DecalTool {
                 ui.end_row();
                 ui.label("Height");
                 let mut h = d.height;
-                if ui.add(metres(&mut h, 0.02..=40.0)).changed() {
+                if ui.add(metres(&mut h, SIDES)).changed() {
                     if e.keep_shape {
                         d.width *= h / d.height;
                     }
@@ -987,7 +1178,9 @@ impl DecalTool {
             e.decal.normal = geom::square_to_side(e.decal.normal);
         }
         let redraw = e.decal.lettering != lettering_before;
-        if let Some(f) = new_image {
+        if let Some(f) = sheet {
+            self.open_sheet(&f);
+        } else if let Some(f) = new_image {
             self.swap_image(&f);
         } else if redraw {
             self.redraw_lettering();
@@ -1348,6 +1541,26 @@ mod tests {
         let (from, dir) = v.ray(at).unwrap();
         let want = geom::unit(geom::sub(target, from));
         assert!(geom::dot(dir, want) > 0.999_99, "{dir:?} {want:?}");
+    }
+
+    #[test]
+    fn parts_of_a_sheet_keep_their_scale() {
+        let art = |w, h| {
+            let px = image::Rgba([1, 2, 3, 255]);
+            Art::new(image::RgbaImage::from_pixel(w, h, px)).unwrap()
+        };
+        let d = Decal {
+            width: 0.5,
+            height: 0.25,
+            ..Default::default()
+        };
+        // 200 pixels were half a metre.
+        assert_eq!(size_like(&art(40, 80), &art(200, 100), &d), (0.1, 0.2));
+        // Too small to see: both sides grow alike.
+        let (w, h) = size_like(&art(4, 8), &art(200, 100), &d);
+        assert!((w - 0.02).abs() < 1e-6 && (h - 0.04).abs() < 1e-6);
+        assert_eq!(first_size(&art(400, 100)), (1.5, 0.375));
+        assert_eq!(first_size(&art(100, 200)), (0.5, 1.0));
     }
 
     #[test]

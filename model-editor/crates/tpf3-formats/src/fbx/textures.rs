@@ -375,7 +375,12 @@ fn make(map: &str, source: &Source) -> Result<(&'static str, Vec<u8>), String> {
     match source {
         // What the game reads already is copied untouched.
         Source::Picture(p) => match p.extension().as_str() {
-            "dds" => Ok(("dds", p.bytes()?)),
+            "dds" => {
+                let bytes = p.bytes()?;
+                // Except that the game wants every smaller size too.
+                let whole = texture::with_all_levels(&bytes).ok().flatten();
+                Ok(("dds", whole.unwrap_or(bytes)))
+            }
             "tga" => Ok(("tga", p.bytes()?)),
             _ => Ok(encode(map, p.load()?)),
         },

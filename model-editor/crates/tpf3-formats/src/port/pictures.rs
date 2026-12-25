@@ -55,6 +55,8 @@ pub enum Made {
     FromTga,
     Recompressed,
     Resized,
+    /// The smaller sizes it lacked were added.
+    Completed,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -64,22 +66,6 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 fn is_dds(b: &[u8]) -> bool {
     b.len() > 128 && &b[..4] == b"DDS "
-}
-
-/// The compression a `.dds` has, and where its picture starts.
-fn compression(b: &[u8]) -> Option<(DdsKind, usize)> {
-    Some(match b.get(84..88)? {
-        b"DXT1" => (DdsKind::Bc1, 128),
-        b"DXT5" => (DdsKind::Bc3, 128),
-        b"ATI2" | b"BC5U" => (DdsKind::Bc5, 128),
-        b"DX10" => match u32_at(b, 128) {
-            70..=72 => (DdsKind::Bc1, 148),
-            76..=78 => (DdsKind::Bc3, 148),
-            82 | 83 => (DdsKind::Bc5, 148),
-            _ => return None,
-        },
-        _ => return None,
-    })
 }
 
 fn good_side(n: u32) -> bool {
@@ -111,32 +97,8 @@ fn read(b: &[u8], name: &str) -> Result<RgbaImage, String> {
     RgbaImage::from_raw(img.width, img.height, img.pixels).ok_or_else(|| "it's cut short".into())
 }
 
-/// Half the size, each channel on its own: alpha may hold something else than opacity.
-fn half(img: &RgbaImage) -> RgbaImage {
-    let (w, h) = img.dimensions();
-    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    RgbaImage::from_fn(nw, nh, |x, y| {
-        let mut sum = [0u32; 4];
-        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            let p = img.get_pixel((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
-            for (s, c) in sum.iter_mut().zip(p.0) {
-                *s += c as u32;
-            }
-        }
-        image::Rgba(sum.map(|s| ((s + 2) / 4) as u8))
-    })
-}
-
 fn encode(img: RgbaImage, kind: DdsKind) -> Vec<u8> {
-    let mut levels = vec![img];
-    while levels[levels.len() - 1]
-        .width()
-        .max(levels[levels.len() - 1].height())
-        > 1
-    {
-        let next = half(&levels[levels.len() - 1]);
-        levels.push(next);
-    }
+    let mut levels = texture::all_levels(img);
     if kind == DdsKind::Bc1 {
         // DXT1 can make pixels clear; colour maps must not.
         for p in levels.iter_mut().flat_map(|l| l.pixels_mut()) {
@@ -159,24 +121,19 @@ pub fn for_game(
     let mut made = if dds { Made::Kept } else { Made::FromTga };
     if dds {
         let (w, h) = (u32_at(bytes, 16), u32_at(bytes, 12));
-        if let Some((kind, at)) = compression(bytes) {
+        if let Some((kind, at)) = texture::dds_kind(bytes) {
             let right = role.wants().is_none_or(|k| k == kind);
             if right && good_side(w) && good_side(h) && !flip_gloss {
-                let declared = u32_at(bytes, 28).max(1);
-                // Only the levels that are really there.
-                let (mut levels, mut len) = (0, 0);
-                while levels < declared.min(32 - w.max(h).leading_zeros()) {
-                    let side = |n: u32| (n >> levels).max(1).div_ceil(4) as usize;
-                    let next = len + side(w) * side(h) * kind.block_bytes();
-                    if at + next > bytes.len() {
-                        break;
+                // The game wants every smaller size, and many old files have only one.
+                match texture::with_all_levels(bytes) {
+                    Ok(Some(b)) => return Ok((b, Made::Completed)),
+                    Ok(None) => {
+                        let levels = texture::levels_for(w, h);
+                        let mut out = texture::dds_header(w, h, levels, kind);
+                        out.extend_from_slice(&bytes[at..]);
+                        return Ok((out, Made::Kept));
                     }
-                    (levels, len) = (levels + 1, next);
-                }
-                if levels > 0 {
-                    let mut out = texture::dds_header(w, h, levels, kind);
-                    out.extend_from_slice(&bytes[at..at + len]);
-                    return Ok((out, Made::Kept));
+                    Err(_) => {}
                 }
             }
         }
@@ -307,6 +264,16 @@ mod tests {
                 // Green 0 at both ends becomes 255.
                 assert!(decode_dds(&dds).unwrap().pixels[1] > 250);
             }
+            // One with only its full size, as many old mods have, gets the rest.
+            let first = 128 + 16 * 16 * if role == Role::Colour { 8 } else { 16 };
+            let mut lone = dds[..first].to_vec();
+            lone[28] = 1;
+            let (full, made) = for_game(&lone, "a.dds", role, false).unwrap();
+            assert_eq!((made, full.len()), (Made::Completed, dds.len()));
+            assert_eq!(
+                (u32_at(&full, 28), &full[128..first]),
+                (7, &dds[128..first])
+            );
             // What comes out needs nothing more.
             let (again, made) = for_game(&dds, "a.dds", role, false).unwrap();
             assert_eq!((again == dds, made), (true, Made::Kept));

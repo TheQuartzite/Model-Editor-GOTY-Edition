@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use tpf3_formats::anim::parse_ani;
+use tpf3_formats::anim::{parse_ani, AnimSource, Track};
 use tpf3_formats::fileops;
-use tpf3_formats::mdl::Mdl;
+use tpf3_formats::mdl::{mat_mul, Mdl, IDENTITY};
 use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
 use tpf3_formats::parts::leaf;
 use tpf3_formats::path::{Resolved, Scope};
@@ -346,15 +346,15 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(config.get_number("skipFromLod"), Some(2.0));
     assert_eq!(
         config.get_table("transformator").unwrap().get_str("name"),
-        Some("pantograph_over_default_train.trf")
+        Some("pantograph_over_default_train_2.trf")
     );
     let p = config.get_table("params").unwrap();
     assert_eq!(p.get_str("pantograph1Event"), Some(event));
     assert_eq!(p.get_number("pantograph1Wire"), Some(6.0));
-    let trf = fs::read_to_string(dir.join("pantograph_over_default_train.trf.lua")).unwrap();
+    let trf = fs::read_to_string(dir.join("pantograph_over_default_train_2.trf.lua")).unwrap();
     assert!(trf.contains("params = { speed = 3 }"), "{trf}");
     assert!(trf.contains("@pantograph.updateParticleSystemFn"));
-    let teal = fs::read_to_string(dir.join("pantograph_over_default_train.script.tl")).unwrap();
+    let teal = fs::read_to_string(dir.join("pantograph_over_default_train_2.script.tl")).unwrap();
     assert!(teal.contains(
         r#"ug_require "::/vehicle/train/shared/transformator_train.script.tl" as {string : {string : any}})["train"]["updateFn"]"#
     ));
@@ -372,7 +372,7 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(again.found[0].state, State::Rigged);
     fileops::undo(&done, &s._tmp.path().join("backup"), vec![]).unwrap();
     assert_eq!(fs::read_to_string(&s.file).unwrap(), LOCO);
-    assert!(!dir.join("pantograph_over_default_train.trf.lua").exists());
+    assert!(!dir.join("pantograph_over_default_train_2.trf.lua").exists());
 }
 
 #[test]
@@ -659,6 +659,179 @@ fn a_train_can_tilt_and_move_its_pantographs() {
     assert_eq!(named(&gone), named(&moving));
     assert!(gone.file.src.contains("pantograph1Event"));
     assert!(!gone.file.src.contains("scriptBeforeTilt"));
+}
+
+/// Where every drawn node of a LOD is, with several animations at once.
+fn playing(s: &Setup, m: &Mdl, lod: usize, at: &[(&str, f64)]) -> Vec<(String, [f64; 16])> {
+    let dir = s.file.parent().unwrap();
+    let game = s._tmp.path().join("game/base/content");
+    let mut world: Vec<[f64; 16]> = Vec::new();
+    let mut out = Vec::new();
+    for n in m.nodes(lod) {
+        let mut local = n.local;
+        for (event, a) in &n.animations {
+            let AnimSource::File { id, .. } = a else {
+                panic!("{event} isn't a file")
+            };
+            let Some((_, t)) = at.iter().find(|(e, _)| e == event) else {
+                continue;
+            };
+            let file = match id.strip_prefix("::/") {
+                Some(p) => game.join(p),
+                None => dir.join(id),
+            };
+            let keys = parse_ani(&fs::read_to_string(&file).unwrap()).unwrap();
+            let track = Track::new(a, Some(keys)).unwrap();
+            local = mat_mul(&local, &track.sample(*t));
+        }
+        let w = n.parent.map_or(local, |p| mat_mul(&world[p], &local));
+        world.push(w);
+        out.push((leaf(&n.node_path).to_string(), w));
+    }
+    out
+}
+
+/// How far `b` is from `a`, as a move in the model's space.
+fn change(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    mat_mul(b, &scene::invert(a).unwrap())
+}
+
+fn alike(a: &[f64; 16], b: &[f64; 16], by: f64, what: &str) {
+    let off = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+    assert!(off.fold(0.0, f64::max) < by, "{what}: {a:?} isn't {b:?}");
+}
+
+/// The game's folder with a lean of 8 degrees each way, 5 seconds long.
+fn tilting_game(s: &Setup) {
+    let shared = s._tmp.path().join("game/base/content/vehicle/train/shared");
+    let default = fs::read_to_string(shared.join("default_train.trf.lua")).unwrap();
+    fs::write(shared.join("tilting_train.trf.lua"), default).unwrap();
+    let dir = s._tmp.path().join("game/base/content/vehicle/shared/ani");
+    fs::create_dir_all(&dir).unwrap();
+    let (mut times, mut rows) = (String::new(), String::new());
+    for i in 0..=50 {
+        let (sin, cos) = (8.0 * (f64::from(i) / 25.0 - 1.0)).to_radians().sin_cos();
+        times += &format!("{}, ", i * 100);
+        rows += &format!(
+            "{{ 1,0,0,0, 0,{cos},{sin},0, 0,{},{cos},0, 0,0,0,1 }},\n",
+            -sin
+        );
+    }
+    let text =
+        format!("function data() return {{ times = {{ {times} }}, transfs = {{ {rows} }} }} end");
+    fs::write(dir.join("tilt.ani"), text).unwrap();
+}
+
+#[test]
+fn only_the_head_stays_level_when_the_body_leans() {
+    for moves in [true, false] {
+        let s = setup(LOCO, &pantograph(false), true);
+        tilting_game(&s);
+        let sv = s.survey();
+        let mut spec = sv.suggest(0).unwrap();
+        spec.moves = moves;
+        let (rigged, _) = s.commit(s.plan(&sv, &spec).unwrap());
+        let loc = ModelLocation::find(&s.ws, &s.file);
+        let write = |c: tpf3_formats::parts::Change, m: &Mdl| {
+            assert!(
+                c.notes.is_empty() || !c.what.contains("tilt"),
+                "{:?}",
+                c.notes
+            );
+            let bak = s._tmp.path().join("backup");
+            c.commit(&s.file, &m.file.src, &bak, vec![]).unwrap();
+            Mdl::parse(fs::read_to_string(&s.file).unwrap()).unwrap()
+        };
+        let mut how = tilt::Settings {
+            level_pantographs: true,
+            choices: BTreeMap::from([("body".to_string(), true)]),
+            angle: None,
+            height: 1.3,
+            curve_speed: None,
+        };
+        let found = rise::level::find(&s.ws, &loc, &rigged);
+        assert_eq!((found.len(), found[0].moves), (1, moves));
+
+        let check = |m: &Mdl, how: &tilt::Settings, most: f64| {
+            assert!(!tilt::pantographs_lean(m));
+            assert!(matches!(tilt::now(m), tilt::Now::Ours { .. }));
+            let f = found[0].follow(how.height, most);
+            // As far as the wire is from the middle of the head, and still on it.
+            assert!(f.lift > 0.03 && f.across(most).abs() < 0.76, "{f:?}");
+            assert!(f.across(most) * most < 0.0);
+            let up = tilt::upright(m).unwrap();
+            for lod in 0..3 {
+                let rest = playing(&s, m, lod, &[]);
+                for (a, b) in playing(&s, &rigged, lod, &[]).iter().zip(
+                    rest.iter()
+                        .filter(|n| !n.0.starts_with("tilt") && !n.0.ends_with("_level")),
+                ) {
+                    assert_eq!(a.0, b.0);
+                    alike(&a.1, &b.1, 1e-5, &a.0);
+                }
+                for t in [0.0, 700.0, 1900.0, 2500.0, 3300.0, 5000.0] {
+                    let lean = t / 2500.0 - 1.0;
+                    let part = lean * most;
+                    let body = tilt::lean_matrix(how.height, part);
+                    let raised = 4000.0 * (1.0 + f.lift * lean * lean / (spec.high - spec.low));
+                    let all = [
+                        ("tilt", t),
+                        ("level_pantograph_1", t),
+                        ("raise_pantograph_1", raised),
+                    ];
+                    let shown = tilt::Preview {
+                        upright: &up,
+                        shown: m,
+                        settings: how,
+                        pantographs: &found,
+                        furthest: most,
+                        degrees: part,
+                    }
+                    .nodes(lod);
+                    // Past skipFromLod nothing plays, so the arms don't reach further.
+                    let scripted = !moves || lod < 2;
+                    for (i, (now, was)) in playing(&s, m, lod, &all).iter().zip(&rest).enumerate() {
+                        let moved = change(&was.1, &now.1);
+                        let what = format!("{} at {t} in LOD {lod}, moves: {moves}", now.0);
+                        if now.0.ends_with("_level") && scripted {
+                            // Level, at the same height, and only moved to the side.
+                            let mut want = IDENTITY;
+                            want[13] = f.across(part);
+                            alike(&moved, &want, 2e-3, &what);
+                        } else if now.0 == "body"
+                            || now.0.starts_with("panto") && !now.0.contains('_')
+                        {
+                            alike(&moved, &body, 1e-4, &what);
+                        }
+                        if now.0.starts_with("panto") && !now.0.ends_with("_head") && scripted {
+                            alike(&moved, &shown[i], 2e-3, &format!("{what} in the preview"));
+                        }
+                    }
+                }
+            }
+        };
+        let level = write(tilt::plan(&s.ws, &loc, &rigged, &how).unwrap(), &rigged);
+        check(&level, &how, 8.0);
+        assert_eq!(moves, level.file.src.contains("pantograph1Lift"));
+        assert!(!moves || script::is_newest(&script::current(&level)));
+
+        // Another angle, then the pantograph set up again, then without the tilt.
+        (how.angle, how.height) = (Some(6.5), 1.0);
+        let other = write(tilt::plan(&s.ws, &loc, &level, &how).unwrap(), &level);
+        check(&other, &how, 6.5);
+        let sv = Survey::new(&s.ws, &s.file, &s.at, &other);
+        let mut spec = sv.suggest(0).unwrap();
+        spec.moves = moves;
+        let c = rise::plan(&s.ws, &s.file, &s.at, &other, &sv.model, &spec, sv.wire).unwrap();
+        let again = write(c, &other);
+        check(&again, &how, 6.5);
+        let gone = write(tilt::remove(&s.ws, &loc, &again).unwrap(), &again);
+        assert_eq!(tilt::now(&gone), tilt::Now::Upright);
+        for word in ["_level", "Lift", "tilt"] {
+            assert!(!gone.file.src.contains(word), "{word}: {}", gone.file.src);
+        }
+        assert!((top(&s, &gone, 0, None, "head") - spec.high).abs() < 0.003);
+    }
 }
 
 #[test]

@@ -499,7 +499,7 @@ fn pantographs_on_the_body_stay_under_the_wire() {
     assert_eq!(seats(&new)[4..], seats(&before)[4..], "by number");
     // What the preview shows is what the model does.
     for lod in 0..2 {
-        let on = tilt::leaning(&before, lod, &settings(None));
+        let on = tilt::leaning(&before, lod, &settings(None), &Default::default());
         for n in before.placed_nodes(lod) {
             assert_eq!(
                 on[n.node],
@@ -511,10 +511,14 @@ fn pantographs_on_the_body_stay_under_the_wire() {
     }
 
     // A pantograph put on a model that leans already, and changing one that does.
-    let kept = Mdl::parse(tilt::keep_level(&old).unwrap().unwrap()).unwrap();
+    let keep = |mdl: &Mdl| {
+        let loc = ModelLocation::find(&m.ws, &m.file);
+        tilt::keep_on_wire(&m.ws, &loc, mdl, None, &mut Change::default()).unwrap()
+    };
+    let kept = Mdl::parse(keep(&old).unwrap()).unwrap();
     check_lean(&m, &before, &kept, &level);
     assert_eq!(seats(&kept), seats(&new));
-    assert!(tilt::keep_level(&kept).unwrap().is_none());
+    assert!(keep(&kept).is_none());
     fs::write(&m.file, &old.file.src).unwrap();
     let again = Mdl::parse(m.plan(&settings(None)).unwrap().text).unwrap();
     check_lean(&m, &before, &again, &level);

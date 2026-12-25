@@ -7,6 +7,12 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.2 (2026-12-25)
+
+- **Changed · Tilt · Only the pantograph's head stays level.** Its base and arms lean with the roof, and the head stays on the wire. For a model that tilts already, save it again in Tilt.
+- **Changed · Tilt · The arms reach for the wire.** They go up a few centimetres more as the body leans. A head too narrow for the lean slides along, so the wire stays on it.
+- **Changed · Pantographs · Folds onto a leaning roof.** A pantograph that goes down on a tilting train comes to lie on the roof. One set up on such a train gets a level head too.
+
 ## 7.0.1 (2026-12-25)
 
 - **New · Decals · Decal sheets.** Use a decal sheet opens one image with many logos or numbers on it. Click one to put it on the model, or drag a box round any part.

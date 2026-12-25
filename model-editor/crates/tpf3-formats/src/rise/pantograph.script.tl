@@ -8,6 +8,8 @@
 --   pantograph1Wire    it never goes higher than this
 --   pantograph1Offset  how far in front of the middle of the vehicle it stands
 --   pantograph1When    "ALWAYS", or the only way it is raised: "FORWARD" or "BACKWARD"
+--   pantograph1Level   on a body that leans: the animation that keeps its head level
+--   pantograph1Lift    how many metres further it reaches at the furthest lean
 -- and so on up to pantograph4. pantograph1Joints and pantograph1Node are only for the
 -- editor: its joints seen from the side, and the part that holds all of it.
 
@@ -17,6 +19,10 @@
 local FADE : number = 20
 -- The wire's height is averaged over this many metres each way.
 local AVERAGE : number = 15
+-- Its head is level from this share of the way up, and lies on the roof when folded.
+local LEVEL : number = 0.25
+-- The game's tilt animation is this long, and upright in the middle.
+local TILT_TIME : number = 5000
 
 local function hasWire(api : Transformator.LandVehicleScriptingApi, at : number) : boolean
 	local info = api:getVehicleEdgeInfo(at)
@@ -53,6 +59,17 @@ local function isWanted(when : string, reversed : boolean) : boolean
 	return true
 end
 
+-- How far the body leans in this frame, from -1 to 1 for the furthest to either side.
+-- The script that ran before this one has just said so.
+local function leanOf(transfsOutput : Transformator.TransfOutput) : number
+	for __, state in ipairs(transfsOutput:getAnimationStates()) do
+		if state.animation == "tilt" then
+			return math.max(-1, math.min(1, state.param / TILT_TIME * 2 - 1))
+		end
+	end
+	return 0
+end
+
 local function movePantographs(params : TransformatorParams, transfsOutput : Transformator.TransfOutput)
 	local vehicle = params.currentInfo.landVehicle
 	local settings = params.transformatorConfigParams as {string : any}
@@ -60,6 +77,7 @@ local function movePantographs(params : TransformatorParams, transfsOutput : Tra
 		return
 	end
 	local reversed = vehicle.reversed == true
+	local lean : number = nil
 	for i = 1, 4 do
 		local name = "pantograph" .. tostring(i)
 		local event = settings[name .. "Event"] as string
@@ -77,6 +95,15 @@ local function movePantographs(params : TransformatorParams, transfsOutput : Tra
 			if height ~= nil then
 				height = math.min(height, most)
 				up = math.max(0, math.min(1, (height - low) / (high - low))) * share
+			end
+			local level = settings[name .. "Level"] as string
+			if level ~= nil then
+				lean = lean or leanOf(transfsOutput)
+				local wanted = isWanted(when, reversed) and up or 0
+				local share = math.min(1, wanted / LEVEL)
+				transfsOutput:addAnimationState(level, -1, (1 + lean * share) * TILT_TIME / 2, false, false)
+				local lift = settings[name .. "Lift"] as number
+				up = up + lift * lean * lean * share / (high - low)
 			end
 			local frame = math.floor(up * time + 0.5)
 			local now = isWanted(when, reversed) and frame or 0

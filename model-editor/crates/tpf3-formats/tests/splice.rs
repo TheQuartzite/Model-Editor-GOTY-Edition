@@ -11,6 +11,7 @@ use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
 use tpf3_formats::panwell::CutModel;
 use tpf3_formats::path::Resolved;
 use tpf3_formats::scene::ModelLocation;
+use tpf3_formats::splice::shorten::{self, Section};
 use tpf3_formats::splice::wall::{self, Wall};
 use tpf3_formats::splice::{self, Choices, Clip, PasteSpec, Region, Spot};
 use tpf3_formats::workspace::Workspace;
@@ -647,4 +648,156 @@ fn an_empty_box_is_refused() {
     let r = front(10.9);
     let e = splice::copy(&car.file, &car.mdl, &car.cm, &r, &Choices::new());
     assert!(e.is_err());
+}
+
+const FITTINGS: &str = r#"function data() return {
+	version = 2,
+	boundingInfo = { bbMax = { 10, 1.4, 4 }, bbMin = { -10, -1.4, 0 } },
+	collider = { type = "BOX", params = { halfExtents = { 10, 1.4, 2 } }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,2,1 } },
+"#;
+
+const META: &str = r#"	metadata = {
+		extent = { bbMax = { 10.5, 1.4, 4 }, bbMin = { -10.5, -1.4, 0 } },
+		railVehicle = { config = { axles = { "axle_1", "axle_2" }, fakeBogies = {
+			{ { group = "RootNode", position = 7, offset = 0 }, { group = "RootNode", position = -7, offset = 0.5 } }, { },
+		} } },
+		roadVehicle = { configs = { { fakeBogies = { { { group = "RootNode", position = 6, offset = 0 } } } } } },
+		seatProvider = { seats = {
+			{ group = "body", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 5,1,1,1 } },
+			{ group = "RootNode", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0.5,1,1,1 } },
+			{ group = "RootNode", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, -5,1,1,1 } },
+		} },
+		particleSystem = { emitters = { { child = "body", position = { 6, 0, 3 } } } },
+		cameraConfig = { positions = { { group = "lamp", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 1,0,1,1 } } } },
+"#;
+
+/// The train with more fixed places in its metadata.
+fn fitted(car: &Car) -> Car {
+    let text = TRAIN
+        .replacen(&TRAIN[..TRAIN.find("\tlods").unwrap()], FITTINGS, 1)
+        .replacen(
+            &TRAIN[TRAIN.find("\tmetadata").unwrap()..TRAIN.find("\t\tlightSource").unwrap()],
+            META,
+            1,
+        );
+    fs::write(&car.file, text).unwrap();
+    Car::open(car.ws.clone(), &car.file)
+}
+
+fn shortened(
+    car: &Car,
+    from: f64,
+    to: f64,
+    choices: &Choices,
+) -> Result<tpf3_formats::parts::Change, String> {
+    let section = Section { from, to };
+    shorten::shorten(
+        &car.ws, &car.file, &car.at, &car.mdl, &car.cm, &section, choices,
+    )
+}
+
+/// The only edges without a neighbour are those of the two cut ends, and both run
+/// along the same outline, 2.8 m wide and 3 m high. Their corners needn't match.
+fn assert_ends_meet(t: &[[V3; 3]], x: f64) {
+    let (mut behind, mut ahead) = (0.0, 0.0);
+    for t in t {
+        for i in 0..3 {
+            let (a, b, c) = (t[i], t[(i + 1) % 3], t[(i + 2) % 3]);
+            if near(a[0], x) && near(b[0], x) && !near(c[0], x) {
+                let d = sub(b, a);
+                *(if c[0] < x { &mut behind } else { &mut ahead }) += dot(d, d).sqrt();
+            }
+        }
+    }
+    assert!(near(behind, 11.6) && near(ahead, 11.6), "{behind} {ahead}");
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 2e-3
+}
+
+#[test]
+fn a_shortened_train_closes_up_and_its_bogies_follow() {
+    let (_t, car, _) = cars();
+    let car = fitted(&car);
+    let c = shortened(&car, -1.0, 3.0, &Choices::new()).unwrap();
+    assert!(c.what.ends_with("4.00 m shorter"), "{}", c.what);
+    let (new, _) = car.with(c.clone());
+    for (lod, of) in [(0, "body"), (1, "body_lod1")] {
+        let body = new.triangles(lod, of);
+        assert_ends_meet(&body, 1.0);
+        let b = bounds(&body);
+        assert!(near(b.lo[0], -8.0) && near(b.hi[0], 8.0), "{b:?}");
+        // A box of 20 m that is 16 m long now: sides, roof and floor lose a fifth.
+        let ends = 2.0 * 2.8 * 3.0;
+        let was = area(&car.triangles(lod, of)) - ends;
+        assert!(close(area(&body) - ends, was * 0.8), "LOD {lod}");
+    }
+    faces_outwards(&new, "body");
+    // Bogies and the lamp move by their nodes and keep their meshes.
+    for (name, x) in [("bogie_1", 5.0), ("bogie_2", -5.0), ("lamp", 8.0)] {
+        let b = bounds(&new.triangles(0, name));
+        assert!(near(b.center()[0], x), "{name} {b:?}");
+    }
+    let text = &new.mdl.file.src;
+    assert_eq!(text.matches("msh/axle.msh").count(), 2);
+    assert!(text.contains("msh/lamp.msh"));
+    let sc = tpf3_formats::scene::build(
+        &new.ws,
+        &ModelLocation::find(&new.ws, &new.file),
+        &new.mdl,
+        0,
+    );
+    let o = &sc.overlays;
+    let (lo, hi) = o.bounding_box.unwrap();
+    assert_eq!((lo[0], hi[0]), (-8.0, 8.0));
+    let (at, half) = o.collider.unwrap();
+    assert_eq!((at[12], half[0]), (0.0, 8.0));
+    let xs: Vec<f32> = o.seats.iter().map(|s| s.0[12]).collect();
+    assert_eq!(xs, [3.0, -3.0]);
+    let xs: Vec<f32> = o.light_sources.iter().map(|s| s[12]).collect();
+    assert!(near(xs[0].into(), 7.9) && xs[1..] == [7.0, -7.0], "{xs:?}");
+    assert_eq!(o.particles[0], [4.0, 0.0, 4.0]);
+    let bogies: Vec<[f32; 2]> = o
+        .fake_bogies
+        .iter()
+        .map(|(p, pivot)| [p[0], pivot[0]])
+        .collect();
+    assert_eq!(bogies, [[5.0, 5.0], [-5.0, -4.5]]);
+    assert!(text.contains("position = 4, offset = 0"));
+    // The camera sits on the lamp, which moved: its own place is as it was.
+    assert!(text.contains("0,0,1,0, 1,0,1,1"));
+    assert!(text.contains("bbMax = { 8.5, 1.4, 4 }"), "{text}");
+    assert!(
+        c.notes.iter().any(|n| n.contains("1 seat ")),
+        "{:?}",
+        c.notes
+    );
+}
+
+#[test]
+fn a_part_that_is_not_ticked_stays_whole_when_shortening() {
+    let (_t, car, _) = cars();
+    let keep: Choices = car.cm.lods[0]
+        .iter()
+        .filter(|m| m.node_path.contains("body"))
+        .map(|m| (m.key(0), false))
+        .collect();
+    // In LOD 0 the body stays, in the other it is cut.
+    let (new, _) = car.with(shortened(&car, 1.0, 3.0, &keep).unwrap());
+    let b = bounds(&new.triangles(0, "body"));
+    assert!(near(b.hi[0] - b.lo[0], 20.0), "{b:?}");
+    let b = bounds(&new.triangles(1, "body"));
+    assert!(near(b.hi[0] - b.lo[0], 18.0), "{b:?}");
+}
+
+#[test]
+fn a_section_with_a_bogie_or_an_end_in_it_is_refused() {
+    let (_t, car, _) = cars();
+    let e = shortened(&car, 5.0, 7.0, &Choices::new()).unwrap_err();
+    assert!(e.contains("axle_1"), "{e}");
+    let e = shortened(&car, 8.0, 12.0, &Choices::new()).unwrap_err();
+    assert!(e.contains("both ends"), "{e}");
+    let e = shortened(&car, 1.0, 1.0, &Choices::new()).unwrap_err();
+    assert!(e.contains("no length"), "{e}");
 }

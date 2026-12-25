@@ -7,6 +7,13 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.6 (2026-12-25)
+
+- **New · Model Splicer · Shorten a vehicle.** Choose a section along it. The section goes, its two ends are drawn together, and bogies, doors, lights and labels move along.
+- **New · Model Splicer · See it closed up first.** On the Shorten tab, the 3D view can show the vehicle at its new length before anything is written.
+- **New · Model Splicer · Delete a piece.** Takes what is in the box out of the model and leaves the clipboard as it is, for a coupler or a gangway.
+- **New · Model Splicer · Only the one I clicked.** Click a part in the 3D view, and this button unticks the others the box reaches, so that the body behind a coupler stays whole.
+
 ## 7.0.4 (2026-12-25)
 
 - **New · Model Splicer · A wall behind a spliced cab.** The Wall tab closes the body where a piece was joined on, so the saloon no longer shows through the windscreen.

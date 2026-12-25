@@ -493,6 +493,7 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 **Tools › Model Splicer** (Ctrl+Shift+X, or `--splice` on the command line) cuts or
 copies a piece of the open model and pastes it elsewhere on it, or onto another model.
+It also deletes pieces, and makes a vehicle shorter.
 A model that can't be edited where it is can still be copied from.
 
 ![A cab from another locomotive being placed](docs/screenshots/model-splicer.png)
@@ -505,8 +506,31 @@ A model that can't be edited where it is can still be copied from.
 - **Tick the parts to take.** Parts that reach out of the box are cut through at it, and
   are open there. Parts wholly inside come along as they are, with their animations and
   lights.
+  *Only the one I clicked* leaves out what is around a coupler or a gangway.
 - **Copy** or **Cut** puts the piece in the clipboard, with every LOD. Pieces stay there
   after the app is closed (`~/.local/state/tpf3-model-editor/clipboard/`).
+- **Delete** takes the piece out of the model and leaves the clipboard as it is.
+
+**Shorten**
+
+Takes a section out along the vehicle and draws its two ends together until they meet, in
+every LOD (`--splice-shorten`). Both ends move by half of it, so the middle stays put.
+
+![A section of a locomotive about to be taken out](docs/screenshots/model-splicer-shorten.png)
+
+- **Choose the section** with its two handles, with a click on the body, or by number. The
+  panel says how long the vehicle is now and will be. Ends of the same shape join best,
+  such as from one window to the next. A section with a bogie or wheel in it is refused.
+- **Show it closed up** shows the vehicle at its new length before anything is written.
+- **Tick the parts to cut through.** The others stay whole and go with the end they are
+  nearest to.
+- **What moves along:** bogies, wheels, doors and other parts, light sources, labels, seats,
+  smoke, cameras, cargo, entrances, the collider and the bounding box. Light sources,
+  labels and seats in the section are taken out. Smoke, cameras and cargo slots in it go to
+  the join, and a note says so.
+- **What doesn't change:** weight, capacity, power and price, which are in Model details; and
+  the textures, so stripes and lettering that ran across the section may not line up. Cargo
+  lanes, and colliders that aren't a box or points, are left as they are, with a note.
 
 **Paste**
 

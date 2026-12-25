@@ -330,6 +330,23 @@ fn names(files: &[(PathBuf, Vec<u8>)], dir: &Path) -> Vec<String> {
 }
 
 #[test]
+fn new_files_have_short_lowercase_names() {
+    let t = train();
+    let file = t.file.with_file_name("BR Class-66_DBS Cargo_Copy.mdl");
+    fs::rename(&t.file, &file).unwrap();
+    let loc = ModelLocation::find(&t.ws, &file);
+    let r = request(Finish::Own([70, 72, 75]));
+    let p = panwell::plan(&t.ws, &loc, &t.mdl, &t.cm, &r).unwrap();
+    let names = names(&p.files, file.parent().unwrap());
+    assert!(names.contains(&"mat/tex/br_class_66_dbs_panwell_alb.dds".to_string()));
+    for n in &names {
+        let own = n.rsplit('/').next().unwrap();
+        assert!(own.starts_with("br_class_66_dbs_panwell"), "{n}");
+    }
+    assert!(p.mdl_text.contains("msh/br_class_66_dbs_panwell_0.msh"));
+}
+
+#[test]
 fn writes_new_files_and_the_result_loads() {
     let t = train();
     let dir = t.file.parent().unwrap().to_path_buf();

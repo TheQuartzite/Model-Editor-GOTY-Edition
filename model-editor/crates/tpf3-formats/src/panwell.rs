@@ -1964,6 +1964,27 @@ pub(crate) fn free_name(dir: &Path, make: impl Fn(usize) -> Vec<String>) -> usiz
         .expect("some number is free")
 }
 
+/// A model's name as the start of a file name that TPF3's mod upload takes: only
+/// lowercase letters, digits and `_`, and short.
+pub(crate) fn short_stem(name: &str) -> String {
+    const LONGEST: usize = 16;
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.truncate(LONGEST);
+    let out = out.trim_end_matches('_');
+    if out.is_empty() {
+        "model".into()
+    } else {
+        out.into()
+    }
+}
+
 /// Work out every file for the well. Nothing is written.
 ///
 /// `model.at` must be a file of the open mod. New files go in `msh/`, `mat/` and
@@ -1994,11 +2015,13 @@ pub fn plan(
             format!("{folder}/{rel}")
         },
     };
-    let stem = model
-        .file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let stem = short_stem(
+        &model
+            .file
+            .file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default(),
+    );
     let main = cm.survey(req.lod, &req.well, &req.choices, None)?;
 
     let mut out = WellPlan::default();

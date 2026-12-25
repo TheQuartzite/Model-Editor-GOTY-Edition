@@ -175,7 +175,7 @@ impl Cmd {
                 "put images on the model nameplate plaque badge insignia raised letters text"
             }
             Cmd::OpenInArtApp => "paint selected texture malen",
-            Cmd::Splice => "cut copy and paste a piece clipboard split shorten lengthen cab",
+            Cmd::Splice => "cut copy and paste a piece clipboard split shorten lengthen cab wall bulkhead close hole",
             Cmd::Parts => "add a pantograph headlights taillights",
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",

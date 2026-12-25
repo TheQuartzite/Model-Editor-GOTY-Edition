@@ -416,6 +416,11 @@ impl App {
                 {
                     t.start(Path::new(f));
                 }
+            } else if let Some(f) = arg.strip_prefix("--decal-sheet=") {
+                app.open_decals();
+                if let Some(t) = &mut app.viewport.decal_tool {
+                    t.open_sheet(Path::new(f));
+                }
             } else if arg == "--nameplate" || arg.starts_with("--nameplate=") {
                 // `--nameplate=MALLARD` starts a plate with that name.
                 app.open_decals();
@@ -2661,7 +2666,12 @@ if theme::button(ui, "Rename…")
         else {
             return;
         };
-        self.viewport.decal_tool = Some(DecalTool::new(self.ws.clone(), file, mdl.clone()));
+        self.viewport.decal_tool = Some(DecalTool::new(
+            self.ws.clone(),
+            file,
+            mdl.clone(),
+            self.cfg.decal_sheets.clone(),
+        ));
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
@@ -2704,6 +2714,10 @@ if theme::button(ui, "Rename…")
                     .id_salt("decals-scroll")
                     .show(ui, |ui| event = tool.show(ui, &self.viewport.hidden));
             });
+        if tool.sheets != self.cfg.decal_sheets {
+            self.cfg.decal_sheets = tool.sheets.clone();
+            self.save_config();
+        }
         match event {
             DecalEvent::Close => return,
             DecalEvent::None => {}

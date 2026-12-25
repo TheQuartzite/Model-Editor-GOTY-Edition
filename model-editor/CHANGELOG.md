@@ -7,6 +7,12 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.1 (2026-12-25)
+
+- **New · Decals · Decal sheets.** Use a decal sheet opens one image with many logos or numbers on it. Click one to put it on the model, or drag a box round any part.
+- **New · Decals · Change what a decal shows.** Pick, beside Shows, opens a decal's image so you can choose another part of it. The decal keeps its place and scale.
+- **New · Decals · Several decals from one sheet.** The sheet stays open after a save. The next decal from it starts at the same scale as the last, so numbers match in size.
+
 ## 0.7.0 (2026-12-25)
 
 - **Changed · Updates · One version number for both apps.** The editor and Malen now have the same version number, and each new version comes out for both.

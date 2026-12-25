@@ -1150,7 +1150,7 @@ fn number(src: &str, n: &Node) -> Option<f64> {
 }
 
 /// The numbers a value holds, one or a list of them.
-fn number_list(src: &str, n: &Node) -> Option<Vec<f64>> {
+pub(crate) fn number_list(src: &str, n: &Node) -> Option<Vec<f64>> {
     match n.as_table() {
         Some(t) => t.array().map(|n| number(src, n)).collect(),
         None => number(src, n).map(|v| vec![v]),

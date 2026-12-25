@@ -7,6 +7,12 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.9 (2026-12-25)
+
+- **New · 3D preview · Reflections and roughness.** The Reflections tick box shows each surface's gloss and metal, with a sky and landscape to reflect. Glass and decals reflect too.
+- **New · 3D preview · Normal maps.** Rivets, panel lines and other relief from a material's normal map show up in the light, as strong as its normal_scale says.
+- **New · 3D preview · Material scales.** albedo_scale and alpha_scale from the .mtl change the colour and opacity in the preview, as they do in the game.
+
 ## 7.0.4 (2026-12-25)
 
 - **New · Model Splicer · A wall behind a spliced cab.** The Wall tab closes the body where a piece was joined on, so the saloon no longer shows through the windscreen.

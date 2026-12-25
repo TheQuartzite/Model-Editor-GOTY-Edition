@@ -372,8 +372,29 @@ drop the pixels their alpha switches off.
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
   default can be fixed.
 
-Lighting is a plain sun-and-sky shade plus the model's light sources. Normal maps, metal
-and gloss don't affect it yet. Company colour, dirt and rust show when they are turned on in
+#### Reflections and roughness
+
+With **Reflections** ticked (it is from the start), the Lit view shows how shiny, rough or
+metallic each surface is:
+
+- **Metal, gloss and AO** come from `map_metal_gloss_ao`. The glossier a surface, the
+  sharper it reflects. A material with `map_albedo_gloss` instead takes its gloss from
+  there, and one with neither counts as half-shiny paint.
+- **Bumps** come from `map_normal`, as strong as `normal_scale` says.
+- **`albedo_scale`** and **`alpha_scale`** change the colour and how see-through a material
+  is, also with Reflections off.
+- **The surroundings** are a made-up landscape: sky with clouds, trees and hills on the
+  horizon, grass and ballast. A model doesn't reflect itself or the vehicles near it. The
+  sun's highlight follows the sun when you move it (Ctrl + left-drag).
+
+![Reflections on paint, metal and glass](docs/screenshots/reflections.png)
+
+The game's own light, sky and exposure aren't documented, so compare finishes with each
+other here and check the final one in the game. A material with `isLegacyMaterial = true` is
+drawn like any other, because how the game converts it isn't documented either. The Icon
+Maker's pictures keep the plain light, which is matched to the official editor's.
+
+With Reflections off, lighting is a plain sun-and-sky shade plus the model's light sources. Company colour, dirt and rust show when they are turned on in
 *Options › Config*; otherwise the preview shows the base colour as painted.
 
 `tpf3me scene path/to/model.mdl [--lod N]` prints the same assembly as text (parts,

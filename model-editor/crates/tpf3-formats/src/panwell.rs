@@ -144,7 +144,7 @@ pub struct LodCut {
 
 const GRID: (usize, usize) = (15, 9);
 /// Coordinates closer than this to a cutting plane are on it.
-const EPS: f64 = 1e-6;
+pub(crate) const EPS: f64 = 1e-6;
 /// Names of things that stand on a roof rather than being part of it.
 const EQUIPMENT: &[&str] = &["panto", "insulat", "antenna", "stromabnehmer", "horn"];
 
@@ -163,11 +163,11 @@ fn apply(m: &[f64; 16], p: [f64; 3], w: f64) -> [f64; 3] {
     [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r] * w)
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -175,11 +175,11 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn unit(a: [f64; 3]) -> [f64; 3] {
+pub(crate) fn unit(a: [f64; 3]) -> [f64; 3] {
     let l = dot(a, a).sqrt().max(1e-12);
     a.map(|v| v / l)
 }
@@ -636,7 +636,14 @@ impl CutModel {
         for c in &picked {
             let m = &list[c.mesh];
             let corners = &m.corners[c.submesh];
-            carved.push(carve(&m.raw, c.submesh, corners, well, floor, &mut seams));
+            carved.push(carve(
+                &m.raw,
+                c.submesh,
+                corners,
+                [well.lo()[0], well.lo()[1], floor],
+                [well.hi()[0], well.hi()[1], f64::INFINITY],
+                &mut seams,
+            ));
         }
         let mut new = NewValues::default();
         for (pi, (c, carved)) in picked.iter().zip(carved).enumerate() {
@@ -763,9 +770,9 @@ fn height_at(t: &[[f64; 3]; 3], p: [f64; 2]) -> Option<f64> {
 /// A corner while cutting: its place in model space and all its attribute
 /// values, one attribute after another in the mesh's order.
 #[derive(Debug, Clone, PartialEq)]
-struct Vert {
-    p: [f64; 3],
-    a: Vec<f32>,
+pub(crate) struct Vert {
+    pub(crate) p: [f64; 3],
+    pub(crate) a: Vec<f32>,
     /// The mesh's own index per attribute, while this is an untouched corner.
     ix: Option<Vec<u32>>,
     /// Which edges of the triangle being cut it lies on, one bit each; edge `i`
@@ -888,7 +895,7 @@ fn place(p: [f64; 3]) -> Place {
 
 /// The new corners put on edges of the model's triangles, by the edge's ends.
 #[derive(Default)]
-struct Seams {
+pub(crate) struct Seams {
     edges: HashMap<[Place; 2], Vec<[f64; 3]>>,
     /// The box around them all.
     lo: [f64; 3],
@@ -942,35 +949,35 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// A triangle the well cuts into.
-struct CutTriangle {
-    whole: [Vert; 3],
+pub(crate) struct CutTriangle {
+    pub(crate) whole: [Vert; 3],
     /// What stays, as convex polygons.
-    kept: Vec<Vec<Vert>>,
+    pub(crate) kept: Vec<Vec<Vert>>,
     /// What's taken out, a convex polygon.
-    inside: Vec<Vert>,
+    pub(crate) inside: Vec<Vert>,
 }
 
 /// Values added to a mesh by the cut, so that triangles meeting at a new corner
 /// share it as the rest of the mesh does.
-type Values = HashMap<(usize, Vec<u32>), u32>;
+pub(crate) type Values = HashMap<(usize, Vec<u32>), u32>;
 
 #[derive(Default)]
-struct NewValues(BTreeMap<usize, Values>);
+pub(crate) struct NewValues(BTreeMap<usize, Values>);
 
 impl NewValues {
-    fn of(&mut self, mesh: usize) -> &mut Values {
+    pub(crate) fn of(&mut self, mesh: usize) -> &mut Values {
         self.0.entry(mesh).or_default()
     }
 }
 
-fn push_value(a: &mut RawAttr, ai: usize, vals: &[f32], new: &mut Values) -> u32 {
+pub(crate) fn push_value(a: &mut RawAttr, ai: usize, vals: &[f32], new: &mut Values) -> u32 {
     *new.entry((ai, vals.iter().map(|v| v.to_bits()).collect()))
         .or_insert_with(|| a.push(vals))
 }
 
 /// The attributes a part uses, by their place in the mesh's list, and its index
 /// list for each.
-fn used_attrs(raw: &RawMesh, submesh: usize) -> (Vec<usize>, Vec<Vec<u32>>) {
+pub(crate) fn used_attrs(raw: &RawMesh, submesh: usize) -> (Vec<usize>, Vec<Vec<u32>>) {
     raw.attrs
         .iter()
         .enumerate()
@@ -979,7 +986,7 @@ fn used_attrs(raw: &RawMesh, submesh: usize) -> (Vec<usize>, Vec<Vec<u32>>) {
 }
 
 /// The three corners of a triangle with all their values.
-fn whole_triangle(
+pub(crate) fn whole_triangle(
     raw: &RawMesh,
     used: &[usize],
     lists: &[Vec<u32>],
@@ -1007,20 +1014,20 @@ fn whole_triangle(
     })
 }
 
-/// Cut the well's box out of every triangle of one part that reaches into it,
-/// and note the new corners this puts on their edges.
+/// Cut the box from `lo` to `hi` out of every triangle of one part that reaches
+/// into it, and note the new corners this puts on their edges. A well has no top:
+/// its `hi` is infinite there.
 ///
 /// The pieces are what a modeller would make: a cut right across the triangle at
 /// each end of the well, then along its sides between those.
-fn carve(
+pub(crate) fn carve(
     raw: &RawMesh,
     submesh: usize,
     corners: &[[f64; 3]],
-    well: &Well,
-    floor: f64,
+    lo: [f64; 3],
+    hi: [f64; 3],
     seams: &mut Seams,
 ) -> BTreeMap<usize, CutTriangle> {
-    let (lo, hi) = (well.lo(), well.hi());
     let (used, lists) = used_attrs(raw, submesh);
     let mut done = BTreeMap::new();
     for (ti, t) in corners.as_chunks::<3>().0.iter().enumerate() {
@@ -1030,14 +1037,20 @@ fn carve(
             || min(0) >= hi[0] - EPS
             || max(1) <= lo[1] + EPS
             || min(1) >= hi[1] - EPS
-            || max(2) <= floor + EPS
+            || max(2) <= lo[2] + EPS
+            || min(2) >= hi[2] - EPS
         {
             continue;
         }
         let whole = whole_triangle(raw, &used, &lists, ti, t);
         let mut inside = whole.to_vec();
         let mut kept = Vec::new();
-        for (axis, at, above) in sides(lo, hi).into_iter().chain([(2, floor, true)]) {
+        let around = sides([lo[0], lo[1]], [hi[0], hi[1]]);
+        for (axis, at, above) in around
+            .into_iter()
+            .chain([(2, lo[2], true), (2, hi[2], false)])
+            .filter(|(_, at, _)| at.is_finite())
+        {
             let (i, o) = split(&inside, &whole, axis, at, above);
             inside = i;
             if o.len() > 2 {
@@ -1069,7 +1082,7 @@ fn carve(
 
 /// Rewrite a part's triangles: the cut ones as their pieces, and those beside
 /// them with the new corners on their shared edges, so no pinholes open there.
-fn stitch(
+pub(crate) fn stitch(
     raw: &mut RawMesh,
     submesh: usize,
     corners: &[[f64; 3]],
@@ -1132,7 +1145,12 @@ fn stitch(
 }
 
 /// A piece of a triangle with every corner that others have on its edges.
-fn with_seams(piece: &[Vert], whole: &[Vert; 3], others: &[&Vert], seams: &Seams) -> Vec<Vert> {
+pub(crate) fn with_seams(
+    piece: &[Vert],
+    whole: &[Vert; 3],
+    others: &[&Vert],
+    seams: &Seams,
+) -> Vec<Vert> {
     let mut poly = Vec::with_capacity(piece.len());
     for (i, a) in piece.iter().enumerate() {
         let b = &piece[(i + 1) % piece.len()];
@@ -1188,7 +1206,7 @@ fn tidy(poly: &mut Vec<Vert>) {
 /// corners allow. It needn't be convex, and may have corners along its straight
 /// edges. `normal` is the side it runs anticlockwise on. None if it can't be
 /// done, or has so many corners that it would take too long.
-fn triangulate(p: &[[f64; 3]], normal: [f64; 3]) -> Option<Vec<[usize; 3]>> {
+pub(crate) fn triangulate(p: &[[f64; 3]], normal: [f64; 3]) -> Option<Vec<[usize; 3]>> {
     const MOST: usize = 260;
     let n = p.len();
     if !(3..=MOST).contains(&n) {
@@ -1940,7 +1958,7 @@ pub struct Request {
 }
 
 /// A file name in the model's folder that nothing uses yet, for `make(n)`.
-fn free_name(dir: &Path, make: impl Fn(usize) -> Vec<String>) -> usize {
+pub(crate) fn free_name(dir: &Path, make: impl Fn(usize) -> Vec<String>) -> usize {
     (1..)
         .find(|n| make(*n).iter().all(|f| !dir.join(f).exists()))
         .expect("some number is free")

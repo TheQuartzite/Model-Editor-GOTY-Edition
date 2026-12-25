@@ -1,0 +1,504 @@
+//! Cutting a piece out of a small made-up train, and pasting it back, elsewhere,
+//! and onto another model.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tpf3_formats::fileops;
+use tpf3_formats::mdl::Mdl;
+use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
+use tpf3_formats::panwell::CutModel;
+use tpf3_formats::path::Resolved;
+use tpf3_formats::scene::ModelLocation;
+use tpf3_formats::splice::{self, Choices, Clip, PasteSpec, Region, Spot};
+use tpf3_formats::workspace::Workspace;
+
+type V3 = [f64; 3];
+
+const ATTRS: [(&str, usize); 4] = [("position", 3), ("uv0", 2), ("normal", 3), ("tangent", 4)];
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A closed box, each side of the length in `n` strips, facing outwards. `mirror`
+/// writes it with y the other way, for a node that turns it back.
+fn block(lo: V3, hi: V3, n: usize, mirror: bool) -> RawMesh {
+    let mut m = RawMesh {
+        attrs: ATTRS.map(|(n, c)| RawAttr::new(n, c)).to_vec(),
+        submeshes: vec![RawSubMesh {
+            indices: ATTRS.map(|(n, _)| (n.to_string(), vec![])).to_vec(),
+            extra: vec![],
+        }],
+        extra: vec![],
+    };
+    let mut quad = |q: [V3; 4]| {
+        for t in [[0, 1, 2], [0, 2, 3]] {
+            let mut p = t.map(|i: usize| q[i]);
+            if mirror {
+                p = p.map(|p| [p[0], -p[1], p[2]]);
+                p.swap(1, 2);
+            }
+            let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+            let l = dot(c, c).sqrt();
+            for p in p {
+                let vals: [Vec<f64>; 4] = [
+                    p.to_vec(),
+                    vec![p[0] / 10.0, p[2] / 4.0],
+                    c.map(|v| v / l).to_vec(),
+                    vec![1.0, 0.0, 0.0, 1.0],
+                ];
+                for (k, v) in vals.iter().enumerate() {
+                    let v: Vec<f32> = v.iter().map(|v| *v as f32).collect();
+                    let id = m.attrs[k].push(&v);
+                    m.submeshes[0].indices[k].1.push(id);
+                }
+            }
+        }
+    };
+    let ([x0, y0, z0], [x1, y1, z1]) = (lo, hi);
+    for i in 0..n {
+        let x = |k: usize| x0 + (x1 - x0) * k as f64 / n as f64;
+        let (a, b) = (x(i), x(i + 1));
+        quad([[a, y0, z0], [b, y0, z0], [b, y0, z1], [a, y0, z1]]);
+        quad([[b, y1, z0], [a, y1, z0], [a, y1, z1], [b, y1, z1]]);
+        quad([[a, y0, z1], [b, y0, z1], [b, y1, z1], [a, y1, z1]]);
+        quad([[a, y1, z0], [b, y1, z0], [b, y0, z0], [a, y0, z0]]);
+    }
+    quad([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]);
+    quad([[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]]);
+    m
+}
+
+const TRAIN: &str = r#"function data() return {
+	version = 2,
+	boundingInfo = { bbMax = { 10, 1.4, 4 }, bbMin = { -10, -1.4, 0 } },
+	lods = {
+		{ node = { name = "RootNode", children = {
+			{ name = "body", mesh = "msh/body.msh", materials = { "mat/body.mtl" }, transf = { 1,0,0,0, 0,-1,0,0, 0,0,1,0, 0,0,1,1 } },
+			{ name = "bogie_1", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 7,0,0,1 }, children = {
+				{ name = "axle_1", mesh = "msh/axle.msh", materials = { "mat/body.mtl" } },
+			} },
+			{ name = "lamp", mesh = "msh/lamp.msh", materials = { "mat/body.mtl" }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 9.9,0,2,1 },
+				animations = { front_forward_parts_on = { type = "FILE_REF", params = { id = "::/vehicle/shared/ani/on.ani" } } } },
+			{ name = "bogie_2", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, -7,0,0,1 }, children = {
+				{ name = "axle_2", mesh = "msh/axle.msh", materials = { "mat/body.mtl" } },
+			} },
+		} }, visibleFrom = 0, visibleTo = 200 },
+		{ node = { name = "RootNode", children = {
+			{ name = "body_lod1", mesh = "msh/far.msh", materials = { "mat/body.mtl" } },
+		} }, visibleFrom = 200, visibleTo = 900 },
+	},
+	metadata = {
+		railVehicle = { config = { axles = { "axle_1", "axle_2" } } },
+		lightSourceList = { lights = {
+			{ meshId = "lamp", type = "SPOT" },
+			{ meshId = "body", type = "POINT", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 9,0.5,1,1 } },
+			{ meshId = "body", type = "POINT", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, -9,0,1,1 } },
+		} },
+	},
+} end"#;
+
+struct Car {
+    file: PathBuf,
+    ws: Workspace,
+    at: Resolved,
+    mdl: Mdl,
+    cm: CutModel,
+}
+
+impl Car {
+    fn open(ws: Workspace, file: &Path) -> Car {
+        let mdl = Mdl::parse(fs::read_to_string(file).unwrap()).unwrap();
+        let loc = ModelLocation::find(&ws, file);
+        let cm = CutModel::load(&ws, &loc, &mdl);
+        assert_eq!(cm.problems, Vec::<String>::new());
+        Car {
+            file: file.into(),
+            at: loc.at.unwrap(),
+            ws,
+            mdl,
+            cm,
+        }
+    }
+
+    /// Write a change and open the model again.
+    fn with(&self, c: tpf3_formats::parts::Change) -> (Car, fileops::Done) {
+        let done = c
+            .commit(
+                &self.file,
+                &self.mdl.file.src,
+                &self.file.parent().unwrap().join("../backup"),
+                vec![],
+            )
+            .unwrap();
+        (Car::open(self.ws.clone(), &self.file), done)
+    }
+
+    fn copy(&self, r: &Region) -> Clip {
+        splice::copy(&self.file, &self.mdl, &self.cm, r, &Choices::new()).unwrap()
+    }
+
+    fn paste(&self, spec: &PasteSpec) -> tpf3_formats::parts::Change {
+        splice::paste(&self.ws, &self.file, &self.at, &self.mdl, &self.cm, spec).unwrap()
+    }
+
+    fn cut(&self, r: &Region) -> tpf3_formats::parts::Change {
+        splice::cut(
+            &self.ws,
+            &self.file,
+            &self.at,
+            &self.mdl,
+            &self.cm,
+            &[0, 1],
+            r,
+            &Choices::new(),
+        )
+        .unwrap()
+    }
+
+    /// In model space, anticlockwise from outside whether or not a node mirrors them.
+    fn triangles(&self, lod: usize, of: &str) -> Vec<[V3; 3]> {
+        let mut out = Vec::new();
+        for m in &self.cm.lods[lod] {
+            let w = &m.world;
+            let up = cross([w[0], w[1], w[2]], [w[4], w[5], w[6]]);
+            let mirrored = dot(up, [w[8], w[9], w[10]]) < 0.0;
+            for t in m.corners().iter().flat_map(|c| c.as_chunks::<3>().0) {
+                let [a, b, c] = *t;
+                if m.node_path.contains(of) && (a != b || b != c) {
+                    out.push(if mirrored { [a, c, b] } else { [a, b, c] });
+                }
+            }
+        }
+        out
+    }
+}
+
+fn write_mod(root: &Path, id: &str, wide: f64) -> PathBuf {
+    let v = root.join("content/vehicle/train").join(id);
+    for d in ["msh", "mat"] {
+        fs::create_dir_all(v.join(d)).unwrap();
+    }
+    fs::write(
+        root.join("mod.json"),
+        format!(r#"{{"modId":"{id}","revision":1}}"#),
+    )
+    .unwrap();
+    let write = |name: &str, m: &RawMesh| {
+        let (t, b) = m.write();
+        fs::write(v.join(format!("msh/{name}.msh")), t).unwrap();
+        fs::write(v.join(format!("msh/{name}.msh.blob")), b).unwrap();
+    };
+    write(
+        "body",
+        &block([-10.0, -wide, 0.0], [10.0, wide, 3.0], 7, true),
+    );
+    write(
+        "far",
+        &block([-10.0, -wide, 1.0], [10.0, wide, 4.0], 1, false),
+    );
+    write("axle", &block([-0.4, -0.7, 0.0], [0.4, 0.7, 0.8], 1, false));
+    write("lamp", &block([0.0, -0.1, 0.0], [0.2, 0.1, 0.2], 1, false));
+    fs::write(
+        v.join("mat/body.mtl"),
+        r#"function data() return { type = "PHYSICAL", params = { } } end"#,
+    )
+    .unwrap();
+    let file = v.join(format!("{id}.mdl"));
+    fs::write(&file, TRAIN).unwrap();
+    file
+}
+
+/// Two mods: the one that is open, and a slightly wider train in another.
+fn cars() -> (tempfile::TempDir, Car, Car) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mods = tmp.path().join("mods");
+    let mine = write_mod(&mods.join("mine"), "mine", 1.4);
+    let other = write_mod(&mods.join("other"), "other", 1.5);
+    let ws = |id: &str| {
+        let mut w = Workspace::new(mods.join(id));
+        w.add_mods_dir(&mods);
+        w
+    };
+    (
+        tmp,
+        Car::open(ws("mine"), &mine),
+        Car::open(ws("other"), &other),
+    )
+}
+
+/// The front of the train, from `x` on, with room round it.
+fn front(x: f64) -> Region {
+    Region {
+        lo: [x, -2.0, -0.5],
+        hi: [11.0, 2.0, 5.0],
+    }
+}
+
+fn area(t: &[[V3; 3]]) -> f64 {
+    t.iter()
+        .map(|t| {
+            let c = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            dot(c, c).sqrt() / 2.0
+        })
+        .sum()
+}
+
+/// Edges without a triangle on their other side.
+fn open_edges(t: &[[V3; 3]]) -> usize {
+    let key = |p: V3| p.map(|v| (v * 2e3).round() as i64);
+    let mut n: HashMap<_, i32> = HashMap::new();
+    for t in t {
+        for i in 0..3 {
+            let (a, b) = (key(t[i]), key(t[(i + 1) % 3]));
+            *n.entry((a, b)).or_default() += 1;
+            *n.entry((b, a)).or_default() -= 1;
+        }
+    }
+    n.values().filter(|v| **v > 0).count()
+}
+
+fn bounds(t: &[[V3; 3]]) -> Region {
+    Region::round(t.iter().flatten()).unwrap()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-3 * b.abs().max(1.0)
+}
+
+/// Every triangle runs anticlockwise round its own normals.
+fn faces_outwards(car: &Car, of: &str) {
+    for m in car.cm.lods[0].iter().filter(|m| m.node_path.contains(of)) {
+        let (p, n) = (
+            m.raw.attr("position").unwrap(),
+            m.raw.attr("normal").unwrap(),
+        );
+        for s in &m.raw.submeshes {
+            let (pi, ni) = (s.get("position").unwrap(), s.get("normal").unwrap());
+            for t in 0..pi.len() / 3 {
+                let at = |i: usize| {
+                    let v = p.get(pi[t * 3 + i] as usize).unwrap();
+                    [v[0], v[1], v[2]].map(f64::from)
+                };
+                let v = n.get(ni[t * 3] as usize).unwrap();
+                let c = cross(sub(at(1), at(0)), sub(at(2), at(0)));
+                if dot(c, c) > 1e-14 {
+                    let c = c.map(|v| v / dot(c, c).sqrt());
+                    let along = dot(c, [v[0], v[1], v[2]].map(f64::from));
+                    assert!(along > 0.99, "{} {along}", m.node_path);
+                }
+            }
+        }
+    }
+}
+
+fn spec<'a>(clip: &'a Clip, spot: Spot, cut_out: Option<f64>) -> PasteSpec<'a> {
+    PasteSpec {
+        clip,
+        spot,
+        parent: String::new(),
+        lods: vec![0, 1],
+        cut_out: cut_out.map(|r| (r, BTreeMap::new())),
+        lights: true,
+        own_gear: false,
+    }
+}
+
+#[test]
+fn a_piece_cut_out_and_pasted_back_closes_up_again() {
+    let (_t, car, _) = cars();
+    let body = car.triangles(0, "body");
+    assert_eq!(open_edges(&body), 0);
+    let r = front(3.3);
+    let clip = car.copy(&r);
+    assert_eq!(clip.cut_sides, [true, false, false, false, false, false]);
+    assert!(clip.notes.is_empty(), "{:?}", clip.notes);
+    // The front bogie and the lamp are whole parts, the body is a piece.
+    assert_eq!(clip.whole.len(), 2);
+    assert_eq!(clip.lods[0].pieces.len(), 1);
+    assert_eq!(clip.lods[1].pieces.len(), 1);
+
+    let (less, done) = car.with(car.cut(&r));
+    let rest = less.triangles(0, "body");
+    assert!(close(bounds(&rest).hi[0], 3.3));
+    assert!(open_edges(&rest) > 0);
+    // The axle is named by the metadata: its node stays, empty.
+    assert!(less.triangles(0, "bogie_1").is_empty());
+    assert!(less.mdl.file.src.contains("\"axle_1\""));
+    assert!(!less.mdl.file.src.contains("name = \"lamp\""));
+    // The lamp's light and the one at the front of the body went.
+    assert_eq!(less.mdl.file.src.matches("meshId").count(), 1);
+    assert!(close(bounds(&less.triangles(1, "body")).hi[0], 3.3));
+    // The cut mesh leaves the values it doesn't use behind.
+    let used = less.cm.lods[0][0].raw.attr("position").unwrap();
+    assert!(used.data.chunks(3).all(|p| p[0] < 3.31));
+
+    let (whole, _) = less.with(less.paste(&spec(&clip, Spot::of(&clip), None)));
+    for lod in [0, 1] {
+        let t = whole.triangles(lod, "body");
+        assert!(close(area(&t), area(&car.triangles(lod, "body"))));
+        assert_eq!(open_edges(&t), 0, "LOD {lod}");
+    }
+    faces_outwards(&whole, "piece");
+    assert!(close(
+        area(&whole.triangles(0, "")),
+        area(&car.triangles(0, ""))
+    ));
+    // The bogie is where the metadata looks for it, with nothing left over.
+    let names: Vec<String> = whole
+        .mdl
+        .nodes(0)
+        .into_iter()
+        .map(|n| n.node_path)
+        .collect();
+    assert!(
+        names.contains(&"RootNode/bogie_1/axle_1".to_string()),
+        "{names:?}"
+    );
+    assert_eq!(names.iter().filter(|n| n.contains("bogie_1")).count(), 2);
+    // The lamp still comes on with the direction, and both lights are back.
+    assert!(whole.mdl.file.src.contains("front_forward_parts_on"));
+    assert_eq!(whole.mdl.file.src.matches("meshId").count(), 3);
+    let lights = tpf3_formats::model_checks::light_positions(&whole.mdl);
+    assert!(
+        lights
+            .iter()
+            .any(|p| close(p[0], 9.0) && close(p[1], -0.5) && close(p[2], 2.0)),
+        "{lights:?}"
+    );
+
+    // Undoing the paste, then the cut, gives the model back.
+    fs::write(&car.file, &less.mdl.file.src).unwrap();
+    fileops::undo(&done, &car.file.parent().unwrap().join("../backup"), vec![]).unwrap();
+    assert_eq!(fs::read_to_string(&car.file).unwrap(), TRAIN);
+}
+
+#[test]
+fn a_front_turned_round_makes_a_vehicle_with_two() {
+    let (_t, car, _) = cars();
+    let clip = car.copy(&front(5.0));
+    let mut spot = Spot::of(&clip);
+    spot.to[0] = -spot.to[0];
+    spot.turn_deg[2] = 180.0;
+    let (two, _) = car.with(car.paste(&spec(&clip, spot, Some(0.3))));
+    let t = two.triangles(0, "body");
+    assert_eq!(open_edges(&t), 0);
+    assert!(close(area(&t), area(&car.triangles(0, "body"))));
+    // The bogie that was in the way is empty, and the lamp works the other way.
+    assert_eq!(two.triangles(0, "bogie_2").len(), 0);
+    assert!(two.mdl.file.src.contains("front_backward_parts_on"));
+    assert!(two
+        .mdl
+        .nodes(0)
+        .iter()
+        .any(|n| n.node_path == "RootNode/mine_piece/bogie_1_2"));
+}
+
+#[test]
+fn the_model_can_keep_its_own_bogies() {
+    let (_t, car, other) = cars();
+    let clip = other.copy(&front(5.0));
+    assert_eq!(clip.gear.len(), 1);
+    assert!(!clip.gear_shape.is_empty());
+    let through: Choices = splice::gear_parts(&car.mdl, &car.cm)
+        .into_iter()
+        .map(|k| (k, false))
+        .collect();
+    assert_eq!(through.len(), 2);
+    let (new, _) = car.with(car.paste(&PasteSpec {
+        cut_out: Some((0.3, through)),
+        own_gear: true,
+        ..spec(&clip, Spot::of(&clip), None)
+    }));
+    let bogies = |c: &Car| c.triangles(0, "axle").len();
+    assert_eq!(bogies(&new), bogies(&car));
+    assert!(!splice::gear_returns(&clip, &car.mdl));
+}
+
+#[test]
+fn it_can_be_scaled_and_goes_onto_another_model() {
+    let (_t, car, other) = cars();
+    let clip = other.copy(&front(4.0));
+    let mut spot = Spot::of(&clip);
+    // From 3 m wide to 2.8.
+    spot.scale = [1.0, 2.8 / 3.0, 1.0];
+    let change = car.paste(&spec(&clip, spot, Some(0.3)));
+    assert!(
+        change.notes.iter().any(|n| n.contains("other")),
+        "{:?}",
+        change.notes
+    );
+    let (new, _) = car.with(change);
+    let t = new.triangles(0, "body");
+    assert_eq!(open_edges(&t), 0);
+    assert!(close(area(&t), area(&car.triangles(0, "body"))));
+    faces_outwards(&new, "body_piece");
+    assert!(new
+        .mdl
+        .file
+        .src
+        .contains("other::/vehicle/train/other/mat/body.mtl"));
+    let json = fs::read_to_string(new.ws.current.mod_json_path()).unwrap();
+    assert!(json.contains("other"));
+
+    // Twice the size sticks out of the box it was in, which grows.
+    spot.scale = [2.0; 3];
+    let c = new.paste(&spec(&clip, spot, None));
+    let (lo, hi) = Mdl::parse(c.text).unwrap().bounding_box().unwrap();
+    assert!(hi[0] > 12.9 && lo[1] < -2.9, "{lo:?} {hi:?}");
+}
+
+#[test]
+fn the_cut_out_follows_a_turned_piece_and_keeps_unticked_parts() {
+    let (_t, car, _) = cars();
+    // A bit of the roof, from above the axles.
+    let r = Region {
+        lo: [-2.0, -0.5, 3.0],
+        hi: [2.0, 0.5, 4.5],
+    };
+    let clip = car.copy(&r);
+    assert_eq!(clip.cut_sides, [true, true, true, true, false, false]);
+    let mut spot = Spot::of(&clip);
+    spot.to[0] = 5.0;
+    spot.turn_deg[2] = 30.0;
+    let list = &car.cm.lods[0];
+    let b = splice::cut_out_box(&clip, &spot, 0.2);
+    let h = splice::hollowed(&car.mdl, 0, list, &b, &Choices::new()).unwrap();
+    assert_eq!(h.meshes.len(), 1);
+    let (new, _) = car.with(car.paste(&spec(&clip, spot, Some(0.2))));
+    let t = new.triangles(0, "body");
+    assert!(close(area(&t), area(&car.triangles(0, "body"))));
+
+    let keep: Choices = [(list[0].key(0), false)].into();
+    let h = splice::hollowed(&car.mdl, 0, list, &b, &keep).unwrap();
+    assert!(h.meshes.is_empty());
+}
+
+#[test]
+fn clips_are_kept_on_disk() {
+    let (t, car, _) = cars();
+    let clip = car.copy(&front(5.0));
+    let dir = t.path().join("clips/1");
+    clip.save(&dir).unwrap();
+    assert_eq!(Clip::load(&dir).unwrap(), clip);
+}
+
+#[test]
+fn an_empty_box_is_refused() {
+    let (_t, car, _) = cars();
+    let r = front(10.9);
+    let e = splice::copy(&car.file, &car.mdl, &car.cm, &r, &Choices::new());
+    assert!(e.is_err());
+}

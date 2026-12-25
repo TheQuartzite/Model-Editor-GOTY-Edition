@@ -7,6 +7,12 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.1 (2026-12-25)
+
+- **Fixed · Port a mod · The game finds ported mods.** mod.json is written with every field and the spelling of the game's own mods. Mods made by a livery or an FBX import get the same file.
+- **Fixed · Port a mod · Textures get all their smaller sizes.** An old .dds with only its full size gets the rest, as the game reports an error without them. Import FBX does the same.
+- **New · Validate · Fix button.** Corrects the severities in mod.json, or adds the smaller sizes textures lack, in mods ported before. The old files are backed up.
+
 ## 0.7.0 (2026-12-25)
 
 - **Changed · Updates · One version number for both apps.** The editor and Malen now have the same version number, and each new version comes out for both.

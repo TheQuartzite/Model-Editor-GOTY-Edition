@@ -410,6 +410,8 @@ impl App {
                 app.open_splice(splice_window::Tab::Take);
             } else if arg == "--splice-paste" {
                 app.open_splice(splice_window::Tab::Paste);
+            } else if arg == "--splice-wall" {
+                app.open_splice(splice_window::Tab::Wall);
             } else if arg == "--pantograph" {
                 app.open_parts(parts_window::Tab::Pantograph);
             } else if arg == "--decals" || arg.starts_with("--decals=") {

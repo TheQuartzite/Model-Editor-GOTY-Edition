@@ -523,6 +523,25 @@ A model that can't be edited where it is can still be copied from.
 - **Attach to** makes the piece move with another part, such as the leaning body of a
   train that tilts.
 
+**Wall**
+
+A cab that was cut off its vehicle has no back wall, unless the box took that too, so
+the saloon shows through the windscreen. The panel turns to this tab after such a piece
+is pasted. It also works on models spliced earlier, and on any other (`--splice-wall`).
+
+![A wall at the join behind a pasted cab](docs/screenshots/model-splicer-wall.png)
+
+- **Place it.** It starts just inside the pasted piece. Drag its arrow, click the body or
+  type the place; *At the join* brings it back.
+- **Its shape** is that of the body where it stands, going straight across windows and
+  leaving out rails and other narrow bumps. *Gap* is how far inside the body's outside it
+  ends. The ticked parts give it its shape.
+- **Its look** is one colour, on both sides. It has its own texture
+  (`mat/tex/<model>_w1_alb.dds`), to paint a door on in Malen. The material is a copy of
+  the body's where that can be used.
+- It is a part called `wall`, attached where the body is, so *Add or remove parts* takes
+  it off again. Not yet tried in the game.
+
 The cut meshes are new files (`msh/<model>_c1_0.msh` for what is left of the model,
 `msh/<model>_p1_0.msh` for the piece), so the originals stay as they are, and **Undo** in
 the status bar takes it all back.

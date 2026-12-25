@@ -7,6 +7,11 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.4 (2026-12-25)
+
+- **New · Model Splicer · A wall behind a spliced cab.** The Wall tab closes the body where a piece was joined on, so the saloon no longer shows through the windscreen.
+- **New · Model Splicer · The wall fits the body.** It takes the shape of the sides and roof where it stands. Drag it along the vehicle, and set its height and colour in the panel.
+
 ## 7.0.3 (2026-12-25)
 
 - **Fixed · Model Splicer · Short, lowercase file names.** TPF3's mod upload tool complained about capitals and long names. Files the splicer made before keep their old names.

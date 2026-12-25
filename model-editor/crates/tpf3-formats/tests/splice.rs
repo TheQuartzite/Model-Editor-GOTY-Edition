@@ -11,6 +11,7 @@ use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
 use tpf3_formats::panwell::CutModel;
 use tpf3_formats::path::Resolved;
 use tpf3_formats::scene::ModelLocation;
+use tpf3_formats::splice::wall::{self, Wall};
 use tpf3_formats::splice::{self, Choices, Clip, PasteSpec, Region, Spot};
 use tpf3_formats::workspace::Workspace;
 
@@ -458,6 +459,131 @@ fn it_can_be_scaled_and_goes_onto_another_model() {
     let c = new.paste(&spec(&clip, spot, None));
     let (lo, hi) = Mdl::parse(c.text).unwrap().bounding_box().unwrap();
     assert!(hi[0] > 12.9 && lo[1] < -2.9, "{lo:?} {hi:?}");
+}
+
+#[test]
+fn a_wall_closes_the_cab_that_was_pasted_on() {
+    let (_t, car, other) = cars();
+    let clip = other.copy(&front(5.0));
+    let cut = Some(0.3);
+    let (car, _) = car.with(car.paste(&spec(&clip, Spot::of(&clip), cut)));
+    let list = &car.cm.lods[0];
+    let joins = wall::joins(list);
+    assert_eq!(joins.len(), 1, "{joins:?}");
+    assert!(close(joins[0], 5.03), "{joins:?}");
+
+    let none = Choices::new();
+    let s = wall::section(&car.mdl, 0, list, joins[0], &none);
+    let (bottom, top) = s.usual_height().unwrap();
+    let w = Wall {
+        x: joins[0],
+        bottom,
+        top,
+        inset: 0.02,
+        colour: [40, 40, 45],
+    };
+    let change = wall::add(
+        &car.ws,
+        &car.file,
+        &car.at,
+        &car.mdl,
+        &car.cm,
+        0,
+        &[0, 1],
+        &w,
+        &none,
+    )
+    .unwrap();
+    let before = fs::read_to_string(&car.file).unwrap();
+    let (new, done) = car.with(change);
+    for lod in [0, 1] {
+        let t = new.triangles(lod, "wall");
+        // One face each way, of the body's width and height less the gap.
+        let (wide, tall) = (3.0 - 0.04, top - 0.02 - bottom);
+        assert!(close(area(&t), 2.0 * wide * tall), "{}", area(&t));
+        let b = bounds(&t);
+        assert!(close(b.lo[0], 5.02) && close(b.hi[0], 5.04), "{b:?}");
+        assert!(close(b.hi[1], 1.48) && close(b.hi[2], top - 0.02), "{b:?}");
+    }
+    faces_outwards(&new, "wall");
+    let mat = new.file.with_file_name("mat/mine_w1.mtl");
+    assert!(fs::read_to_string(&mat)
+        .unwrap()
+        .contains("tex/mine_w1_alb.dds"));
+    assert!(mat.with_file_name("tex/mine_w1_alb.dds").is_file());
+    fileops::undo(&done, &new.file.parent().unwrap().join("../backup"), vec![]).unwrap();
+    assert_eq!(fs::read_to_string(&new.file).unwrap(), before);
+    assert!(!mat.exists());
+}
+
+#[test]
+fn a_wall_follows_the_body_and_not_what_stands_out_from_it() {
+    let (_t, mut car, _) = cars();
+    // A body that is narrower below, open at window height, with a thin rail.
+    let v = |y: f64, z: f64| [y, z];
+    let side = [
+        (v(1.2, 0.0), v(1.4, 1.0)),
+        (v(1.4, 1.0), v(1.4, 1.5)),
+        (v(1.4, 2.3), v(1.4, 3.0)),
+        (v(1.4, 3.0), v(0.7, 3.8)),
+        (v(0.7, 3.8), v(-0.7, 3.8)),
+        (v(1.4, 1.2), v(1.6, 1.22)),
+        (v(1.6, 1.22), v(1.4, 1.24)),
+    ];
+    let mut m = block([0.0; 3], [0.0; 3], 0, false);
+    m.submeshes[0].indices.iter_mut().for_each(|i| i.1.clear());
+    for way in [1.0, -1.0] {
+        for (a, b) in side {
+            let p = |x: f64, q: [f64; 2]| [x as f32, (q[0] * way) as f32, q[1] as f32];
+            for c in [
+                p(-5.0, a),
+                p(5.0, a),
+                p(5.0, b),
+                p(-5.0, a),
+                p(5.0, b),
+                p(-5.0, b),
+            ] {
+                let ids = [
+                    m.attrs[0].push(&c),
+                    m.attrs[1].push(&[0.0, 0.0]),
+                    m.attrs[2].push(&[0.0, 0.0, 1.0]),
+                    m.attrs[3].push(&[1.0, 0.0, 0.0, 1.0]),
+                ];
+                for (i, id) in ids.into_iter().enumerate() {
+                    m.submeshes[0].indices[i].1.push(id);
+                }
+            }
+        }
+    }
+    let (t, b) = m.write();
+    let f = car.file.with_file_name("msh/body.msh");
+    fs::write(&f, t).unwrap();
+    fs::write(f.with_extension("msh.blob"), b).unwrap();
+    car = Car::open(car.ws.clone(), &car.file);
+    let s = wall::section(&car.mdl, 0, &car.cm.lods[0], 0.0, &Choices::new());
+    let w = Wall {
+        x: 0.0,
+        bottom: 1.0,
+        top: 9.0,
+        inset: 0.0,
+        colour: [0; 3],
+    };
+    // The body's node is a metre up.
+    let rows = wall::outline(&s, &w).unwrap();
+    for [z, left, right] in &rows {
+        let z = z - 1.0;
+        let want = if z < 1.0 {
+            1.2 + 0.2 * z
+        } else if z < 3.0 {
+            1.4
+        } else {
+            1.4 - (z - 3.0) * 0.7 / 0.8
+        };
+        assert!((right - want).abs() < 0.02, "{z} {right} {want}");
+        assert!((left + want).abs() < 0.02, "{z} {left} {want}");
+    }
+    assert!(close(rows.last().unwrap()[0], 4.8), "{rows:?}");
+    assert!(rows.len() < 12, "{rows:?}");
 }
 
 #[test]

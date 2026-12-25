@@ -26,7 +26,12 @@ pub(crate) const TRAIN_SCRIPT: &str = "::/vehicle/train/shared/default_train.trf
 /// LOD 0's pantographs: the topmost parts that are named so or carry its
 /// animation.
 pub fn find(mdl: &Mdl) -> Vec<usize> {
-    let nodes = mdl.nodes(0);
+    find_in(mdl, 0)
+}
+
+/// The same for any LOD.
+pub fn find_in(mdl: &Mdl, lod: usize) -> Vec<usize> {
+    let nodes = mdl.nodes(lod);
     let is = |i: usize| {
         let name = leaf(&nodes[i].node_path).to_lowercase();
         name.contains("panto") || name.contains("stromabnehmer") || moves(&nodes[i])
@@ -40,7 +45,7 @@ pub fn find(mdl: &Mdl) -> Vec<usize> {
         }
         false
     };
-    let drawn: Vec<usize> = mdl.placed_nodes(0).iter().map(|n| n.node).collect();
+    let drawn: Vec<usize> = mdl.placed_nodes(lod).iter().map(|n| n.node).collect();
     (0..nodes.len())
         .filter(|i| nodes[*i].parent.is_some() && is(*i) && !under(*i))
         // Something to see, not an empty marker.

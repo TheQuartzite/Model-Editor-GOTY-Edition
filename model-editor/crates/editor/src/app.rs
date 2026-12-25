@@ -3371,7 +3371,9 @@ if theme::button(ui, "Rename…")
     }
 
     fn close_tilt(&mut self) {
-        self.tilt = None;
+        if self.tilt.take().is_some() {
+            self.viewport.set_extras(&[]);
+        }
         self.viewport.lean = None;
     }
 

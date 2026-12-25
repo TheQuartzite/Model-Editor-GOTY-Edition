@@ -5,9 +5,10 @@ use std::path::Path;
 use image::imageops::FilterType;
 use image::{ImageBuffer, Luma, Rgba32FImage, RgbaImage};
 
-use super::geom::Rect;
-use super::plate::{Plate, Raised};
+use super::geom::{Cover, Rect};
+use super::plate::{outlines, Plate, Raised};
 use super::sheet::Area;
+use super::tidy::fill;
 
 /// Largest texture side written. The docs allow 4096; a decal rarely needs half that.
 pub const MAX_SIDE: u32 = 2048;
@@ -16,13 +17,15 @@ pub(super) const CLEAR: u8 = 6;
 /// The image is split into this many squares along its longer side to find the
 /// empty parts.
 const COVER_CELLS: u32 = 24;
+/// And into this many to draw a line round what it shows.
+const OUTLINE_CELLS: u32 = 96;
 
 /// A loaded decal image, with its see-through margin trimmed off.
 #[derive(Clone)]
 pub struct Art {
     pub image: RgbaImage,
     /// The parts of the image that show something.
-    pub cover: Vec<Rect>,
+    pub cover: Cover,
     /// Which parts stand out on a plate, 0 to 1 per pixel, when that's known
     /// (letters drawn by the editor). Otherwise it's told by how light they are.
     pub mask: Option<Grey>,
@@ -197,17 +200,17 @@ impl Art {
     }
 
     /// The parts to cover once the image is mirrored.
-    pub fn cover_for(&self, mirror: bool) -> Vec<Rect> {
-        self.cover
-            .iter()
-            .map(|r| {
-                if mirror {
-                    [1.0 - r[2], r[1], 1.0 - r[0], r[3]]
-                } else {
-                    *r
-                }
-            })
-            .collect()
+    pub fn cover_for(&self, mirror: bool) -> Cover {
+        let mut c = self.cover.clone();
+        if mirror {
+            for r in &mut c.rects {
+                *r = [1.0 - r[2], r[1], 1.0 - r[0], r[3]];
+            }
+            for p in c.parts.iter_mut().flatten() {
+                p[0] = 1.0 - p[0];
+            }
+        }
+        c
     }
 
     /// The colour texture: sides made powers of two (the square's own size keeps
@@ -297,8 +300,53 @@ fn bleed(img: &mut RgbaImage) {
     }
 }
 
+/// What of the image isn't see-through.
+fn cover(img: &RgbaImage) -> Cover {
+    Cover {
+        rects: rectangles(img),
+        parts: around(img),
+    }
+}
+
+/// The inside of a line drawn loosely round everything that isn't see-through.
+fn around(img: &RgbaImage) -> Vec<[[f32; 2]; 3]> {
+    // How far out the line runs, in cells: smoothing spreads the picture's edge, and
+    // leaving out corners moves the line in again.
+    const OUT: i64 = 2;
+    const PAD: u32 = OUT as u32 + 1;
+    let (w, h) = img.dimensions();
+    let cell = w.max(h) as f32 / OUTLINE_CELLS as f32;
+    let cells = |n: u32| ((n as f32 / cell).ceil() as u32).max(1) + 2 * PAD;
+    let (nx, ny) = (cells(w), cells(h));
+    let mut seen = vec![false; (nx * ny) as usize];
+    for (x, y, p) in img.enumerate_pixels() {
+        if p.0[3] > CLEAR {
+            let at = |v: u32| (v as f32 / cell) as u32 + PAD;
+            seen[(at(y) * nx + at(x)) as usize] = true;
+        }
+    }
+    let mut full = vec![0.0; seen.len()];
+    for (i, _) in seen.iter().enumerate().filter(|(_, s)| **s) {
+        let (x, y) = (i as i64 % nx as i64, i as i64 / nx as i64);
+        for dy in -OUT..=OUT {
+            for dx in -OUT..=OUT {
+                if dx * dx + dy * dy <= OUT * OUT + 1 {
+                    full[((y + dy) * nx as i64 + x + dx) as usize] = 1.0;
+                }
+            }
+        }
+    }
+    let (sx, sy) = (cell / w as f32, cell / h as f32);
+    let mut rings = outlines(nx, ny, full, 0.75);
+    for p in rings.iter_mut().flatten() {
+        let on = |v: f32, n: u32, step: f32| (v * n as f32 - PAD as f32) * step;
+        *p = [on(p[0], nx, sx), on(p[1], ny, sy)];
+    }
+    fill(&rings)
+}
+
 /// Rectangles over everything in the image that isn't see-through.
-fn cover(img: &RgbaImage) -> Vec<Rect> {
+fn rectangles(img: &RgbaImage) -> Vec<Rect> {
     let (w, h) = img.dimensions();
     let cell = w.max(h).div_ceil(COVER_CELLS).max(1);
     let (nx, ny) = (w.div_ceil(cell) as usize, h.div_ceil(cell) as usize);
@@ -379,17 +427,27 @@ mod tests {
     fn trims_the_margin_and_finds_the_shape() {
         let a = Art::new(logo()).unwrap();
         assert_eq!(a.image.dimensions(), (259, 79));
-        let area: f32 = a.cover.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
-        assert!(a.cover.len() > 1 && area < 0.5, "{area} {:?}", a.cover);
-        // Every visible pixel is under one of the rectangles.
-        for (x, y, p) in a.image.enumerate_pixels() {
+        let rects = &a.cover.rects;
+        let area: f32 = rects.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+        assert!(rects.len() > 1 && area < 0.5, "{area} {rects:?}");
+        let within = |t: &[[f32; 2]; 3], p: [f32; 2]| {
+            let side = |a: [f32; 2], b: [f32; 2]| {
+                (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+            };
+            let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+            s.iter().all(|v| *v >= -1e-6) || s.iter().all(|v| *v <= 1e-6)
+        };
+        // Every visible pixel is under one of the rectangles, and inside the outline.
+        for (x, y, p) in a.image.enumerate_pixels().filter(|(.., p)| p.0[3] > 0) {
             let (u, v) = ((x as f32 + 0.5) / 259.0, (y as f32 + 0.5) / 79.0);
-            let hit = a
-                .cover
+            let hit = rects
                 .iter()
                 .any(|r| u >= r[0] && u <= r[2] && v >= r[1] && v <= r[3]);
-            assert!(p.0[3] == 0 || hit, "{x},{y}");
+            let inside = a.cover.parts.iter().any(|t| within(t, [u, v]));
+            assert!(hit && inside, "{x},{y} {p:?}");
         }
+        // Without a staircase: a few corners round the disc, a few round the dot.
+        assert!(a.cover.parts.len() < 40, "{}", a.cover.parts.len());
         assert!(Art::new(RgbaImage::new(8, 8)).is_err());
     }
 

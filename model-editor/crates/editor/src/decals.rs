@@ -62,6 +62,27 @@ pub struct Drawn {
     pub picture_id: u64,
 }
 
+/// What happens once the decal in hand is written.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// Back to the list.
+    Done,
+    /// It stays in hand, for a copy at the next spot.
+    Again,
+    /// A second one beside it.
+    Beside,
+}
+
+/// How a saved decal is taken in hand.
+#[derive(Clone, Copy, PartialEq)]
+enum Take {
+    Change,
+    /// A new one like it, beside it.
+    Duplicate,
+    /// A new one like it, in the middle of the view.
+    CopyHere,
+}
+
 struct Editing {
     decal: Decal,
     /// The decal this replaces, when an existing one is being changed.
@@ -82,6 +103,12 @@ struct Editing {
     runs: Arc<Vec<(usize, usize)>>,
     /// A new decal waiting to be put where the camera looks.
     unplaced: bool,
+    /// Waiting to be put beside where it is now.
+    beside: bool,
+    /// The saved one this is a copy of.
+    copied: Option<Decal>,
+    /// It was saved from here, and this is the next one.
+    went_on: bool,
     keep_shape: bool,
 }
 
@@ -96,6 +123,64 @@ impl Editing {
         self.pictured = None;
         self.pressed = None;
     }
+
+    /// Whether a saved one like it is in the same place already.
+    fn over_its_copy(&self) -> bool {
+        let same = |o: &Decal| {
+            let place = |d: &Decal| (d.center, d.normal, d.angle, d.width, d.height);
+            place(o) == place(&self.decal)
+        };
+        self.copied.as_ref().is_some_and(same) || self.old.as_ref().is_some_and(|o| same(&o.decal))
+    }
+}
+
+/// `name` with a number behind it that none of `used` has.
+fn next_name<'a>(name: &str, used: impl Iterator<Item = &'a str>) -> String {
+    let digits = |c: char| c.is_ascii_digit();
+    let base = match name.trim_end_matches(digits) {
+        b if b.len() < name.len() && b.trim_end().len() < b.len() => b.trim_end(),
+        _ => name.trim_end(),
+    };
+    let used: HashSet<&str> = used.collect();
+    (2..)
+        .map(|i| format!("{base} {i}"))
+        .find(|n| !used.contains(n.as_str()))
+        .unwrap_or_default()
+}
+
+/// The first free spot beside a decal with surface to lie on: to its right, else to
+/// its left, under it or over it, else further along. The middle and the way it faces.
+fn beside(tris: &[Tri], d: &Decal, taken: &[V3], square: bool) -> Option<(V3, V3)> {
+    let f = d.frames()[0];
+    let gap = d.width.min(d.height) * 0.1;
+    let (right, up) = (d.width + gap, d.height + gap);
+    (1..=4)
+        .flat_map(|k| [(k, 0), (-k, 0), (0, -k), (0, k)])
+        .find_map(|(x, y)| {
+            let by = geom::add(
+                geom::scale(f.right, x as f32 * right),
+                geom::scale(f.up, y as f32 * up),
+            );
+            let out = geom::scale(f.normal, d.reach);
+            let from = geom::add(geom::add(d.center, by), out);
+            let (away, i) = geom::pick(tris, from, geom::scale(f.normal, -1.0))?;
+            if away > d.reach * 2.0 {
+                return None;
+            }
+            let p = geom::sub(from, geom::scale(f.normal, away));
+            let on = |o: &V3| {
+                let by = geom::sub(*o, p);
+                geom::dot(by, f.right).abs() < d.width * 0.9
+                    && geom::dot(by, f.up).abs() < d.height * 0.9
+                    && geom::dot(by, f.normal).abs() < d.reach
+            };
+            if taken.iter().any(on) {
+                return None;
+            }
+            let n = tris[i].face;
+            let n = geom::scale(n, geom::dot(n, f.normal).signum());
+            Some((p, if square { geom::square_to_side(n) } else { n }))
+        })
 }
 
 /// The size a picture starts at: a metre and a half long, but no taller than a metre.
@@ -166,6 +251,7 @@ pub struct DecalTool {
     saving: Option<Receiver<Result<files::Plan, String>>>,
     /// `saving` is a test sheet, not the decal itself.
     testing: bool,
+    then: Then,
     drag: Option<Drag>,
     /// Face straight sideways (or up, or along) on nearly flat surfaces.
     square: bool,
@@ -195,6 +281,7 @@ impl DecalTool {
             loading: None,
             saving: None,
             testing: false,
+            then: Then::Done,
             drag: None,
             square: true,
             message: None,
@@ -231,13 +318,35 @@ impl DecalTool {
         }
     }
 
-    /// The files were written: back to the list.
+    /// The files were written: back to the list, or on to the next copy.
     pub fn written(&mut self) {
-        self.editing = None;
         self.drag = None;
+        match std::mem::replace(&mut self.then, Then::Done) {
+            Then::Done => self.editing = None,
+            then => {
+                self.next_copy(then == Then::Beside, true);
+                if let Some(e) = &mut self.editing {
+                    e.went_on = true;
+                }
+            }
+        }
+    }
+
+    /// From now on the decal in hand is another one like it. `saved`: it was just
+    /// written, so its name is taken.
+    fn next_copy(&mut self, beside: bool, saved: bool) {
+        let Some(e) = &mut self.editing else { return };
+        let used = self.saved.iter().map(|s| s.decal.name.as_str());
+        e.copied = Some(e.decal.clone());
+        if saved || used.clone().any(|n| n == e.decal.name) {
+            e.decal.name = next_name(&e.decal.name, used.chain([e.decal.name.as_str()]));
+        }
+        e.old = None;
+        e.beside = beside;
     }
 
     pub fn fail(&mut self, e: String) {
+        self.then = Then::Done;
         self.message = Some((false, e));
     }
 
@@ -423,6 +532,23 @@ impl DecalTool {
         }
     }
 
+    /// Take a decal that's already on the model in hand, to change it or for a new one
+    /// like it.
+    fn take(&mut self, s: Saved, how: Take) {
+        self.change(s);
+        if how == Take::Change {
+            return;
+        }
+        crashlog::action(match how {
+            Take::Duplicate => "decal: duplicate",
+            _ => "decal: copy here",
+        });
+        self.next_copy(how == Take::Duplicate, false);
+        if let Some(e) = &mut self.editing {
+            e.unplaced = how == Take::CopyHere;
+        }
+    }
+
     /// Change a decal that's already on the model.
     fn change(&mut self, s: Saved) {
         // The original picture, or if that's gone, the texture made from it.
@@ -482,6 +608,9 @@ impl DecalTool {
             letter_share: 1.0,
             art,
             unplaced: old.is_none(),
+            beside: false,
+            copied: None,
+            went_on: false,
             old,
             decal,
             pressed: None,
@@ -547,6 +676,16 @@ impl DecalTool {
         let (Some(e), Some(s)) = (&mut self.editing, &self.surface) else {
             return;
         };
+        if std::mem::take(&mut e.beside) {
+            let taken: Vec<V3> = self.saved.iter().map(|s| s.decal.center).collect();
+            match beside(&s.tris, &e.decal, &taken, self.square) {
+                Some(to) => (e.decal.center, e.decal.normal) = to,
+                None => {
+                    let m = "There's no room beside it. Drag it to where you want it.";
+                    self.message = Some((true, m.into()));
+                }
+            }
+        }
         let pictured = e.pictured.as_ref();
         if pictured.is_none_or(|(m, p)| *m != e.decal.mirror || *p != e.decal.plate) {
             let mirror = e.decal.mirror;
@@ -831,20 +970,29 @@ impl DecalTool {
                     let name = self.editing.as_ref().map_or("", |e| &e.decal.name);
                     let mut m = if self.testing {
                         "Saved the test sheet".to_string()
+                    } else if self.then == Then::Again {
+                        format!("Saved a copy of the decal \"{name}\"")
                     } else {
                         format!("Saved decal \"{name}\" ({} triangles)", plan.triangles)
                     };
                     for n in &plan.notes {
                         crashlog::action(format!("decal: {n}"));
                     }
-                    self.message = Some((true, "Saved. Undo is in the status bar below.".into()));
+                    let next = match self.then {
+                        Then::Done => "Saved. Undo is in the status bar below.",
+                        Then::Again => {
+                            "Copied. Move it to the next spot, then press Copy here again."
+                        }
+                        Then::Beside => "Saved. This is a second one: drag it into place.",
+                    };
+                    self.message = Some((true, next.into()));
                     if let Some(n) = plan
                         .notes
                         .iter()
                         .find(|n| n.starts_with("LOD") && n.contains("no surface"))
                     {
                         m += &format!(". {n}");
-                        self.message = Some((true, format!("Saved. {n}.")));
+                        self.message = Some((true, format!("{next} {n}.")));
                     }
                     ev = DecalEvent::Write(m, plan.changes);
                 }
@@ -954,36 +1102,45 @@ impl DecalTool {
         } else {
             ui.strong(format!("On this model ({})", self.saved.len()));
         }
-        let mut change = None;
+        let mut take = None;
         for s in &self.saved {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(&s.decal.name).truncate())
+                .on_hover_text(&s.material);
             ui.horizontal(|ui| {
-                ui.label(&s.decal.name).on_hover_text(&s.material);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Remove")
-                        .on_hover_text(
-                            "Take it off the model and delete its files (Undo puts it back)",
-                        )
-                        .clicked()
-                    {
-                        event = Some(
-                            files::remove(&self.ws, &self.model, &self.mdl, s)
-                                .map(|c| {
-                                    DecalEvent::Write(
-                                        format!("Removed decal \"{}\"", s.decal.name),
-                                        c,
-                                    )
-                                })
-                                .map_err(|e| format!("Couldn't remove it: {e}")),
-                        );
+                for (name, how, hint) in [
+                    ("Change…", Take::Change, "Move it, or change any of its settings"),
+                    (
+                        "Duplicate",
+                        Take::Duplicate,
+                        "A second one beside it with the same settings, to drag into place",
+                    ),
+                    (
+                        "Copy here",
+                        Take::CopyHere,
+                        "A copy with the same settings in the middle of the view: look at the new spot first",
+                    ),
+                ] {
+                    if theme::button(ui, name).on_hover_text(hint).clicked() {
+                        take = Some((s.clone(), how));
                     }
-                    if theme::button(ui, "Change…").clicked() {
-                        change = Some(s.clone());
-                    }
-                });
+                }
+                if theme::button(ui, "Remove")
+                    .on_hover_text("Take it off the model and delete its files (Undo puts it back)")
+                    .clicked()
+                {
+                    event = Some(
+                        files::remove(&self.ws, &self.model, &self.mdl, s)
+                            .map(|c| {
+                                DecalEvent::Write(format!("Removed decal \"{}\"", s.decal.name), c)
+                            })
+                            .map_err(|e| format!("Couldn't remove it: {e}")),
+                    );
+                }
             });
         }
-        if let Some(s) = change {
-            self.change(s);
+        if let Some((s, how)) = take {
+            self.take(s, how);
         }
         match event? {
             Ok(e) => {
@@ -1186,7 +1343,7 @@ impl DecalTool {
             self.redraw_lettering();
         }
         if test {
-            self.save(hidden, true);
+            self.save(hidden, true, Then::Done);
         }
     }
 
@@ -1200,39 +1357,84 @@ impl DecalTool {
         }
         let ready = !e.verts.is_empty() && !e.decal.name.trim().is_empty();
         let saving = self.saving.is_some();
-        let (mut save, mut cancel) = (false, false);
+        // One of its copies lies right here: another would only hide in it.
+        let over = e.over_its_copy();
+        let on_copy = over && e.old.is_none();
+        let went_on = e.went_on;
+        let as_saved = e.old.as_ref().is_some_and(|o| o.decal == e.decal);
+        let (mut save, mut cancel) = (None, false);
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(ready && !saving, |ui| {
-                save = theme::primary(ui, "Save to the model").clicked();
+            ui.add_enabled_ui(ready && !saving && !on_copy, |ui| {
+                if theme::primary(ui, "Save to the model").clicked() {
+                    save = Some(Then::Done);
+                }
             });
             ui.add_enabled_ui(!saving, |ui| {
-                cancel = theme::button(ui, "Cancel").clicked();
+                cancel = if went_on {
+                    theme::button(ui, "Done")
+                        .on_hover_text("Back to the list, without the one in hand")
+                } else {
+                    theme::button(ui, "Cancel")
+                }
+                .clicked();
             });
             if saving {
                 ui.spinner();
             }
         });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(ready && !saving, |ui| {
+                if theme::button(ui, "Duplicate")
+                    .on_hover_text("Save this one, and go on with a second one beside it")
+                    .clicked()
+                {
+                    save = Some(Then::Beside);
+                }
+            });
+            ui.add_enabled_ui(ready && !saving && !over, |ui| {
+                if theme::button(ui, "Copy here")
+                    .on_hover_text("Save a copy at this spot and keep the decal in hand for the next. A decal you were changing stays where it was.")
+                    .on_disabled_hover_text("Move the decal to where the copy goes first")
+                    .clicked()
+                {
+                    save = Some(Then::Again);
+                }
+            });
+        });
         if cancel {
             self.editing = None;
             self.drag = None;
             self.message = None;
-        } else if save {
-            self.save(hidden, false);
+        } else if save == Some(Then::Beside) && (on_copy || as_saved) {
+            // It's saved like this already.
+            self.message = None;
+            self.next_copy(true, false);
+        } else if let Some(then) = save {
+            self.save(hidden, false, then);
         }
     }
 
-    fn save(&mut self, hidden: &HashSet<String>, test: bool) {
-        let Some(e) = &self.editing else { return };
+    fn save(&mut self, hidden: &HashSet<String>, test: bool, then: Then) {
+        let Some(e) = &mut self.editing else { return };
+        if then == Then::Again && e.old.is_some() {
+            // The one it was made from stays as it is, so the copy gets its own name.
+            let used = self.saved.iter().map(|s| s.decal.name.as_str());
+            if used.clone().any(|n| n == e.decal.name) {
+                e.decal.name = next_name(&e.decal.name, used);
+            }
+        }
         let what = if test { "test sheet" } else { "save" };
         crashlog::action(format!("decal: {what} {:?}", e.decal));
         self.testing = test;
+        self.then = then;
         self.message = None;
         let (tx, rx) = mpsc::channel();
         let (ws, model, mdl) = (self.ws.clone(), self.model.clone(), self.mdl.clone());
         let (decal, art, old, hidden) = (
             e.decal.clone(),
             e.art.clone(),
-            e.old.clone(),
+            e.old.clone().filter(|_| then != Then::Again),
             hidden.clone(),
         );
         std::thread::spawn(move || {
@@ -1561,6 +1763,50 @@ mod tests {
         assert!((w - 0.02).abs() < 1e-6 && (h - 0.04).abs() < 1e-6);
         assert_eq!(first_size(&art(400, 100)), (1.5, 0.375));
         assert_eq!(first_size(&art(100, 200)), (0.5, 1.0));
+    }
+
+    #[test]
+    fn copies_get_the_next_free_name() {
+        let next = |n: &str, used: &[&str]| next_name(n, used.iter().copied());
+        assert_eq!(next("logo", &["logo"]), "logo 2");
+        assert_eq!(next("logo 2", &["logo", "logo 2", "logo 3"]), "logo 4");
+        // The number is part of the name here.
+        assert_eq!(next("class37", &["class37"]), "class37 2");
+        assert_eq!(next("37", &["37"]), "37 2");
+    }
+
+    #[test]
+    fn duplicates_go_to_the_first_free_spot_beside() {
+        // A side facing -y, 4 m long.
+        let p = [
+            [-2.0, -1.5, 0.0],
+            [2.0, -1.5, 0.0],
+            [2.0, -1.5, 3.0],
+            [-2.0, -1.5, 3.0],
+        ];
+        let tris: Vec<Tri> = [[0, 1, 2], [0, 2, 3]]
+            .iter()
+            .filter_map(|t| Tri::new(t.map(|i| p[i]), None, 1))
+            .collect();
+        let at = |x: f32| Decal {
+            center: [x, -1.5, 1.0],
+            width: 1.0,
+            height: 0.5,
+            ..Default::default()
+        };
+        let to = |x: f32, taken: &[V3]| beside(&tris, &at(x), taken, true).unwrap();
+        let (c, n) = to(0.0, &[[0.0, -1.5, 1.0]]);
+        assert!(
+            (c[0] - 1.05).abs() < 1e-4 && (c[1] + 1.5).abs() < 1e-4,
+            "{c:?}"
+        );
+        assert_eq!(n, [0.0, -1.0, 0.0]);
+        // The next one doesn't land on the first, nor off the end of the vehicle.
+        let (c, _) = to(0.0, &[[1.05, -1.5, 1.0]]);
+        assert!((c[0] + 1.05).abs() < 1e-4, "{c:?}");
+        let (c, _) = to(1.5, &[]);
+        assert!((c[0] - 0.45).abs() < 1e-4, "{c:?}");
+        assert!(beside(&[], &at(0.0), &[], true).is_none());
     }
 
     #[test]

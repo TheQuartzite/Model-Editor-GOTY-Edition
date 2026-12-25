@@ -7,6 +7,13 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.5 (2026-12-25)
+
+- **New · Decals · Copy here.** Saves a copy where the decal is now and keeps it in hand for the next spot. On a saved decal it puts a copy in the middle of the view.
+- **New · Decals · Duplicate.** Starts a second decal beside the first with the same settings, ready to drag into place. Works for pictures, sheets and nameplates.
+- **Changed · Decals · Cleaner meshes.** No many-sided faces and no loose corners along edges. On a flat side a picture is two triangles, or follows its outline instead of steps.
+- **Changed · Decals · Cleaner nameplates.** Even triangles instead of long splinters, and raised letters share their corners with the plate. Save an older plate again to get this.
+
 ## 7.0.4 (2026-12-25)
 
 - **New · Model Splicer · A wall behind a spliced cab.** The Wall tab closes the body where a piece was joined on, so the saloon no longer shows through the windscreen.

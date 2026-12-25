@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::art::{self, Art};
-use super::geom::{self, Mask, Piece, Rect, Tri, V3};
+use super::geom::{self, Cover, Mask, Piece, Tri, V3};
 use super::plate;
 use super::test_sheet::Look;
 use super::Decal;
@@ -531,7 +531,7 @@ pub fn save(
 /// One decal to lay onto the model.
 pub(super) struct Item<'a> {
     pub decal: &'a Decal,
-    pub cover: Vec<Rect>,
+    pub cover: Cover,
     /// Its node and mesh files start with this.
     pub stem: String,
     /// As the `.mdl` writes it.

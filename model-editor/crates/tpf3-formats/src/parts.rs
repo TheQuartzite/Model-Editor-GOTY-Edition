@@ -48,6 +48,8 @@ pub struct Change {
     pub notes: Vec<String>,
     /// For added parts: the name the first of them was given, for each copy.
     pub tops: Vec<String>,
+    /// The mods the added parts are in.
+    pub mods: BTreeSet<String>,
 }
 
 impl Change {
@@ -91,7 +93,7 @@ pub fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -673,14 +675,14 @@ pub(crate) fn mat_lua(m: &[f64; 16]) -> String {
 }
 
 /// Writes paths found in the source model the way this model has to.
-struct Repath<'a> {
-    ws: &'a Workspace,
-    from: &'a SourceModel<'a>,
+pub(crate) struct Repath<'a> {
+    pub ws: &'a Workspace,
+    pub from: &'a SourceModel<'a>,
     /// The model being edited.
-    to: Resolved,
+    pub to: Resolved,
     /// Mods the new paths point into.
-    mods: BTreeSet<String>,
-    missing: BTreeSet<String>,
+    pub mods: BTreeSet<String>,
+    pub missing: BTreeSet<String>,
 }
 
 impl Repath<'_> {
@@ -695,7 +697,7 @@ impl Repath<'_> {
         }
     }
 
-    fn path(&mut self, written: &str) -> Result<String, String> {
+    pub fn path(&mut self, written: &str) -> Result<String, String> {
         let found = find_ref(self.ws, self.from.file, Some(self.from.at), written)
             .ok()
             .and_then(|f| self.ws.resolve_file(&f));
@@ -716,7 +718,7 @@ impl Repath<'_> {
     }
 
     /// Fix every path inside `n`.
-    fn strings(&mut self, n: &Node, e: &mut Edits) -> Result<(), String> {
+    pub fn strings(&mut self, n: &Node, e: &mut Edits) -> Result<(), String> {
         match &n.value {
             Value::Str(s) if looks_like_file(s) => e.replace_string(n.span, &self.path(s)?),
             Value::Table(t) => {
@@ -737,7 +739,7 @@ pub(crate) fn edited(src: &str, n: Span, e: &Edits) -> Result<String, String> {
 }
 
 /// True if the value holds something that only works inside its own file.
-fn is_scripted(n: &Node) -> bool {
+pub(crate) fn is_scripted(n: &Node) -> bool {
     match &n.value {
         Value::Raw => true,
         Value::Call { func, .. } => func != "_",
@@ -966,6 +968,7 @@ pub fn add_parts(
         },
         notes: notes.into_iter().collect(),
         tops,
+        mods: re.mods,
     })
 }
 

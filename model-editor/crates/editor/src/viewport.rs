@@ -191,6 +191,12 @@ pub struct Viewport {
     pub well_input: Option<WellInput>,
     well_drag: Option<WellHandle>,
     well_preview: Option<WellPreview>,
+    /// The Model Splicer's box, while that panel is open, and what the mouse did
+    /// to it: which handle, and how far along its way (metres).
+    pub splice: Option<SpliceBox>,
+    pub splice_input: Option<(usize, f64)>,
+    /// The handle being dragged, and where along its way it was taken hold of.
+    splice_drag: Option<(usize, f64)>,
     /// The last frame's view, to find what's under the mouse.
     last_view_proj: Option<[f32; 16]>,
     /// Clicks pick a spot on the model (into `picked`) while this is on.
@@ -216,6 +222,24 @@ pub struct WellOutline {
     pub floor_z: f64,
     /// The well can be cut as it is.
     pub ok: bool,
+}
+
+/// A box in the 3D view with handles that each slide along one line.
+pub struct SpliceBox {
+    /// From the box's own space into the model's.
+    pub place: [f64; 16],
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+    pub ok: bool,
+    pub handles: Vec<Handle>,
+}
+
+pub struct Handle {
+    pub at: [f64; 3],
+    /// Which way it slides (a unit vector).
+    pub dir: [f64; 3],
+    /// Drawn as an arrow from here; as a square if there's none.
+    pub from: Option<[f64; 3]>,
 }
 
 /// The mouse did something to the well in the 3D view.
@@ -458,6 +482,9 @@ impl Viewport {
             well_input: None,
             well_drag: None,
             well_preview: None,
+            splice: None,
+            splice_input: None,
+            splice_drag: None,
             last_view_proj: None,
             picking: false,
             picked: None,
@@ -595,6 +622,24 @@ impl Viewport {
             yaw: 0.6,
             pitch: 0.75,
             distance: (size as f32 * 2.8).max(1.0),
+        });
+        self.intro = None;
+        self.intro_pending = false;
+    }
+
+    /// Turn the camera to something `size` metres across: straight from the side, or
+    /// a little from the front and above.
+    pub fn look_at(&mut self, target: [f64; 3], size: f64, from_side: bool) {
+        let (yaw, pitch) = if from_side {
+            (std::f32::consts::FRAC_PI_2, 0.03)
+        } else {
+            (1.1, 0.25)
+        };
+        self.camera = Some(Camera {
+            target: target.map(|v| v as f32),
+            yaw,
+            pitch,
+            distance: (size as f32 * 1.5).max(1.0),
         });
         self.intro = None;
         self.intro_pending = false;
@@ -752,6 +797,106 @@ impl Viewport {
                 egui::Stroke::new(1.0, theme::p().viewport),
                 egui::StrokeKind::Outside,
             );
+        }
+    }
+
+    /// Mouse on the splicer's handles. Returns true while it has the mouse.
+    fn splice_mouse(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) -> bool {
+        let (Some(b), Some(vp)) = (&self.splice, self.last_view_proj) else {
+            self.splice_drag = None;
+            return false;
+        };
+        // How far along a handle's way the mouse points.
+        let along = |h: &Handle, pos: egui::Pos2| {
+            let (from, dir) = ray(&vp, rect, pos)?;
+            along_line(h.at, h.dir, from, dir)
+        };
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.splice_drag = ui.input(|i| i.pointer.press_origin()).and_then(|pos| {
+                let i = nearest_handle(&b.handles, &vp, rect, pos)?;
+                Some((i, along(&b.handles[i], pos)?))
+            });
+        }
+        let Some((i, start)) = self.splice_drag else {
+            return false;
+        };
+        let moved = b
+            .handles
+            .get(i)
+            .zip(response.interact_pointer_pos())
+            .and_then(|(h, pos)| along(h, pos))
+            .map(|t| t - start)
+            .filter(|t| t.abs() > 1e-4 && t.abs() < 500.0);
+        if let Some(t) = moved {
+            self.splice_input = Some((i, t));
+            ui.ctx().request_repaint();
+        }
+        if response.drag_stopped() || !response.dragged() {
+            self.splice_drag = None;
+        }
+        true
+    }
+
+    /// The splicer's box and handles, drawn over the 3D view.
+    fn draw_splice(&self, ui: &egui::Ui, rect: egui::Rect, vp: &[f32; 16]) {
+        let Some(b) = &self.splice else { return };
+        let colour = if b.ok {
+            theme::p().accent
+        } else {
+            theme::p().warn
+        };
+        let painter = ui.painter_at(rect);
+        let spot = |p: [f64; 3]| project(vp, p.map(|v| v as f32), rect);
+        let line = |a: [f64; 3], c: [f64; 3], w: f32| {
+            if let (Some(a), Some(c)) = (spot(a), spot(c)) {
+                painter.line_segment([a, c], egui::Stroke::new(w, colour));
+            }
+        };
+        let corner = |i: usize| {
+            let c = [0, 1, 2].map(|k| if i >> k & 1 == 0 { b.lo[k] } else { b.hi[k] });
+            tpf3_formats::parts::apply(&b.place, c)
+        };
+        for i in 0..8usize {
+            for k in 0..3 {
+                if i >> k & 1 == 0 {
+                    line(corner(i), corner(i | 1 << k), 1.5);
+                }
+            }
+        }
+        let hot = self.splice_drag.map(|(i, _)| i).or_else(|| {
+            let m = ui.input(|i| i.pointer.hover_pos())?;
+            nearest_handle(&b.handles, vp, rect, m)
+        });
+        for (i, h) in b.handles.iter().enumerate() {
+            let Some(p) = spot(h.at) else { continue };
+            let hot = hot == Some(i);
+            // Not the box's colour: the piece is tinted with it.
+            let ink = if hot { colour } else { theme::p().text };
+            let edge = egui::Stroke::new(1.0, theme::p().viewport);
+            if let Some(from) = h.from {
+                line(from, h.at, 2.5);
+                let way = spot(from).map_or(egui::Vec2::ZERO, |f| (p - f).normalized());
+                // Pointing at the eye there is no way on screen: a dot then.
+                if way.length() < 0.5 {
+                    painter.circle(p, 6.0, ink, edge);
+                    continue;
+                }
+                let (long, side) = (if hot { 15.0 } else { 12.0 }, way.rot90());
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        p + way * long * 0.6,
+                        p - way * long * 0.5 + side * long * 0.5,
+                        p - way * long * 0.5 - side * long * 0.5,
+                    ],
+                    ink,
+                    edge,
+                ));
+            } else {
+                let side = if hot { 13.0 } else { 9.0 };
+                let r = egui::Rect::from_center_size(p, egui::Vec2::splat(side));
+                painter.rect_filled(r, 1.0, ink);
+                painter.rect_stroke(r, 1.0, edge, egui::StrokeKind::Outside);
+            }
         }
     }
 
@@ -1059,7 +1204,8 @@ if theme::button(ui, "Frame")
             return;
         }
 
-        let on_well = self.well_mouse(ui, rect, &response);
+        let on_well =
+            self.well_mouse(ui, rect, &response) || self.splice_mouse(ui, rect, &response);
         let ctrl = ui.input(|i| i.modifiers.ctrl) && !on_well;
         // The decal being placed gets the mouse first.
         let mut on_decal = on_well;
@@ -1311,6 +1457,7 @@ if theme::button(ui, "Frame")
                     });
                     (d.verts.clone(), runs.collect())
                 }),
+                decal_solid: decal.as_ref().is_some_and(|d| d.finish.is_some()),
                 label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
@@ -1445,6 +1592,7 @@ if theme::button(ui, "Frame")
                     .map(|l| l.number);
             }
             self.draw_well(ui, rect, &view_proj);
+            self.draw_splice(ui, rect, &view_proj);
             if self.sun_drag || (ctrl && response.hovered()) {
                 self.draw_sun(ui, rect, &view_proj, cam);
             }
@@ -1962,6 +2110,7 @@ if theme::button(ui, "Frame")
             lines: Arc::new(Vec::new()),
             hidden: Arc::new(self.hidden.clone()),
             decal: None,
+            decal_solid: false,
             label_pose: None,
             see_through: true,
             mask,
@@ -2367,6 +2516,8 @@ struct Frame {
     /// The decal being placed: position, normal, uv per vertex, and where the
     /// animation has moved each run of vertices.
     decal: Option<DecalDraw>,
+    /// It's a raised plate: a solid, not a picture laid over what's behind.
+    decal_solid: bool,
     /// Icons: clear to fully see-through instead of the background colour.
     see_through: bool,
     /// Icons: draw the recolour mask instead of the model's colours.
@@ -2453,6 +2604,8 @@ pub struct Renderer {
     decal: Option<(glow::VertexArray, glow::Buffer)>,
     /// Its picture, and which one that is.
     decal_picture: Option<(glow::Texture, u64)>,
+    /// Its metal, gloss and AO, when it's a raised plate.
+    decal_finish: Option<glow::Texture>,
     /// OpenGL ES has no wireframe mode.
     pub is_es: bool,
     /// Compressed texture formats the GPU takes as they are.
@@ -2666,6 +2819,7 @@ impl Renderer {
                 lines: None,
                 decal: None,
                 decal_picture: None,
+                decal_finish: None,
                 is_es: sv.version_declaration().contains(" es"),
                 gpu_formats: gpu_formats(gl),
                 uniforms: Default::default(),
@@ -2958,6 +3112,9 @@ impl Renderer {
                 gl.delete_vertex_array(vao);
                 gl.delete_buffer(vbo);
             }
+            if let Some(t) = self.decal_finish.take() {
+                gl.delete_texture(t);
+            }
             if let Some((t, _)) = self.decal_picture.take() {
                 gl.delete_texture(t);
             }
@@ -3067,6 +3224,14 @@ impl Renderer {
                 }
             }
             Err(e) => crashlog::action(format!("decal picture: {e}")),
+        }
+        let finish = d.finish.as_ref().and_then(|f| {
+            unsafe { upload_texture(gl, f) }
+                .map_err(|e| crashlog::action(format!("decal finish: {e}")))
+                .ok()
+        });
+        if let Some(old) = std::mem::replace(&mut self.decal_finish, finish) {
+            unsafe { gl.delete_texture(old) };
         }
     }
 
@@ -3582,8 +3747,13 @@ impl Renderer {
             if let (Some((v, runs)), Some((vao, vbo)), Some((tex, _))) =
                 (&f.decal, &self.decal, &self.decal_picture)
             {
-                gl.enable(glow::POLYGON_OFFSET_FILL);
-                gl.polygon_offset(-1.0, -2.0);
+                if f.decal_solid {
+                    gl.disable(glow::BLEND);
+                    gl.depth_mask(true);
+                } else {
+                    gl.enable(glow::POLYGON_OFFSET_FILL);
+                    gl.polygon_offset(-1.0, -2.0);
+                }
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(*vbo));
                 let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
@@ -3592,11 +3762,21 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
                 gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
                 gl.uniform_4_f32(u("u_tint").as_ref(), 1.0, 1.0, 1.0, 1.0);
-                gl.uniform_1_f32(u("u_has_mga").as_ref(), 0.0);
+                let finish = self.decal_finish.filter(|_| f.decal_solid);
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(finish.unwrap_or(self.white)));
+                let has_finish = if finish.is_some() { 1.0 } else { 0.0 };
+                gl.uniform_1_f32(u("u_has_mga").as_ref(), has_finish);
                 gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
                 gl.uniform_1_f32(u("u_flip").as_ref(), 0.0);
-                gl.uniform_1_f32(u("u_alpha_min").as_ref(), 0.004);
+                // A solid's texture is clear around its outline, which doesn't count.
+                let alpha_min = if f.decal_solid { -1.0 } else { 0.004 };
+                gl.uniform_1_f32(u("u_alpha_min").as_ref(), alpha_min);
+                gl.uniform_1_f32(
+                    u("u_opaque").as_ref(),
+                    if f.decal_solid { 1.0 } else { 0.0 },
+                );
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(*tex));
@@ -3608,6 +3788,9 @@ impl Renderer {
                     first += *n as i32;
                 }
                 gl.disable(glow::POLYGON_OFFSET_FILL);
+                gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+                gl.enable(glow::BLEND);
+                gl.depth_mask(false);
                 gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
             }
             if wire {
@@ -3688,6 +3871,35 @@ fn ray(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2) -> Option<([f64; 3], [
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     (l.is_finite() && l > 0.0).then(|| (a, d.map(|v| v / l)))
+}
+
+/// How far along the line through `at` the nearest point to a ray is. None if they
+/// run nearly the same way.
+fn along_line(at: [f64; 3], dir: [f64; 3], from: [f64; 3], ray: [f64; 3]) -> Option<f64> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let w = [0, 1, 2].map(|k| at[k] - from[k]);
+    let b = dot(dir, ray);
+    let d = 1.0 - b * b;
+    (d > 1e-3).then(|| (b * dot(ray, w) - dot(dir, w)) / d)
+}
+
+/// The handle under the mouse.
+fn nearest_handle(
+    handles: &[Handle],
+    vp: &[f32; 16],
+    rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<usize> {
+    handles
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| {
+            let p = project(vp, h.at.map(|v| v as f32), rect)?;
+            Some((i, p.distance(pos)))
+        })
+        .filter(|(_, d)| *d < 13.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 /// Where the ray through `pos` meets the level plane at height `z`.

@@ -33,6 +33,7 @@ use crate::pantographs::{PantoEvent, PantographWindow};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
 use crate::port_window::{PortEvent, PortWindow};
 use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
+use crate::splice_window::{self, SpliceEvent, SpliceWindow};
 use crate::staging_window::{StagingEvent, StagingWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
@@ -123,6 +124,8 @@ pub struct App {
     materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
+    /// The Model Splicer panel (cut, copy and paste pieces of models).
+    splice: Option<SpliceWindow>,
     /// The preview load the Parts panel last checked the file against.
     parts_loads: u64,
     /// The Mod details window (name, description, creators).
@@ -304,6 +307,7 @@ impl App {
             pantographs: None,
             materials: None,
             parts: None,
+            splice: None,
             parts_loads: 0,
             mod_details: None,
             sound_sets: None,
@@ -398,6 +402,10 @@ impl App {
                 app.open_parts(parts_window::Tab::Remove);
             } else if arg == "--add-parts" {
                 app.open_parts(parts_window::Tab::Add);
+            } else if arg == "--splice" {
+                app.open_splice(splice_window::Tab::Take);
+            } else if arg == "--splice-paste" {
+                app.open_splice(splice_window::Tab::Paste);
             } else if arg == "--pantograph" {
                 app.open_parts(parts_window::Tab::Pantograph);
             } else if arg == "--decals" || arg.starts_with("--decals=") {
@@ -407,6 +415,13 @@ impl App {
                     (app.viewport.decal_tool.as_mut(), arg.split_once('='))
                 {
                     t.start(Path::new(f));
+                }
+            } else if arg == "--nameplate" || arg.starts_with("--nameplate=") {
+                // `--nameplate=MALLARD` starts a plate with that name.
+                app.open_decals();
+                let text = arg.split_once('=').map_or("NAMEPLATE", |(_, t)| t);
+                if let Some(t) = &mut app.viewport.decal_tool {
+                    t.start_nameplate(text);
                 }
             } else if arg == "--settings" || arg == "--embellishments" {
                 app.settings_open = true;
@@ -593,6 +608,7 @@ impl App {
                 None => self.status = "Open a mod first to edit its name and description.".into(),
             },
             Cmd::Parts => self.open_parts(parts_window::Tab::Remove),
+            Cmd::Splice => self.open_splice(splice_window::Tab::Take),
             Cmd::Validate => self.validate_now(),
             Cmd::MakeIcons => {
                 if self.model.is_some() {
@@ -2451,6 +2467,7 @@ if theme::button(ui, "Rename…")
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         // The Parts, Pan well and Materials panels take its place.
         let taken = self.parts.is_some()
+            || self.splice.is_some()
             || self.pan_well.is_some()
             || self.pantographs.is_some()
             || self.materials.is_some()
@@ -2678,6 +2695,11 @@ if theme::button(ui, "Rename…")
             .default_size(320.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| {
+                crate::tool_icons::clear_of_scroll_bar(ui);
+                egui::Panel::bottom("decals-foot")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+                    .show_separator_line(false)
+                    .show(ui, |ui| tool.foot(ui, &self.viewport.hidden));
                 egui::ScrollArea::vertical()
                     .id_salt("decals-scroll")
                     .show(ui, |ui| event = tool.show(ui, &self.viewport.hidden));
@@ -2961,6 +2983,7 @@ if theme::button(ui, "Rename…")
             (self.asset_menus.is_some(), Cmd::AssetMenus),
             (self.materials.is_some(), Cmd::Materials),
             (parts, Cmd::Parts),
+            (self.splice.is_some(), Cmd::Splice),
             (self.pan_well.is_some(), Cmd::PanWell),
             (self.tilt.is_some(), Cmd::Tilt),
             (self.fbx.is_some(), Cmd::ImportFbx),
@@ -3371,7 +3394,9 @@ if theme::button(ui, "Rename…")
     }
 
     fn close_tilt(&mut self) {
-        self.tilt = None;
+        if self.tilt.take().is_some() {
+            self.viewport.set_extras(&[]);
+        }
         self.viewport.lean = None;
     }
 
@@ -3495,8 +3520,10 @@ if theme::button(ui, "Rename…")
         }
         if let (Ok(_), Some(at)) = (&m.mdl, &m.at) {
             crashlog::action(format!("parts window: {}", m.file.display()));
-            self.parts = Some(PartsWindow::new(&self.ws, &m.file, at.clone(), tab));
+            let w = PartsWindow::new(&self.ws, &m.file, at.clone(), tab);
             // Both take the same place and the same clicks.
+            self.close_splice();
+            self.parts = Some(w);
             self.viewport.decal_tool = None;
             self.close_pan_well();
             self.close_tilt();
@@ -3506,7 +3533,91 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Open the Model Splicer. Copying works on any model; the rest needs one of
+    /// the user's own.
+    fn open_splice(&mut self, tab: splice_window::Tab) {
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then cut or copy a piece of it.".into()
+            } else {
+                "Open a model first, then cut or copy a piece of it.".into()
+            };
+            return;
+        };
+        let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) else {
+            self.status = "This model can't be read, or isn't in a mod, so it can't be cut.".into();
+            return;
+        };
+        crashlog::action(format!("splicer: {}", m.file.display()));
+        let w = SpliceWindow::new(
+            &self.ws,
+            m.file.clone(),
+            at.clone(),
+            mdl,
+            tab,
+            self.editable_model(),
+        );
+        // These take the same place and the same clicks.
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.close_fbx();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        self.splice = Some(w);
+    }
+
+    fn close_splice(&mut self) {
+        if self.splice.take().is_some() {
+            self.viewport.set_well_preview(None);
+            self.viewport.set_extras(&[]);
+            self.viewport.splice = None;
+            self.viewport.splice_input = None;
+            self.viewport.picking = false;
+            self.viewport.picked = None;
+        }
+    }
+
+    fn splice_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = &self.splice else { return };
+        // Another model was opened: what's in the clipboard may be meant for it.
+        if self.model.as_ref().is_some_and(|m| m.file != w.file) {
+            let tab = w.tab;
+            self.close_splice();
+            self.open_splice(tab);
+        }
+        let mdl = self.model.as_ref().and_then(|m| m.mdl.as_ref().ok());
+        let (Some(w), Some(mdl)) = (self.splice.as_mut(), mdl) else {
+            self.close_splice();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            SpliceEvent::None => {}
+            SpliceEvent::Close => self.close_splice(),
+            SpliceEvent::Written(done) => {
+                crashlog::action(format!("splicer: {}", done.message));
+                self.viewport.set_well_preview(None);
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                // Its node numbers are out of date.
+                self.model_edit = None;
+                self.validate();
+            }
+        }
+    }
+
     fn close_parts(&mut self) {
+        // Whatever closes the Parts panel is about to take the splicer's place too.
+        self.close_splice();
         self.parts = None;
         self.viewport.picking = false;
         self.viewport.picked = None;
@@ -4342,6 +4453,7 @@ impl eframe::App for App {
             self.fbx_panel(ui);
             self.pantograph_panel(ui);
             self.parts_panel(ui);
+            self.splice_panel(ui);
             self.materials_panel(ui);
             self.details_panel(ui);
         }

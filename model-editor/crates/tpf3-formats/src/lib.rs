@@ -33,6 +33,7 @@
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
 //! - [`rise`]: making a pantograph fold and rise to the overhead wire.
+//! - [`splice`]: cutting a piece out of a model with a box, and pasting it elsewhere.
 //! - [`sync`]: keeping your staging area and the game's the same, file by file.
 //! - [`tilt`]: making a train body lean into curves, and taking that out again.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
@@ -76,6 +77,7 @@ pub mod port;
 pub mod rise;
 pub mod scene;
 pub mod soundset;
+pub mod splice;
 pub mod sync;
 pub mod texture;
 pub mod tilt;

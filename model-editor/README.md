@@ -491,6 +491,46 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 ![The Icon Maker](docs/screenshots/icons.png)
 
+## Model Splicer
+
+**Tools › Model Splicer** (Ctrl+Shift+X, or `--splice` on the command line) cuts or
+copies a piece of the open model and pastes it elsewhere on it, or onto another model.
+A model that can't be edited where it is can still be copied from.
+
+![A cab from another locomotive being placed](docs/screenshots/model-splicer.png)
+
+**Cut or copy**
+
+- **Put the box round the piece.** Drag its square handles, click a part to put it round
+  that part, or type the numbers. *Front*, *Middle*, *Back* and *Everything* are starting
+  points. What the box takes is lit up.
+- **Tick the parts to take.** Parts that reach out of the box are cut through at it, and
+  are open there. Parts wholly inside come along as they are, with their animations and
+  lights.
+- **Copy** or **Cut** puts the piece in the clipboard, with every LOD. Pieces stay there
+  after the app is closed (`~/.local/state/tpf3-model-editor/clipboard/`).
+
+**Paste**
+
+- **Place it** by dragging the arrows, clicking a surface or typing. *Size* scales it,
+  as a whole or in length, width and height. *Other end* moves it to the other end of
+  the vehicle, facing the other way; lights that follow the driving direction are
+  switched to match. An open end snaps to the end of the model when it is within 6 cm.
+- **Cut out what is in its place** takes away what the piece replaces, and the 3D view
+  shows the hole while you place it. Untick a part to keep it whole. *Clearance* takes a
+  little more away at the piece's own ends.
+- **Keep this model's bogies and wheels** leaves the piece's out, because the game turns
+  only the wheels that the vehicle's details name. A bogie that was cut out of the same
+  model goes back under its own name.
+- **Attach to** makes the piece move with another part, such as the leaning body of a
+  train that tilts.
+
+The cut meshes are new files (`msh/<model>_cut1_0.msh`, `msh/<model>_piece1_0.msh`), so
+the originals stay as they are, and **Undo** in the status bar takes it all back.
+Materials are pointed at, not copied: with a piece from another mod, yours needs that mod.
+Not moved with a piece: labels, seats, particles and the axles in the vehicle's details.
+Skinned meshes can't be cut. Not yet tried in the game.
+
 ## Recess Cutter (pan wells)
 
 **Tools › Recess Cutter** (Ctrl+Shift+W, or `--pan-well` on the
@@ -544,8 +584,13 @@ needs its own tilt.
   (`ani/tilt_6.ani`), so that needs the game folder in Settings.
 - **Faster through curves** sets `curveSpeedScale` to 1.25, as two of the game's tilting
   trains have. The modding docs don't explain that setting.
-- **Tick the parts that lean.** Wheels and bogies always stay level. Pantographs start
-  unticked, so that they stay under the overhead line.
+- **Pantographs** stay on the wire: they keep upright and the roof moves under them, as on
+  a Pendolino, where a cradle turns the pantograph back as the body tilts. The game's
+  wire is drawn in yellow. In the `.mdl`, a pantograph that hangs on the body moves out to
+  beside it, at the same place. **Lean with the body** shows how far the head would swing
+  off the wire. A pantograph that is one mesh with the body has to be made a part first,
+  with the Pantographs tool.
+- **Tick the parts that lean.** Wheels and bogies always stay level.
 - **Try it** leans the model in the 3D view before anything is saved.
 - **Remove the tilt** puts the parts back.
 - Pantographs that the Pantographs tool made rise go on moving, whichever of the two is
@@ -596,27 +641,39 @@ part of the model.
 
 ![The Pantographs panel](docs/screenshots/pantographs.png)
 
-1. **Choose the pantograph.** Parts named as one are listed. If yours isn't, click its arm
-   in the 3D view; it may be part of the body's mesh.
-2. **How it works in game.**
-   - *Rises and lowers* cuts the mesh at its joints into base, lower arm, upper arm and
-     head, and gives each an animation. A script beside the model plays them by the
-     height of the wire, and still runs the script the model had. The game folder has to
-     be set in Settings, because that script is read from it. A model can have four.
-   - *Stays up* writes one fixed shape at the height you choose, with no script.
-   - The heights are of the top of its head above the rails. **Match the wire** sets
-     them so that it touches the wire, whatever height the roof puts its base at. The
-     wire's height is read from the game's standard track (5.917 m above the rails).
-   - **Used** says which way the vehicle has to run for it to be raised.
-   - **Preview** plays the movement, or shows any height between.
-3. **Check its joints.** They are found from its shape, and marked red. If a part turns
-   on the wrong spot, move its joint. A diamond has two arms on each side of the head.
+- **Pantograph** lists the parts named as one. If yours isn't there, click its arm in the
+  3D view; it may be part of the body's mesh.
+- **In game**
+  - *Rises and lowers* splits it into base, arms, rods and head, each with an animation.
+    A script beside the model plays them by the height of the wire, and still runs the
+    script the model had. The game folder has to be set in Settings, because that script
+    is read from it. A model can have four.
+  - *Stays up* writes one fixed shape, with no script.
+  - **Up when** says which way the vehicle has to run for it to be raised.
+- **Wire** says whether its raised head touches the overhead wire, the yellow line in the
+  3D view. That height is set for you, whatever height the roof puts the base at. The
+  wire's own height is read from the game's standard track (5.917 m above the rails).
+  *Other heights* has the numbers.
+- **Try it** at the bottom moves it between down and up, or plays that.
 
-The new meshes, animations and script are saved in your mod, and the original meshes stay
-as they are. **Undo** in the status bar takes it all back. A pantograph that has its own
-animation isn't cut: it only gets the script.
+The joints are found from the arms themselves. Loose pieces, such as a knuckle or a
+spring, go whole with the part they sit on, and the thin rods beside the arms keep to
+their own ends. If something comes apart or turns on the wrong spot, **Correct the arms…**
+shows it from the side with every part in its own colour:
 
-The movement hasn't been tried in the game yet. *Stays up* uses nothing but a mesh, as the
+![Correcting the arms](docs/screenshots/pantographs-arms.png)
+
+- *Joints*: choose the hinge, elbow or head, and click the pin it turns on.
+- *Pieces*: choose a part, and click the pieces that belong to it.
+- *Shape*: a diamond has two arms on each side of the head.
+
+Saving puts the new meshes, animations and script in your mod, and the original meshes
+stay as they are. All of a pantograph is then under one part of the model, which stands
+raised at the wire when nothing moves it. Open the panel again to play it, change it or
+correct it. **Undo** in the status bar takes it all back. A pantograph that has its own
+animation isn't split: it only gets the script.
+
+The movement hasn't been tried in the game yet. *Stays up* uses nothing but meshes, as the
 Recess Cutter does.
 
 ## The window
@@ -690,6 +747,30 @@ model and cut to the shape of the surface underneath, live as you move it.
 (`decal_<name>…`) into the mod and adds them to the `.mdl`. Saved decals are listed in the
 panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
+
+#### Nameplates, plaques and badges
+
+**Make a nameplate…** in the Decals panel starts a solid plate with raised letters. Type
+the name (lines after the first come out smaller), and choose the font, the outline
+(square, rounded, oval, or letters only without a plate), the colours and the rim.
+
+For a depot plaque or a badge, add its image as a decal and pick **Raised plate** at the
+top. The plate takes the image's outline, so make what's around it see-through, and its
+light parts stand out. **Stands out** switches that to the dark parts or to nothing, and
+**Level** sets how light a part has to be.
+
+- **Depth** is how far the plate stands off the bodyside, and the raised parts off the
+  plate. **Metal** and **Shine** are set apart for the two.
+- The plate is flat and leans with the side. Where the side curves away, its edges reach
+  back to it. **Bend with the bodyside** curves the plate evenly along instead.
+- It's one piece on the part of the model that most of it lies on, so it isn't split
+  over a door.
+- LODs after the first get a simpler plate without raised parts; its texture still shows
+  them. Everything else works as for flat decals, **Change…** included.
+
+Plates are real geometry in a solid `PHYSICAL` material. They are not yet tried in the game.
+
+![A nameplate with raised letters](docs/screenshots/nameplate.png)
 
 Decals saved by 0.5.19 or earlier don't show in the game: save them again
 (**Change…**, then **Save to the model**). Where one decal lies over another, give
@@ -1002,6 +1083,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Livery Wizard | Ctrl+L |
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
+| Model Splicer | Ctrl+Shift+X |
 | Recess Cutter | Ctrl+Shift+W |
 | Tilt | Ctrl+Shift+K |
 | Pantographs | Ctrl+Shift+U |

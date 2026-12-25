@@ -11,6 +11,34 @@ characters. The version at the top must be the app's own: a test checks it.
 
 - **Changed · Updates · One version number for both apps.** The editor and Malen now have the same version number, and each new version comes out for both.
 
+## 0.5.52 (2026-12-25)
+
+- **New · Model Splicer · Cut or copy a piece of a model.** Put a box round it in the 3D view. Surfaces are cut at the box, in every LOD. In the Tools menu, or Ctrl+Shift+X.
+- **New · Model Splicer · A clipboard for pieces.** They stay after you open another model or restart the app, until you delete them.
+- **New · Model Splicer · Paste into this or another model.** Move, turn and scale the piece in the 3D view before it is saved. Other end puts it on the other end of the vehicle.
+- **New · Model Splicer · Cut out what is in its place.** A tick box while placing: the 3D view shows the model with the hole. The model can keep its own bogies and wheels.
+
+## 0.5.51 (2026-12-25)
+
+- **New · Decals · Nameplates with depth.** Make a nameplate turns text into a solid plate with raised letters and a rim. Choose the font, outline, colours, depth, metal and shine.
+- **New · Decals · Plaques and badges from an image.** Raised plate gives an image a thickness along its outline, and its light or dark parts stand out from the face.
+- **New · Decals · Plates fit the bodyside.** A plate stays flat with edges that reach back to the side, or bends evenly with it. Plates are not yet tried in the game.
+- **Changed · Decals · Save stays in view.** Save to the model and Cancel are at the foot of the panel, however long the settings get.
+
+## 0.5.49 (2026-12-24)
+
+- **Changed · Tilt · Pantographs stay on the wire.** The pantograph keeps upright and the roof moves under it, as on a Pendolino. For a model that tilts already, open Tilt and save the changes.
+- **New · Tilt · The overhead wire in the 3D view.** Drawn in yellow, so you can see where the head runs as the body leans. Lean with the body puts the pantograph back on the roof.
+- **Changed · Pantographs · Works on a train that tilts.** A pantograph set up on a tilting model is placed clear of the leaning body, so it stays upright on the wire.
+
+## 0.5.48 (2026-12-24)
+
+- **Changed · Pantographs · A shorter panel.** What it does in game, whether it touches the wire, and Try it at the bottom. The numbers are out of the way under Other heights.
+- **New · Pantographs · Correct the arms by clicking.** Shows the pantograph from the side in colours. Click the pin a joint turns on, or put a loose piece on another arm.
+- **New · Pantographs · Change one that's saved.** Open the panel again to play a pantograph you set up before, or to correct it.
+- **Fixed · Pantographs · Arms that stay together.** Joints are found from the arms, loose pieces are no longer torn in two, thin rods keep to their ends, and the arms fold flat.
+- **Fixed · Pantographs · At the wire when nothing moves it.** A saved pantograph stood as it was modelled, often too high. It now stands at the wire. Save older ones again.
+
 ## 0.5.47 (2026-12-24)
 
 - **Fixed · 3D preview · Models that never finished loading.** If a game archive had one file that can't be unpacked, the archive was unpacked again for every part of a model borrowed from it.

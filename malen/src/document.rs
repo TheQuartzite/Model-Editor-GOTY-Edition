@@ -196,13 +196,50 @@ impl DocState {
     }
 }
 
+/// The layers that show, bottom first.
+pub fn showing(layers: &[Layer]) -> Vec<&Layer> {
+    let shown = |l: &&Layer| l.visible && l.opacity > 0.0;
+    layers.iter().filter(shown).collect()
+}
+
+/// The `at`th pixel of the layers put together. `visible` is from [`showing`].
+/// The shader in `mixer.rs` does the same.
+#[inline]
+pub fn pixel_at(visible: &[&Layer], at: usize) -> [u8; 4] {
+    let i = at * 4;
+    let mut acc = [0f32; 4];
+    for (n, layer) in visible.iter().enumerate() {
+        let p = layer.pixels.as_raw();
+        let sa = p[i + 3] as f32 / 255.0 * layer.opacity;
+        let s = [
+            p[i] as f32 / 255.0,
+            p[i + 1] as f32 / 255.0,
+            p[i + 2] as f32 / 255.0,
+        ];
+        if n == 0 {
+            // The bottom layer is taken as-is, so colour hidden under
+            // zero alpha survives. Game textures often use alpha as a
+            // mask or gloss map, and that colour still matters.
+            acc = [s[0], s[1], s[2], sa];
+            continue;
+        }
+        if sa <= 0.0 {
+            continue;
+        }
+        if sa >= 1.0 && layer.blend == BlendMode::Normal {
+            // Opaque normal pixel: hides everything below.
+            acc = [s[0], s[1], s[2], 1.0];
+            continue;
+        }
+        acc = blend_over(acc, s, sa, layer.blend);
+    }
+    acc.map(|c| (c * 255.0 + 0.5) as u8)
+}
+
 /// Composite `layers` into `out` (same size as the document) for the given region.
 pub fn composite_region(layers: &[Layer], out: &mut RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32) {
     let w = out.width() as usize;
-    let visible: Vec<&Layer> = layers
-        .iter()
-        .filter(|l| l.visible && l.opacity > 0.0)
-        .collect();
+    let visible = showing(layers);
     let bytes = x0 as usize * 4..x1 as usize * 4;
     let rows: &mut [u8] = out.as_mut();
     rows.par_chunks_mut(w * 4)
@@ -224,41 +261,12 @@ pub fn composite_region(layers: &[Layer], out: &mut RgbaImage, x0: u32, y0: u32,
                 return;
             }
             for x in x0 as usize..x1 as usize {
-                let mut acc = [0f32; 4];
                 let i = (y * w + x) * 4;
                 if copied && visible[1..].iter().all(|l| l.pixels.as_raw()[i + 3] == 0) {
                     continue;
                 }
-                for (n, layer) in visible.iter().enumerate() {
-                    let p = layer.pixels.as_raw();
-                    let sa = p[i + 3] as f32 / 255.0 * layer.opacity;
-                    let s = [
-                        p[i] as f32 / 255.0,
-                        p[i + 1] as f32 / 255.0,
-                        p[i + 2] as f32 / 255.0,
-                    ];
-                    if n == 0 {
-                        // The bottom layer is taken as-is, so colour hidden under
-                        // zero alpha survives. Game textures often use alpha as a
-                        // mask or gloss map, and that colour still matters.
-                        acc = [s[0], s[1], s[2], sa];
-                        continue;
-                    }
-                    if sa <= 0.0 {
-                        continue;
-                    }
-                    if sa >= 1.0 && layer.blend == BlendMode::Normal {
-                        // Opaque normal pixel: hides everything below.
-                        acc = [s[0], s[1], s[2], 1.0];
-                        continue;
-                    }
-                    acc = blend_over(acc, s, sa, layer.blend);
-                }
-                let o = x * 4;
-                row[o] = (acc[0] * 255.0 + 0.5) as u8;
-                row[o + 1] = (acc[1] * 255.0 + 0.5) as u8;
-                row[o + 2] = (acc[2] * 255.0 + 0.5) as u8;
-                row[o + 3] = (acc[3] * 255.0 + 0.5) as u8;
+                let px = pixel_at(&visible, y * w + x);
+                row[x * 4..x * 4 + 4].copy_from_slice(&px);
             }
         });
 }
@@ -443,7 +451,7 @@ mod bench {
         let ctx = eframe::egui::Context::default();
         let mut doc = crate::doc::Doc::new(st, "a".into(), "New");
         let t = Instant::now();
-        doc.texture(&ctx);
+        doc.texture(&ctx, None);
         eprintln!("whole canvas redrawn: {:?}", t.elapsed());
         let t = Instant::now();
         doc.update_thumbs(&ctx);

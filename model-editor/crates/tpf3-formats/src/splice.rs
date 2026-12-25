@@ -910,6 +910,27 @@ struct Work<'a> {
     notes: BTreeSet<String>,
 }
 
+/// A model's name as the start of a file name that TPF3's mod upload takes: only
+/// lowercase letters, digits and `_`, and short.
+fn short_stem(name: &str) -> String {
+    const LONGEST: usize = 16;
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.truncate(LONGEST);
+    let out = out.trim_end_matches('_');
+    if out.is_empty() {
+        "model".into()
+    } else {
+        out.into()
+    }
+}
+
 impl<'a> Work<'a> {
     fn new(ws: &Workspace, file: &'a Path, at: &Resolved, mdl: &Mdl) -> Result<Work<'a>, String> {
         if !ws.is_current(&at.scope) {
@@ -925,10 +946,12 @@ impl<'a> Work<'a> {
                 scope: Scope::Current,
                 content_path: at.content_path.clone(),
             },
-            stem: file
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            stem: short_stem(
+                &file
+                    .file_stem()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default(),
+            ),
             mdl: mdl.clone(),
             files: Vec::new(),
             notes: BTreeSet::new(),
@@ -942,8 +965,8 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// New mesh files called `<model>_<word><n>_<i>.msh`; returns what the model
-    /// calls each.
+    /// New mesh files called `<short model name>_<word><n>_<i>.msh`; returns what the
+    /// model calls each.
     fn add_meshes(&mut self, word: &str, meshes: &[RawMesh]) -> Result<Vec<String>, String> {
         let name = |n: usize, i: usize| format!("msh/{}_{word}{n}_{i}.msh", self.stem);
         let n = free_name(self.dir, |n| {
@@ -1033,7 +1056,7 @@ impl<'a> Work<'a> {
             ));
         }
         if !uses.is_empty() {
-            let refs = self.add_meshes("cut", &meshes)?;
+            let refs = self.add_meshes("c", &meshes)?;
             let edits: Vec<NodeMeshEdit> = uses
                 .into_iter()
                 .map(|(lod, node, id)| NodeMeshEdit {
@@ -1322,7 +1345,7 @@ pub fn paste(
     let refs = if meshes.is_empty() {
         Vec::new()
     } else {
-        w.add_meshes("piece", &meshes)?
+        w.add_meshes("p", &meshes)?
     };
 
     let mut names: HashMap<(String, usize), String> = HashMap::new();

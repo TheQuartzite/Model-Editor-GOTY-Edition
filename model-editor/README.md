@@ -523,9 +523,11 @@ A model that can't be edited where it is can still be copied from.
 - **Attach to** makes the piece move with another part, such as the leaning body of a
   train that tilts.
 
-The cut meshes are new files (`msh/<model>_cut1_0.msh`, `msh/<model>_piece1_0.msh`), so
-the originals stay as they are, and **Undo** in the status bar takes it all back.
-Materials are pointed at, not copied: with a piece from another mod, yours needs that mod.
+The cut meshes are new files (`msh/<model>_c1_0.msh` for what is left of the model,
+`msh/<model>_p1_0.msh` for the piece), so the originals stay as they are, and **Undo** in the status bar takes it all back.
+Their names are lowercase and start with at most 16 letters of the model's name, as the
+game's mod upload tool objects to capitals and long names. Materials are pointed at, not
+copied: with a piece from another mod, yours needs that mod.
 Not moved with a piece: labels, seats, particles and the axles in the vehicle's details.
 Skinned meshes can't be cut.
 

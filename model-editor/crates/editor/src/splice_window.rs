@@ -22,6 +22,7 @@ use tpf3_formats::panwell::{self, CutModel, DrawnPart, PartKey};
 use tpf3_formats::parts::{self, leaf, Change};
 use tpf3_formats::path::{Resolved, Scope};
 use tpf3_formats::scene::ModelLocation;
+use tpf3_formats::splice::wall::{self, Section, Wall};
 use tpf3_formats::splice::{self, Choices, Clip, PasteSpec, Reached, Region, Spot, Survey};
 use tpf3_formats::workspace::Workspace;
 
@@ -34,6 +35,7 @@ use crate::viewport::{Extra, Handle, Pick, SpliceBox, Viewport, WellPreview};
 pub enum Tab {
     Take,
     Paste,
+    Wall,
 }
 
 pub enum SpliceEvent {
@@ -49,6 +51,7 @@ enum Foot {
     Copy,
     Cut,
     Paste,
+    Wall,
 }
 
 /// A piece in the clipboard and the folder it is kept in.
@@ -103,6 +106,18 @@ pub struct SpliceWindow {
     gear: BTreeSet<PartKey>,
     /// The piece's bogies were cut out of this model, so they come back anyway.
     gear_returns: bool,
+
+    // Wall
+    wall: Wall,
+    /// It has a place. If not, it goes to the last join.
+    wall_placed: bool,
+    /// Its height was set by hand, so it doesn't follow the body's.
+    wall_height_set: bool,
+    /// Which parts give it its outline, where they differ from the usual.
+    wall_from: Choices,
+    section: Section,
+    /// Why it can't stand where it is.
+    wall_problem: Option<String>,
 }
 
 impl SpliceWindow {
@@ -154,6 +169,18 @@ impl SpliceWindow {
             own_gear: true,
             gear: BTreeSet::new(),
             gear_returns: false,
+            wall: Wall {
+                x: 0.0,
+                bottom: 0.0,
+                top: 0.0,
+                inset: 0.02,
+                colour: [52, 54, 58],
+            },
+            wall_placed: false,
+            wall_height_set: false,
+            wall_from: Choices::new(),
+            section: Section::default(),
+            wall_problem: None,
         };
         w.load(ws, mdl);
         w
@@ -319,8 +346,69 @@ impl SpliceWindow {
                 }]);
                 view.splice = Some(paste_box(&clip, &self.spot, &hole, self.cut_out));
             }
+            Tab::Wall => {
+                view.set_well_preview(None);
+                if !self.editable {
+                    view.set_extras(&[]);
+                    view.splice = None;
+                    return;
+                }
+                self.update_wall(mdl, &m, view);
+            }
         }
         ctx.request_repaint();
+    }
+
+    /// Work the wall out where it stands, and show it.
+    fn update_wall(&mut self, mdl: &Mdl, m: &CutModel, view: &mut Viewport) {
+        let list = &m.lods[self.lod];
+        if !self.wall_placed {
+            let joins = wall::joins(list);
+            let ahead = m
+                .bounds(self.lod)
+                .map(|(lo, hi)| lo[0] + (hi[0] - lo[0]) * 0.8);
+            self.wall.x = cm(joins.last().copied().or(ahead).unwrap_or(0.0));
+            self.wall_placed = true;
+        }
+        self.section = wall::section(mdl, self.lod, list, self.wall.x, &self.wall_from);
+        if let Some((lo, hi)) = self
+            .section
+            .usual_height()
+            .filter(|_| !self.wall_height_set)
+        {
+            (self.wall.bottom, self.wall.top) = (cm(lo), cm(hi));
+        }
+        let triangles = match wall::surface(&self.section, &self.wall) {
+            Ok(t) => {
+                self.wall_problem = None;
+                t
+            }
+            Err(e) => {
+                self.wall_problem = Some(e);
+                Vec::new()
+            }
+        };
+        let corners: Vec<[f64; 3]> = triangles.iter().map(|p| p.map(f64::from)).collect();
+        view.splice = Region::round(&corners).map(|r| {
+            let c = r.center();
+            let from = [c[0], c[1], r.hi[2]];
+            SpliceBox {
+                place: tpf3_formats::mdl::IDENTITY,
+                lo: r.lo,
+                hi: r.hi,
+                ok: true,
+                handles: vec![Handle {
+                    at: [c[0] + 0.9, c[1], r.hi[2] + 0.3],
+                    dir: [1.0, 0.0, 0.0],
+                    from: Some([from[0], from[1], from[2] + 0.3]),
+                }],
+            }
+        });
+        view.set_extras(&[Extra {
+            triangles,
+            color: theme::p().accent,
+            alpha: 0.9,
+        }]);
     }
 
     /// The model on screen with the box cut out of it.
@@ -359,6 +447,7 @@ impl SpliceWindow {
         self.message = None;
         let axis = handle / 2 % 3;
         match self.tab {
+            Tab::Wall => self.wall.x = cm(self.wall.x + by),
             Tab::Take => {
                 let Some(r) = &mut self.region else { return };
                 // The handles go -x, +x, -y, … and each slides outwards.
@@ -410,6 +499,10 @@ impl SpliceWindow {
     fn pick(&mut self, p: &Pick, view: &Viewport, m: &CutModel) {
         self.dirty = true;
         self.message = None;
+        if self.tab == Tab::Wall {
+            self.wall.x = cm(f64::from(p.point[0]));
+            return;
+        }
         if self.tab == Tab::Paste {
             let Some(clip) = &self.clip else { return };
             // Rest the piece's box on the surface that was clicked.
@@ -485,10 +578,11 @@ impl SpliceWindow {
                 open = panel_title(ui, ToolIcon::Scissors, "Model Splicer");
                 clear_of_scroll_bar(ui);
                 ui.add_space(4.0);
-                let names = ["Cut or copy", "Paste"];
-                let now = usize::from(self.tab == Tab::Paste);
+                let names = ["Cut or copy", "Paste", "Wall"];
+                let tabs = [Tab::Take, Tab::Paste, Tab::Wall];
+                let now = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
                 if let Some(i) = theme::segments(ui, "tabs", &names, now) {
-                    self.go_to(if i == 0 { Tab::Take } else { Tab::Paste });
+                    self.go_to(tabs[i]);
                     self.message = None;
                     self.notes.clear();
                 }
@@ -511,6 +605,7 @@ impl SpliceWindow {
                         match self.tab {
                             Tab::Take => self.take_ui(ui),
                             Tab::Paste => self.paste_ui(ui, mdl),
+                            Tab::Wall => self.wall_ui(ui),
                         }
                     });
             });
@@ -526,6 +621,7 @@ impl SpliceWindow {
                 }
             }
             Some(Foot::Paste) => change = self.paste(ws, mdl),
+            Some(Foot::Wall) => change = self.add_wall(ws, mdl),
             None => {}
         }
         if let Some(c) = change {
@@ -541,8 +637,19 @@ impl SpliceWindow {
                         format!("{}. Undo is in the status bar.", done.message),
                     ));
                     self.notes = notes;
-                    if clicked == Some(Foot::Paste) {
-                        self.go_to(Tab::Take);
+                    // A cab that was cut off is open behind: offer the wall for it.
+                    let open = self
+                        .clip
+                        .as_ref()
+                        .is_some_and(|c| c.cut_sides[0] != c.cut_sides[1]);
+                    match clicked {
+                        Some(Foot::Paste) if open => {
+                            self.wall_placed = false;
+                            self.wall_height_set = false;
+                            self.go_to(Tab::Wall);
+                        }
+                        Some(Foot::Paste | Foot::Wall) => self.go_to(Tab::Take),
+                        _ => {}
                     }
                     return SpliceEvent::Written(done);
                 }
@@ -625,7 +732,126 @@ impl SpliceWindow {
                     .clicked()
                     .then_some(Foot::Paste)
             }
+            Tab::Wall => {
+                let ok = ready && self.editable && self.wall_problem.is_none();
+                theme::wide_primary(ui, "Add the wall", ok)
+                    .on_hover_text("A new part called wall, with a material and texture of its own")
+                    .clicked()
+                    .then_some(Foot::Wall)
+            }
         }
+    }
+
+    // ----- Wall -----
+
+    fn wall_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.editable {
+            ui.colored_label(theme::p().warn, "This model can't be changed where it is. Copy it to your staging area first (Copy to edit, or the Livery Wizard), then add the wall to the copy.");
+            return;
+        }
+        dim(ui, "Closes the body from side to side, for a cab that was cut off without its back wall. Both sides of it are visible.");
+        step(ui, "1  Place it");
+        dim(
+            ui,
+            "Drag the arrow in the 3D view, or click the body where it should stand.",
+        );
+        let joins = self
+            .model
+            .as_ref()
+            .and_then(|m| m.lods.get(self.lod))
+            .map(|l| wall::joins(l))
+            .unwrap_or_default();
+        if !joins.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for (i, x) in joins.iter().enumerate() {
+                    let name = if joins.len() == 1 {
+                        "At the join".to_string()
+                    } else {
+                        format!("Join {}", i + 1)
+                    };
+                    if theme::button(ui, name)
+                        .on_hover_text(format!("Just inside the pasted piece, at {x:.2} m"))
+                        .clicked()
+                    {
+                        self.wall.x = cm(*x);
+                        self.wall_height_set = false;
+                        self.dirty = true;
+                    }
+                }
+            });
+        }
+        let w = &mut self.wall;
+        self.dirty |= form_row(
+            ui,
+            "Along",
+            "Where it stands. + is towards the front of the vehicle.",
+            |ui| numbers(ui, &mut [("", &mut w.x, 0.01, -200.0..=200.0, " m")]),
+        );
+        if form_row(
+            ui,
+            "Height",
+            "Bottom and top, from the rails or the road. It never goes past the body's roof.",
+            |ui| {
+                numbers(
+                    ui,
+                    &mut [
+                        ("from  ", &mut w.bottom, 0.01, -5.0..=20.0, " m"),
+                        ("to  ", &mut w.top, 0.01, -5.0..=20.0, " m"),
+                    ],
+                )
+            },
+        ) {
+            self.wall_height_set = true;
+            self.dirty = true;
+        }
+        self.dirty |= form_row(
+            ui,
+            "Gap",
+            "How far inside the body's outside the wall ends. Raise it if the wall shows through the side.",
+            |ui| numbers(ui, &mut [("", &mut w.inset, 0.002, 0.0..=0.5, " m")]),
+        );
+        step(ui, "2  Choose its look");
+        form_row(
+            ui,
+            "Colour",
+            "The colour its new texture starts in. Paint over it in Malen to add a door.",
+            |ui| ui.color_edit_button_srgb(&mut w.colour),
+        );
+        step(ui, "3  Tick the parts that give it its shape");
+        if part_list(ui, "wall-parts", &self.section.parts, &mut self.wall_from) {
+            self.dirty = true;
+        }
+        if let Some(e) = &self.wall_problem {
+            ui.colored_label(theme::p().warn, format!("No wall here: {e}."));
+        }
+        ui.checkbox(&mut self.every_lod, "Every LOD").on_hover_text(
+            "Also add it to the simpler versions of the model shown from further away",
+        );
+    }
+
+    fn add_wall(&self, ws: &Workspace, mdl: &Mdl) -> Option<Result<Change, String>> {
+        let m = self.model.as_ref()?;
+        crashlog::action(format!(
+            "splicer: wall {:?} in {}",
+            self.wall,
+            self.file.display()
+        ));
+        let lods: Vec<usize> = if self.every_lod {
+            (0..mdl.lods().len()).collect()
+        } else {
+            vec![self.lod]
+        };
+        Some(wall::add(
+            ws,
+            &self.file,
+            &self.at,
+            mdl,
+            m,
+            self.lod,
+            &lods,
+            &self.wall,
+            &self.wall_from,
+        ))
     }
 
     // ----- Cut or copy -----
@@ -1142,7 +1368,7 @@ fn part_list(ui: &mut egui::Ui, id: &str, list: &[Reached], choices: &mut Choice
                 } else {
                     format!("{} · {}", p.key.0, material)
                 };
-                let name = if p.whole {
+                let name = if p.whole || id == "wall-parts" {
                     name
                 } else {
                     format!("{name} (cut through)")

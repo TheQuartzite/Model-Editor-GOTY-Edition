@@ -9,9 +9,13 @@
 //! - [`paste`]: put a clip onto a model, moved, turned and scaled, and if wanted
 //!   first cut away what is in its place.
 //!
+//! - [`wall`]: a wall across the body, to close it behind a cab that was pasted on.
+//!
 //! No mesh file is ever changed: cut meshes are new files beside the model, as
 //! for [`crate::panwell`], whose cutting this uses. `cut` and `paste` return a
 //! [`Change`]; nothing is written until that is committed.
+
+pub mod wall;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

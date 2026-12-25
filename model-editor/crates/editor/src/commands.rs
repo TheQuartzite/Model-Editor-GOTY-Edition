@@ -175,7 +175,7 @@ impl Cmd {
                 "put images on the model nameplate plaque badge insignia raised letters text"
             }
             Cmd::OpenInArtApp => "paint selected texture malen",
-            Cmd::Splice => "cut copy and paste a piece clipboard split shorten lengthen cab wall bulkhead close hole",
+            Cmd::Splice => "cut copy and paste a piece clipboard split shorten coach delete gangway coupler lengthen cab wall bulkhead close hole",
             Cmd::Parts => "add a pantograph headlights taillights",
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
@@ -248,7 +248,7 @@ impl Cmd {
             Cmd::Decals => {
                 "Put an image on the model's surface, or a nameplate or badge with depth."
             }
-            Cmd::Splice => "Cut or copy a piece of a model, and paste it here or onto another.",
+            Cmd::Splice => "Cut, copy, delete and paste pieces of a model, or shorten a vehicle.",
             Cmd::Parts => "Take parts off, or add parts and pantographs from other models.",
             Cmd::ModelDetails => {
                 "Edit the model's name, years, particles and every other value in its file."

@@ -37,7 +37,7 @@ TPF3's official Model Editor is still needed alongside them.
 | Add or remove parts | Takes parts off a model, or adds parts and pantographs from other models. |
 | Import FBX | Turns an `.fbx` exported by Blender into a new model, or into parts of the open one: meshes, LODs, materials, textures, animations and lights. |
 | Port a mod | Turns the trains of a TPF1 or TPF2 mod into a new TPF3 mod, and leaves out the files it doesn't need. |
-| Model Splicer | Cuts or copies a piece of a model, such as a cab, and pastes it elsewhere on that model or onto another, moved, turned or scaled. |
+| Model Splicer | Cuts or copies a piece of a model, such as a cab, and pastes it elsewhere on that model or onto another, moved, turned or scaled. Also deletes pieces, and shortens a vehicle by taking a section out. |
 | Recess Cutter | Cuts a recess into a roof, for a pantograph to stand in. |
 | Tilt | Makes a train's body lean into curves. |
 | Pantographs | Makes a pantograph rise to the overhead wire and fold away without one. |

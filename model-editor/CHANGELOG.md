@@ -10,7 +10,7 @@ characters. The version at the top must be the app's own: a test checks it.
 ## 7.0.8 (2026-12-25)
 
 - **Fixed · Labels · Letters-only labels.** The 3D preview showed a line's whole name where a label's filter keeps only part of it, such as the letters on a bus. Now it shows that part.
-- **Changed · Labels · Demo line name N12.** It was 12, which leaves a letters-only label empty. If yours still says 12, change it in Options › Config.
+- **Changed · Labels · Demo line name N12.** It was 12, which leaves a letters-only label empty. If yours still says 12, change it at Line in the Labels row.
 
 ## 7.0.4 (2026-12-25)
 

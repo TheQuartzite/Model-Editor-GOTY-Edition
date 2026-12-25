@@ -17,6 +17,7 @@ use crate::dialogs::Dialog;
 use crate::doc::{ChannelView, Doc};
 use crate::document::{DocState, Layer};
 use crate::io::{self, FileKind};
+use crate::mixer::{self, Mixer};
 use crate::paint::{self, Ink};
 use crate::selection::Mask;
 use crate::settings::{Settings, Tool};
@@ -69,6 +70,8 @@ pub struct MalenApp {
     tour: Option<Tour>,
     /// The log of a crash not yet told about.
     crash_banner: Option<PathBuf>,
+    /// Puts layers together on the GPU, where there is one.
+    pub mixer: Option<Mixer>,
     /// The Report a bug window, and whether it's open. Closed, it keeps what was typed.
     bug_report: Option<(BugReport, bool)>,
 }
@@ -141,6 +144,7 @@ impl MalenApp {
             shift: false,
             clipboard: Default::default(),
             crash_banner: None,
+            mixer: None,
             bug_report: None,
             v_seen: false,
             status: None,
@@ -167,6 +171,11 @@ impl MalenApp {
         app.mods.selected = app.settings.mods_selected.clone();
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             crate::wrap::gpu::Gpu::install(rs);
+            app.mixer = Mixer::new(rs);
+            crashlog::action(match app.mixer {
+                Some(_) => "layers put together by the GPU",
+                None => "layers put together by the processor",
+            });
         }
         app.crash_banner = crashlog::latest_crash_log(Some(&crate::crash_log_dir()))
             .filter(|p| app.settings.last_seen_crash.as_ref() != Some(p) && is_new_log(p));
@@ -1236,6 +1245,20 @@ impl MalenApp {
         }
     }
 
+    /// Images in other tabs keep their layers on the GPU while there is room.
+    fn tidy_gpu(&mut self) {
+        let Some(mixer) = &self.mixer else { return };
+        mixer.tidy();
+        let used: u64 = self.docs.iter().map(Doc::gpu_bytes).sum();
+        if used > mixer::BUDGET {
+            for (i, d) in self.docs.iter_mut().enumerate() {
+                if i != self.current {
+                    d.leave_gpu();
+                }
+            }
+        }
+    }
+
     /// The wrapped view beside the canvas.
     pub fn wrap_panel(&mut self, ui: &mut egui::Ui) {
         use crate::wrap::{CanvasInfo, WrapAction};
@@ -1243,8 +1266,8 @@ impl MalenApp {
         let full = std::mem::take(&mut self.wrap_full);
         let cursor = self.cursor_px;
         let info = self.docs.get_mut(self.current).map(|d| {
-            d.texture(&ctx);
-            let pending = d.take_wrap_upload(full);
+            d.texture(&ctx, self.mixer.as_ref());
+            let pending = d.take_wrap_upload(full, self.mixer.as_ref());
             CanvasInfo {
                 key: d.key,
                 path: d.path.as_deref(),
@@ -1459,6 +1482,7 @@ impl MalenApp {
 impl eframe::App for MalenApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.tidy_gpu();
         self.handle_drops_and_close(&ctx);
         self.updates.poll(&ctx);
         if self.welcome_ui(ui) {

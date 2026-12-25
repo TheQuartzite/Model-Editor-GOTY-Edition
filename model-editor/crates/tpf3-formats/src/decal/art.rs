@@ -7,11 +7,12 @@ use image::{ImageBuffer, Luma, Rgba32FImage, RgbaImage};
 
 use super::geom::Rect;
 use super::plate::{Plate, Raised};
+use super::sheet::Area;
 
 /// Largest texture side written. The docs allow 4096; a decal rarely needs half that.
 pub const MAX_SIDE: u32 = 2048;
 /// Alpha at or below this counts as see-through.
-const CLEAR: u8 = 6;
+pub(super) const CLEAR: u8 = 6;
 /// The image is split into this many squares along its longer side to find the
 /// empty parts.
 const COVER_CELLS: u32 = 24;
@@ -30,20 +31,41 @@ pub struct Art {
 /// One value per pixel.
 pub type Grey = ImageBuffer<Luma<f32>, Vec<f32>>;
 
+/// Read an image file as it is.
+pub fn read(path: &Path) -> Result<RgbaImage, String> {
+    let is_dds = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dds"));
+    if is_dds {
+        let (t, _) = crate::texture::load(path)?;
+        return RgbaImage::from_raw(t.width, t.height, t.pixels)
+            .ok_or("the image is cut short".into());
+    }
+    let img = image::open(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    Ok(img.to_rgba8())
+}
+
 impl Art {
-    pub fn load(path: &Path) -> Result<Art, String> {
-        let is_dds = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("dds"));
-        let img = if is_dds {
-            let (t, _) = crate::texture::load(path)?;
-            RgbaImage::from_raw(t.width, t.height, t.pixels).ok_or("the image is cut short")?
-        } else {
-            image::open(path)
-                .map_err(|e| format!("can't read {}: {e}", path.display()))?
-                .to_rgba8()
+    /// The image, or only `area` of it.
+    pub fn load(path: &Path, area: Option<Area>) -> Result<Art, String> {
+        let img = read(path)?;
+        match area {
+            Some(a) => Art::from_sheet(&img, a),
+            None => Art::new(img),
+        }
+    }
+
+    /// The part of a sheet that `area` marks.
+    pub fn from_sheet(sheet: &RgbaImage, area: Area) -> Result<Art, String> {
+        let [x, y, w, h] = area;
+        let inside = |at: u32, size: u32, all: u32| {
+            size > 0 && at.checked_add(size).is_some_and(|end| end <= all)
         };
-        Art::new(img)
+        if !inside(x, w, sheet.width()) || !inside(y, h, sheet.height()) {
+            return Err("the picked area isn't on the image".into());
+        }
+        Art::new(image::imageops::crop_imm(sheet, x, y, w, h).to_image())
+            .map_err(|_| "the picked area is completely see-through".into())
     }
 
     pub fn new(img: RgbaImage) -> Result<Art, String> {
@@ -369,6 +391,22 @@ mod tests {
             assert!(p.0[3] == 0 || hit, "{x},{y}");
         }
         assert!(Art::new(RgbaImage::new(8, 8)).is_err());
+    }
+
+    #[test]
+    fn takes_only_the_picked_area_of_a_sheet() {
+        // The dot at the right end of the logo.
+        let a = Art::from_sheet(&logo(), [200, 0, 100, 120]).unwrap();
+        assert_eq!(a.image.dimensions(), (10, 10));
+        assert!(
+            Art::from_sheet(&logo(), [110, 0, 100, 120]).is_err(),
+            "empty"
+        );
+        assert!(
+            Art::from_sheet(&logo(), [250, 0, 100, 10]).is_err(),
+            "outside"
+        );
+        assert!(Art::from_sheet(&logo(), [u32::MAX, 0, 2, 10]).is_err());
     }
 
     #[test]

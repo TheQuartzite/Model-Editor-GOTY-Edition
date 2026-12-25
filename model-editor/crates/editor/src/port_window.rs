@@ -599,6 +599,11 @@ fn done_lines(r: &Report, old: Option<&OldMod>) -> Vec<String> {
             "textures were resized to powers of two",
         ),
         (
+            r.pictures[3],
+            "texture got the smaller sizes it lacked",
+            "textures got the smaller sizes they lacked",
+        ),
+        (
             r.made_solid,
             "see-through material had nothing to see through, and is solid now",
             "see-through materials had nothing to see through, and are solid now",

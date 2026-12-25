@@ -748,6 +748,28 @@ model and cut to the shape of the surface underneath, live as you move it.
 panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
 
+#### Decal sheets
+
+**Use a decal sheet…** opens one image with many logos or numbers on it. The sheet's
+window outlines the separate pictures it finds. Click one to put it on the model, and
+place it like any other decal.
+
+- Drag a box to take any other part of the sheet. **Shift+click** adds a picture to the
+  part already picked. The wheel zooms, and a right drag moves the sheet.
+- **Join parts within** is how far apart letters or figures may be and still count as one
+  picture. Lower it to pick single figures, raise it if a logo falls apart.
+- While a decal is being placed, clicking another picture changes what it shows. It keeps
+  its place and scale. For a saved decal, press **Change…**, then **Pick…** beside **Shows**.
+- The sheet stays open after **Save to the model**. The next decal from it starts at the
+  same scale as the last one, so numbers match in size.
+- Sheets you used are listed under the button, also for other models.
+
+A sheet works best with a see-through background. On one with a plain background the
+pictures are still found, but the background comes along. Each decal gets a small texture
+of its own with only its part of the sheet.
+
+![Picking a number from a decal sheet](docs/screenshots/decal-sheet.png)
+
 #### Nameplates, plaques and badges
 
 **Make a nameplate…** in the Decals panel starts a solid plate with raised letters. Type

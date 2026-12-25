@@ -383,6 +383,113 @@ pub fn dds_header(w: u32, h: u32, levels: u32, kind: DdsKind) -> Vec<u8> {
     head.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// Half the size, each channel on its own: alpha may hold something else than opacity.
+pub fn half(img: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    image::RgbaImage::from_fn(nw, nh, |x, y| {
+        let mut sum = [0u32; 4];
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let p = img.get_pixel((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+            for (s, c) in sum.iter_mut().zip(p.0) {
+                *s += c as u32;
+            }
+        }
+        image::Rgba(sum.map(|s| ((s + 2) / 4) as u8))
+    })
+}
+
+/// Mip levels down to a single pixel, the picture itself included.
+pub fn levels_for(w: u32, h: u32) -> u32 {
+    32 - w.max(h).max(1).leading_zeros()
+}
+
+/// The compression a `.dds` has, if it's one the game asks for, and where its
+/// picture starts.
+pub fn dds_kind(b: &[u8]) -> Option<(DdsKind, usize)> {
+    Some(match b.get(84..88)? {
+        b"DXT1" => (DdsKind::Bc1, 128),
+        b"DXT5" => (DdsKind::Bc3, 128),
+        b"ATI2" | b"BC5U" => (DdsKind::Bc5, 128),
+        b"DX10" if b.len() >= 148 => match u32_at(b, 128) {
+            70..=72 => (DdsKind::Bc1, 148),
+            76..=78 => (DdsKind::Bc3, 148),
+            82 | 83 => (DdsKind::Bc5, 148),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// The size and the number of mip levels that the header of a `.dds` gives.
+pub fn dds_levels(b: &[u8]) -> Option<(u32, u32, u32)> {
+    if b.len() < 128 || &b[..4] != b"DDS " {
+        return None;
+    }
+    Some((u32_at(b, 16), u32_at(b, 12), u32_at(b, 28).max(1)))
+}
+
+/// The `.dds` with the mip levels it lacks. Those it has stay as they are. `None` if
+/// nothing is missing.
+pub fn with_all_levels(b: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let (w, h, declared) = dds_levels(b).ok_or("not a DDS file (no 'DDS ' header)")?;
+    let want = levels_for(w, h);
+    let Some((kind, at)) = dds_kind(b) else {
+        if declared >= want {
+            return Ok(None);
+        }
+        // Made anew, in a compression the game asks for.
+        let img = decode_dds(b)?;
+        let img = image::RgbaImage::from_raw(img.width, img.height, img.pixels)
+            .ok_or("it's cut short")?;
+        let kind = if img.pixels().any(|p| p.0[3] < 250) {
+            DdsKind::Bc3
+        } else {
+            DdsKind::Bc1
+        };
+        return Ok(Some(encode_dds(&all_levels(img), kind)));
+    };
+    // Only the levels that are really there.
+    let (mut have, mut len) = (0, 0);
+    while have < declared.min(want) {
+        let side = |n: u32| (n >> have).max(1).div_ceil(4) as usize;
+        let next = len + side(w) * side(h) * kind.block_bytes();
+        if at + next > b.len() {
+            break;
+        }
+        (have, len) = (have + 1, next);
+    }
+    if have == 0 {
+        return Err("it's cut short".into());
+    }
+    if have == want && declared == want {
+        return Ok(None);
+    }
+    let mut out = dds_header(w, h, want, kind);
+    out.extend_from_slice(&b[at..at + len]);
+    if have < want {
+        let img = decode_dds(b)?;
+        let img = image::RgbaImage::from_raw(img.width, img.height, img.pixels)
+            .ok_or("it's cut short")?;
+        let rest = &all_levels(img)[have as usize..];
+        out.extend_from_slice(&encode_dds(rest, kind)[128..]);
+    }
+    Ok(Some(out))
+}
+
+/// A picture and its mip levels, largest first.
+pub fn all_levels(img: image::RgbaImage) -> Vec<image::RgbaImage> {
+    let mut levels = vec![img];
+    while levels[levels.len() - 1]
+        .width()
+        .max(levels[levels.len() - 1].height())
+        > 1
+    {
+        levels.push(half(&levels[levels.len() - 1]));
+    }
+    levels
+}
+
 pub fn decode_tga(bytes: &[u8]) -> Result<Rgba, String> {
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Tga)
         .map_err(|e| format!("not a readable TGA ({e})"))?

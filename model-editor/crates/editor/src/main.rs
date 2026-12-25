@@ -30,6 +30,7 @@ mod pantographs;
 mod parts_window;
 mod port_window;
 mod sound_sets;
+mod splice_window;
 mod staging_window;
 mod tex_browser;
 mod theme;

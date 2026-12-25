@@ -191,6 +191,12 @@ pub struct Viewport {
     pub well_input: Option<WellInput>,
     well_drag: Option<WellHandle>,
     well_preview: Option<WellPreview>,
+    /// The Model Splicer's box, while that panel is open, and what the mouse did
+    /// to it: which handle, and how far along its way (metres).
+    pub splice: Option<SpliceBox>,
+    pub splice_input: Option<(usize, f64)>,
+    /// The handle being dragged, and where along its way it was taken hold of.
+    splice_drag: Option<(usize, f64)>,
     /// The last frame's view, to find what's under the mouse.
     last_view_proj: Option<[f32; 16]>,
     /// Clicks pick a spot on the model (into `picked`) while this is on.
@@ -216,6 +222,24 @@ pub struct WellOutline {
     pub floor_z: f64,
     /// The well can be cut as it is.
     pub ok: bool,
+}
+
+/// A box in the 3D view with handles that each slide along one line.
+pub struct SpliceBox {
+    /// From the box's own space into the model's.
+    pub place: [f64; 16],
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+    pub ok: bool,
+    pub handles: Vec<Handle>,
+}
+
+pub struct Handle {
+    pub at: [f64; 3],
+    /// Which way it slides (a unit vector).
+    pub dir: [f64; 3],
+    /// Drawn as an arrow from here; as a square if there's none.
+    pub from: Option<[f64; 3]>,
 }
 
 /// The mouse did something to the well in the 3D view.
@@ -458,6 +482,9 @@ impl Viewport {
             well_input: None,
             well_drag: None,
             well_preview: None,
+            splice: None,
+            splice_input: None,
+            splice_drag: None,
             last_view_proj: None,
             picking: false,
             picked: None,
@@ -752,6 +779,105 @@ impl Viewport {
                 egui::Stroke::new(1.0, theme::p().viewport),
                 egui::StrokeKind::Outside,
             );
+        }
+    }
+
+    /// Mouse on the splicer's handles. Returns true while it has the mouse.
+    fn splice_mouse(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) -> bool {
+        let (Some(b), Some(vp)) = (&self.splice, self.last_view_proj) else {
+            self.splice_drag = None;
+            return false;
+        };
+        // How far along a handle's way the mouse points.
+        let along = |h: &Handle, pos: egui::Pos2| {
+            let (from, dir) = ray(&vp, rect, pos)?;
+            along_line(h.at, h.dir, from, dir)
+        };
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.splice_drag = ui.input(|i| i.pointer.press_origin()).and_then(|pos| {
+                let i = nearest_handle(&b.handles, &vp, rect, pos)?;
+                Some((i, along(&b.handles[i], pos)?))
+            });
+        }
+        let Some((i, start)) = self.splice_drag else {
+            return false;
+        };
+        let moved = b
+            .handles
+            .get(i)
+            .zip(response.interact_pointer_pos())
+            .and_then(|(h, pos)| along(h, pos))
+            .map(|t| t - start)
+            .filter(|t| t.abs() > 1e-4 && t.abs() < 500.0);
+        if let Some(t) = moved {
+            self.splice_input = Some((i, t));
+            ui.ctx().request_repaint();
+        }
+        if response.drag_stopped() || !response.dragged() {
+            self.splice_drag = None;
+        }
+        true
+    }
+
+    /// The splicer's box and handles, drawn over the 3D view.
+    fn draw_splice(&self, ui: &egui::Ui, rect: egui::Rect, vp: &[f32; 16]) {
+        let Some(b) = &self.splice else { return };
+        let colour = if b.ok {
+            theme::p().accent
+        } else {
+            theme::p().warn
+        };
+        let painter = ui.painter_at(rect);
+        let spot = |p: [f64; 3]| project(vp, p.map(|v| v as f32), rect);
+        let line = |a: [f64; 3], c: [f64; 3], w: f32| {
+            if let (Some(a), Some(c)) = (spot(a), spot(c)) {
+                painter.line_segment([a, c], egui::Stroke::new(w, colour));
+            }
+        };
+        let corner = |i: usize| {
+            let c = [0, 1, 2].map(|k| if i >> k & 1 == 0 { b.lo[k] } else { b.hi[k] });
+            tpf3_formats::parts::apply(&b.place, c)
+        };
+        for i in 0..8usize {
+            for k in 0..3 {
+                if i >> k & 1 == 0 {
+                    line(corner(i), corner(i | 1 << k), 1.5);
+                }
+            }
+        }
+        let hot = self.splice_drag.map(|(i, _)| i).or_else(|| {
+            let m = ui.input(|i| i.pointer.hover_pos())?;
+            nearest_handle(&b.handles, vp, rect, m)
+        });
+        for (i, h) in b.handles.iter().enumerate() {
+            let Some(p) = spot(h.at) else { continue };
+            let hot = hot == Some(i);
+            let ink = if hot { theme::p().text } else { colour };
+            let edge = egui::Stroke::new(1.0, theme::p().viewport);
+            if let Some(from) = h.from {
+                line(from, h.at, 2.5);
+                let way = spot(from).map_or(egui::Vec2::ZERO, |f| (p - f).normalized());
+                // Pointing at the eye there is no way on screen: a dot then.
+                if way.length() < 0.5 {
+                    painter.circle(p, 6.0, ink, edge);
+                    continue;
+                }
+                let (long, side) = (if hot { 15.0 } else { 12.0 }, way.rot90());
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        p + way * long * 0.6,
+                        p - way * long * 0.5 + side * long * 0.5,
+                        p - way * long * 0.5 - side * long * 0.5,
+                    ],
+                    ink,
+                    edge,
+                ));
+            } else {
+                let side = if hot { 13.0 } else { 9.0 };
+                let r = egui::Rect::from_center_size(p, egui::Vec2::splat(side));
+                painter.rect_filled(r, 1.0, ink);
+                painter.rect_stroke(r, 1.0, edge, egui::StrokeKind::Outside);
+            }
         }
     }
 
@@ -1059,7 +1185,8 @@ if theme::button(ui, "Frame")
             return;
         }
 
-        let on_well = self.well_mouse(ui, rect, &response);
+        let on_well =
+            self.well_mouse(ui, rect, &response) || self.splice_mouse(ui, rect, &response);
         let ctrl = ui.input(|i| i.modifiers.ctrl) && !on_well;
         // The decal being placed gets the mouse first.
         let mut on_decal = on_well;
@@ -1445,6 +1572,7 @@ if theme::button(ui, "Frame")
                     .map(|l| l.number);
             }
             self.draw_well(ui, rect, &view_proj);
+            self.draw_splice(ui, rect, &view_proj);
             if self.sun_drag || (ctrl && response.hovered()) {
                 self.draw_sun(ui, rect, &view_proj, cam);
             }
@@ -3688,6 +3816,35 @@ fn ray(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2) -> Option<([f64; 3], [
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     (l.is_finite() && l > 0.0).then(|| (a, d.map(|v| v / l)))
+}
+
+/// How far along the line through `at` the nearest point to a ray is. None if they
+/// run nearly the same way.
+fn along_line(at: [f64; 3], dir: [f64; 3], from: [f64; 3], ray: [f64; 3]) -> Option<f64> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let w = [0, 1, 2].map(|k| at[k] - from[k]);
+    let b = dot(dir, ray);
+    let d = 1.0 - b * b;
+    (d > 1e-3).then(|| (b * dot(ray, w) - dot(dir, w)) / d)
+}
+
+/// The handle under the mouse.
+fn nearest_handle(
+    handles: &[Handle],
+    vp: &[f32; 16],
+    rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<usize> {
+    handles
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| {
+            let p = project(vp, h.at.map(|v| v as f32), rect)?;
+            Some((i, p.distance(pos)))
+        })
+        .filter(|(_, d)| *d < 13.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 /// Where the ray through `pos` meets the level plane at height `z`.

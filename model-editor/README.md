@@ -708,6 +708,30 @@ model and cut to the shape of the surface underneath, live as you move it.
 panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
 
+#### Nameplates, plaques and badges
+
+**Make a nameplate…** in the Decals panel starts a solid plate with raised letters. Type
+the name (lines after the first come out smaller), and choose the font, the outline
+(square, rounded, oval, or letters only without a plate), the colours and the rim.
+
+For a depot plaque or a badge, add its image as a decal and pick **Raised plate** at the
+top. The plate takes the image's outline, so make what's around it see-through, and its
+light parts stand out. **Stands out** switches that to the dark parts or to nothing, and
+**Level** sets how light a part has to be.
+
+- **Depth** is how far the plate stands off the bodyside, and the raised parts off the
+  plate. **Metal** and **Shine** are set apart for the two.
+- The plate is flat and leans with the side. Where the side curves away, its edges reach
+  back to it. **Bend with the bodyside** curves the plate evenly along instead.
+- It's one piece on the part of the model that most of it lies on, so it isn't split
+  over a door.
+- LODs after the first get a simpler plate without raised parts; its texture still shows
+  them. Everything else works as for flat decals, **Change…** included.
+
+Plates are real geometry in a solid `PHYSICAL` material. They are not yet tried in the game.
+
+![A nameplate with raised letters](docs/screenshots/nameplate.png)
+
 Decals saved by 0.5.19 or earlier don't show in the game: save them again
 (**Change…**, then **Save to the model**). Where one decal lies over another, give
 the upper one a bigger **More → Gap**, or the game may hide it.

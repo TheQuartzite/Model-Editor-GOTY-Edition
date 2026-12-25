@@ -251,13 +251,16 @@ impl Welcome {
                 draw,
             );
             let text = cubic_out(((t - 1.9) / 0.3).clamp(0.0, 1.0));
-            art.text(
-                at(22.0, 262.0),
-                Align2::LEFT_CENTER,
-                self.brand.name,
-                FontId::new(26.0 * k, semibold()),
-                ink.gamma_multiply(text),
-            );
+            // A long name gets smaller letters, so that it ends where the ticks do.
+            let name = |size: f32| {
+                let font = FontId::new(size, semibold());
+                art.layout_no_wrap(self.brand.name.to_owned(), font, ink.gamma_multiply(text))
+            };
+            let mut size = 26.0 * k;
+            let wide = name(size).size().x;
+            size *= (256.0 * k / wide).min(1.0);
+            let name = name(size);
+            art.galley(at(22.0, 262.0) - vec2(0.0, name.size().y / 2.0), name, ink);
             let tagline = art.layout(
                 self.brand.tagline.to_owned(),
                 FontId::proportional(12.5 * k),

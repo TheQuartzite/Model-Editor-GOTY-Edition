@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use super::art::{self, Art};
 use super::geom::{self, Mask, Piece, Rect, Tri, V3};
+use super::plate;
 use super::test_sheet::Look;
 use super::Decal;
 use crate::fileops;
@@ -479,6 +480,7 @@ pub fn save(
     let item = Item {
         decal: d,
         cover: art.cover_for(d.mirror),
+        shapes: d.plate.as_ref().map(|p| plate::shapes(art, p, d)),
         material: format!("mat/{stem}.mtl"),
         stem,
     };
@@ -492,17 +494,33 @@ pub fn save(
     let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
     let text = format!(
         "{}-- Made by the TPF3 model editor's Decals window, which reads its settings from the line below.\n{MARK}{json}\n",
-        material_text(&stem, Look::Normal)
+        material_text(
+            &stem,
+            match d.plate {
+                Some(_) => Look::Solid,
+                None => Look::Normal,
+            }
+        )
     );
     put(mtl, text.into_bytes());
     let mut picture = art.texture(d.mirror, art::MAX_SIDE);
+    let mut finish = match &d.plate {
+        Some(p) => {
+            // Solid: what's under the picture's clear parts never shows.
+            picture.pixels_mut().for_each(|p| p.0[3] = 255);
+            let (w, h) = picture.dimensions();
+            art.plate_finish(p, d.mirror, w.min(1024), h.min(1024))
+        }
+        None => art::finish_texture(d.gloss),
+    };
     if d.flip_v {
         // The mesh is turned over as well, so it looks the same if the game reads
         // textures the way the preview does.
         image::imageops::flip_vertical_in_place(&mut picture);
+        image::imageops::flip_vertical_in_place(&mut finish);
     }
     put(alb, art::to_dds(&picture));
-    put(mga, art::to_dds(&art::finish_texture(d.gloss)));
+    put(mga, art::to_dds(&finish));
     Ok(Plan {
         changes,
         triangles: laid.triangles,
@@ -518,6 +536,8 @@ pub(super) struct Item<'a> {
     pub stem: String,
     /// As the `.mdl` writes it.
     pub material: String,
+    /// A plate's outlines, close up and further away.
+    pub shapes: Option<[plate::Shape; 2]>,
 }
 
 pub(super) struct Laid {
@@ -563,9 +583,16 @@ pub(super) fn lay(
                 .iter()
                 .flat_map(|f| {
                     let right = f.right;
-                    geom::press(&tris, d, f, &item.cover)
-                        .into_iter()
-                        .map(move |p| (p, right))
+                    let pieces = match (&d.plate, &item.shapes) {
+                        (Some(p), Some(shapes)) => {
+                            let shape = &shapes[lod.min(1)];
+                            plate::press(&tris, d, p, f, shape, &item.cover)
+                                .into_iter()
+                                .collect()
+                        }
+                        _ => geom::press(&tris, d, f, &item.cover),
+                    };
+                    pieces.into_iter().map(move |p| (p, right))
                 })
                 .collect();
             let mut by_node: BTreeMap<usize, Vec<(&Piece, V3)>> = BTreeMap::new();

@@ -236,7 +236,7 @@ pub struct Piece {
 }
 
 impl Piece {
-    fn corner(&mut self, p: V3, n: V3, uv: [f32; 2]) {
+    pub(super) fn corner(&mut self, p: V3, n: V3, uv: [f32; 2]) {
         self.positions.push(p);
         self.normals.push(n);
         self.uvs.push(uv);
@@ -254,8 +254,16 @@ const MIN_FACING: f32 = 0.26;
 /// Press the decal onto `tris`: a piece for every node it lands on. `cover` lists
 /// the parts of the image to keep. Empty when there's no surface within reach.
 pub fn press(tris: &[Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piece> {
-    let near: Vec<&Tri> = tris
-        .iter()
+    let near = near(tris, d, frame);
+    match d.fit {
+        Fit::Surface => press_surface(&near, d, frame, cover),
+        Fit::Sheet => press_sheet(&near, d, frame, cover),
+    }
+}
+
+/// The triangles that face the square and lie within its reach.
+pub(super) fn near<'a>(tris: &'a [Tri], d: &Decal, frame: &Frame) -> Vec<&'a Tri> {
+    tris.iter()
         .filter(|t| {
             if dot(t.face, frame.normal) < MIN_FACING {
                 return false;
@@ -266,18 +274,16 @@ pub fn press(tris: &[Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piec
             };
             !outside(0, 0.0, 1.0) && !outside(1, 0.0, 1.0) && !outside(2, -d.reach, d.reach)
         })
-        .collect();
-    match d.fit {
-        Fit::Surface => press_surface(&near, d, frame, cover),
-        Fit::Sheet => press_sheet(&near, d, frame, cover),
-    }
+        .collect()
 }
 
 /// A corner while clipping: (u, v, height) and the surface normal.
 type Corner = (V3, V3);
+/// A polygon while clipping.
+pub(super) type Clipped = Vec<Corner>;
 
 /// Keep the side of a polygon where `sign * corner[axis] >= sign * at`.
-fn clip(poly: &[Corner], axis: usize, sign: f32, at: f32) -> Vec<Corner> {
+pub(super) fn clip(poly: &[Corner], axis: usize, sign: f32, at: f32) -> Vec<Corner> {
     let side = |c: &Corner| sign * (c.0[axis] - at);
     let mut out = Vec::with_capacity(poly.len() + 1);
     for (i, a) in poly.iter().enumerate() {
@@ -439,7 +445,7 @@ enum Claim {
 }
 
 /// The surface the decal lands on, on a grid of points.
-struct HeightMap {
+pub(super) struct HeightMap {
     nx: usize,
     ny: usize,
     top: Vec<Option<Top>>,
@@ -451,7 +457,7 @@ impl HeightMap {
         y * (self.nx + 1) + x
     }
 
-    fn new(near: &[&Tri], frame: &Frame, reach: f32, nx: usize, ny: usize) -> HeightMap {
+    pub(super) fn new(near: &[&Tri], frame: &Frame, reach: f32, nx: usize, ny: usize) -> HeightMap {
         let mut m = HeightMap {
             nx,
             ny,
@@ -488,6 +494,20 @@ impl HeightMap {
             }
         }
         m
+    }
+
+    /// How high the surface is above the square at a grid point.
+    pub(super) fn height(&self, x: usize, y: usize) -> Option<f32> {
+        self.top[self.at(x, y)].map(|t| t.z)
+    }
+
+    /// The node most of the surface belongs to.
+    pub(super) fn main_node(&self) -> Option<usize> {
+        let mut counts = std::collections::BTreeMap::<usize, usize>::new();
+        for t in self.top.iter().flatten() {
+            *counts.entry(t.node).or_default() += 1;
+        }
+        counts.into_iter().max_by_key(|(_, n)| *n).map(|(n, _)| n)
     }
 
     /// The grid points in the box around `points`, given in grid units.

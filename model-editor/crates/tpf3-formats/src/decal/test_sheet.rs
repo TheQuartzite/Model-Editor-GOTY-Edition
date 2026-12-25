@@ -189,6 +189,7 @@ pub fn save(
                     _ => format!("mat/{stem}.mtl"),
                 },
                 stem,
+                shapes: None,
             }
         })
         .collect();

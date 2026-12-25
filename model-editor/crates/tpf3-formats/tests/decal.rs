@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tpf3_formats::decal::{art::Art, files, test_sheet, Decal, Fit};
+use tpf3_formats::decal::{art::Art, files, plate, test_sheet, Decal, Fit};
 use tpf3_formats::fileops;
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
@@ -365,4 +365,62 @@ fn the_test_sheet_goes_on_and_comes_off_again() {
     assert_eq!(names(&m.snapshot()), names(&before));
     assert_eq!(m.mdl().nodes(0), Mdl::parse(MDL).unwrap().nodes(0));
     assert_eq!(m.mdl().nodes(1), Mdl::parse(MDL).unwrap().nodes(1));
+}
+
+#[test]
+fn a_nameplate_is_solid_in_one_piece_and_can_be_changed() {
+    let m = Mod::new();
+    let before = m.snapshot();
+    // Mostly on the body, a little over the door.
+    let d = Decal {
+        name: "Nameplate".into(),
+        center: [1.0, -1.5, 2.0],
+        width: 1.8,
+        height: 0.3,
+        plate: Some(plate::Plate {
+            raised: plate::Raised::Nothing,
+            ..Default::default()
+        }),
+        lettering: Some(Default::default()),
+        ..Default::default()
+    };
+    m.save(&d, None);
+    let mdl = m.mdl();
+    let made: Vec<String> = (0..2)
+        .flat_map(|l| mdl.nodes(l))
+        .map(|n| n.node_path)
+        .filter(|p| p.contains("decal"))
+        .collect();
+    assert_eq!(made[0], "root/decal_nameplate");
+    assert!(made.iter().all(|p| !p.contains("door")), "{made:?}");
+
+    let saved = m.list();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].decal, d);
+    let mtl = fs::read_to_string(&saved[0].mtl_file).unwrap();
+    assert!(mtl.contains("type = \"PHYSICAL\"") && mtl.contains("map_albedo ="));
+
+    // The preview shows it standing 10 mm off the panel.
+    let ws = m.ws();
+    let sc = scene::build(&ws, &ModelLocation::find(&ws, &m.file), &mdl, 0);
+    let part = sc
+        .parts
+        .iter()
+        .find(|p| p.mesh_path.contains("decal"))
+        .unwrap();
+    let front = part.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    assert!((front + 1.51).abs() < 1e-3, "{front}");
+
+    // Flat again, then gone: nothing is left behind.
+    let flat = Decal { plate: None, ..d };
+    m.save(&flat, Some(&saved[0]));
+    let saved = m.list();
+    assert_eq!(saved[0].decal, flat);
+    assert!(fs::read_to_string(&saved[0].mtl_file)
+        .unwrap()
+        .contains("PHYS_TRANSPARENT"));
+    let ws = m.ws();
+    let gone = files::remove(&ws, &ModelLocation::find(&ws, &m.file), &m.mdl(), &saved[0]).unwrap();
+    fileops::write_files("removed".into(), gone, &m.root.with_file_name("b2"), vec![]).unwrap();
+    assert_eq!(m.snapshot().len(), before.len());
 }

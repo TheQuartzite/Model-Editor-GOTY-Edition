@@ -408,6 +408,13 @@ impl App {
                 {
                     t.start(Path::new(f));
                 }
+            } else if arg == "--nameplate" || arg.starts_with("--nameplate=") {
+                // `--nameplate=MALLARD` starts a plate with that name.
+                app.open_decals();
+                let text = arg.split_once('=').map_or("NAMEPLATE", |(_, t)| t);
+                if let Some(t) = &mut app.viewport.decal_tool {
+                    t.start_nameplate(text);
+                }
             } else if arg == "--settings" || arg == "--embellishments" {
                 app.settings_open = true;
                 if arg == "--embellishments" {
@@ -2678,6 +2685,11 @@ if theme::button(ui, "Rename…")
             .default_size(320.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| {
+                crate::tool_icons::clear_of_scroll_bar(ui);
+                egui::Panel::bottom("decals-foot")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+                    .show_separator_line(false)
+                    .show(ui, |ui| tool.foot(ui, &self.viewport.hidden));
                 egui::ScrollArea::vertical()
                     .id_salt("decals-scroll")
                     .show(ui, |ui| event = tool.show(ui, &self.viewport.hidden));

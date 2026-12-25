@@ -7,6 +7,10 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.9 (2026-12-25)
+
+- **Changed · Updates · Same version as the editor.** Nothing else in Malen changed. The new version of the TPF3 Model Editor shows reflections and roughness.
+
 ## 7.0.4 (2026-12-25)
 
 - **Changed · Updates · Same version as the editor.** Nothing else in Malen changed. The new version of the TPF3 Model Editor can put a wall behind a spliced cab.

@@ -68,6 +68,10 @@ pub fn is_newest(name: &str) -> bool {
 }
 
 /// The start of the first line of a script written here. The script it runs follows.
+///
+/// It keeps the app's old name, as does the first line of `pantograph.script.tl`:
+/// [`runs`] looks for it, and [`Script::new_files`] refuses to write a script when the
+/// one in the mod has any other text.
 const FIRST_LINE: &str = "-- Written by the TPF3 Model Editor: ";
 
 /// The script that one of ours, in the folder `dir`, runs before it moves the

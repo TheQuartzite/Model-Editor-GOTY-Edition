@@ -1,4 +1,6 @@
-# What changed in the TPF3 model editor
+# What changed in Modular Creation Engine
+
+It was called TPF3 Model Editor up to 7.0.4, and older notes use that name.
 
 The app shows these notes in Help › Changes by tool, beside the tools, and before an update.
 Each release's page on GitHub is filled in from here too.
@@ -7,12 +9,32 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
-## 7.0.6 (2026-12-25)
+## 7.1.0 (2026-12-25)
 
+- **Changed · Updates · New name: Modular Creation Engine.** MCE for short. It was called TPF3 Model Editor. Your settings, staging areas, clipboard and recent files stay as they are.
+- **New · Decals · Copy here.** Saves a copy where the decal is now and keeps it in hand for the next spot. On a saved decal it puts a copy in the middle of the view.
+- **New · Decals · Duplicate.** Starts a second decal beside the first with the same settings, ready to drag into place. Works for pictures, sheets and nameplates.
+- **Changed · Decals · Cleaner meshes.** No many-sided faces and no loose corners along edges. On a flat side a picture is two triangles, or follows its outline instead of steps.
+- **Changed · Decals · Cleaner nameplates.** Even triangles instead of long splinters, and raised letters share their corners with the plate. Save an older plate again to get this.
 - **New · Model Splicer · Shorten a vehicle.** Choose a section along it. The section goes, its two ends are drawn together, and bogies, doors, lights and labels move along.
 - **New · Model Splicer · See it closed up first.** On the Shorten tab, the 3D view can show the vehicle at its new length before anything is written.
 - **New · Model Splicer · Delete a piece.** Takes what is in the box out of the model and leaves the clipboard as it is, for a coupler or a gangway.
 - **New · Model Splicer · Only the one I clicked.** Click a part in the 3D view, and this button unticks the others the box reaches, so that the body behind a coupler stays whole.
+- **New · Port a mod · Trams, buses and trucks.** They come along like trains, with their wheels, steering, brake lights and indicators. Private cars stay behind.
+- **New · Port a mod · Planes and ships.** Rudders, ailerons, flaps, propellers, paddles and flashing lights get TPF3 animations. Check in the game that each turns the right way.
+- **New · Port a mod · The installed game's sounds.** With the game folder set in Settings, choose from all of the game's vehicle sound sets for a mod whose own is missing.
+- **Changed · Port a mod · Two fake bogies for each part.** TPF3 takes no more. For lorries with one for each axle, one in the middle of the rear axles stands for those.
+- **New · 3D preview · Reflections and roughness.** The Reflections tick box shows each surface's gloss and metal, with a sky and landscape to reflect. Glass and decals reflect too.
+- **New · 3D preview · Normal maps.** Rivets, panel lines and other relief from a material's normal map show up in the light, as strong as its normal_scale says.
+- **New · 3D preview · Material scales.** albedo_scale and alpha_scale from the .mtl change the colour and opacity in the preview, as they do in the game.
+- **Changed · Materials · Albedo scale with sliders.** Red, green and blue each have a slider and a number, and can go above 1. Before, it was a colour called Tint that stopped at 1.
+- **Changed · Materials · The game's names and order.** Settings are listed as in the game's own Materials Editor, on a tab of their own beside the textures.
+- **New · Materials · Reset arrows.** Put back one value, a whole setting or a texture. A setting that is reset is taken out of the file, so the game uses its own values.
+- **New · Materials · The game's templates.** Alpha test, dirt/rust and light receiver can be filled in with the values the game's own editor offers, such as Interior / Exterior Glass.
+- **Fixed · Materials · Overlay textures.** New overlays were written under a made-up name, op1Tex. They now use the game's own, opTex1 and opTex2.
+- **Fixed · Materials · Panel folds up after saving.** The settings you had open now stay open when you save.
+- **Fixed · Labels · Letters-only labels.** The 3D preview showed a line's whole name where a label's filter keeps only part of it, such as the letters on a bus. Now it shows that part.
+- **Changed · Labels · Demo line name N12.** It was 12, which leaves a letters-only label empty. If yours still says 12, change it at Line in the Labels row.
 
 ## 7.0.4 (2026-12-25)
 

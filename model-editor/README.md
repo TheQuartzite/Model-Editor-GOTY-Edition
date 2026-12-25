@@ -1,6 +1,7 @@
-# TPF3 model editor
+# Modular Creation Engine
 
-A model editor for Transport Fever 3 reskins, for Linux (Bazzite, Wayland) and Windows.
+Modular Creation Engine (MCE) is a model editor for Transport Fever 3 reskins, for Linux
+(Bazzite, Wayland) and Windows.
 It repaints vehicles, previews them in 3D, edits the values and parts of their models,
 and checks mods for problems. TPF3's official Model Editor stays installed alongside;
 nothing here replaces or touches it.
@@ -22,12 +23,22 @@ entry at the AppImage you ran, so an update that renames the file keeps working.
 AppImageLauncher) already added the AppImage, the editor sees that and leaves it
 alone.
 
-The editor was called TF3 Model Editor up to 0.5.36. Its settings, crash log, backup
-and cache folders are renamed from `tf3-model-editor` to `tpf3-model-editor` the first
-time 0.5.37 or later starts. The app id (`io.github.thequartzite.TF3ModelEditor`) keeps
-the old name: menu entries, pinned icons and Flatpak installs are tied to it. Releases
-also carry the same files under the old `TF3-Model-Editor` name, because older copies
-look for it when they update.
+### Earlier names
+
+MCE was called TF3 Model Editor up to 0.5.36 and TPF3 Model Editor up to 7.0.4. The name
+you see has changed; what other things depend on has not:
+
+- Settings, crash logs, backups, the Model Splicer's clipboard and the cache stay in the
+  folders named `tpf3-model-editor`. (0.5.37 and later rename them from
+  `tf3-model-editor` the first time they start.)
+- The program is still `tpf3-model-editor`, and the command line tool `tpf3me`.
+- The app id is still `io.github.thequartzite.TF3ModelEditor`: menu entries, pinned
+  icons and Flatpak installs are tied to it.
+- Release tags still start with `model-editor-v`, and each release also has its files
+  under both old names, because older copies look for those when they update
+  (`packaging/old-names.sh`).
+- An update replaces the file you have and keeps its name, so a copy named
+  `TPF3-Model-Editor…` stays named that. You can rename it yourself.
 
 The icon is `flatpak/io.github.thequartzite.TF3ModelEditor.svg`. After changing it,
 re-render the PNG sizes with
@@ -52,7 +63,7 @@ To run without Flatpak: `cargo run --release -p tpf3-model-editor`.
 
 ## Windows
 
-Download `TPF3-Model-Editor.exe` from the Releases page and run it; see the
+Download `Modular-Creation-Engine.exe` from the Releases page and run it; see the
 [main README](../README.md#download) for the first start. Differences from Linux:
 
 - Settings are in `%APPDATA%\tpf3-model-editor`; crash logs, backups, autosaves and
@@ -60,7 +71,7 @@ Download `TPF3-Model-Editor.exe` from the Releases page and run it; see the
 - The game is found in every Steam library, and where GOG and Epic install by default.
 - For **Art app command** in Settings, **Browse…** picks the program, e.g. `Malen.org.exe`.
 - An update can't overwrite the running program, so the old one waits as
-  `TPF3-Model-Editor.exe.old` until the next start.
+  `Modular-Creation-Engine.exe.old` until the next start.
 - The `tpf3me` command line tool isn't in the download; build it with
   `cargo build --release -p tpf3me`.
 

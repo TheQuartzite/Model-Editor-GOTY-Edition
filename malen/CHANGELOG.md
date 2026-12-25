@@ -7,6 +7,10 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.1 (2026-12-25)
+
+- **Fixed · Save · Mipmaps stay on.** Unticking Generate mipmaps now counts for that image only, not for the ones after it. TPF3 reports an error for a texture without them.
+
 ## 0.7.0 (2026-12-25)
 
 - **Changed · Updates · One version number for both apps.** Malen and the TPF3 Model Editor now have the same version number, and each new version comes out for both.

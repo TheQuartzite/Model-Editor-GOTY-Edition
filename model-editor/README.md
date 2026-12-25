@@ -524,7 +524,8 @@ A model that can't be edited where it is can still be copied from.
   train that tilts.
 
 The cut meshes are new files (`msh/<model>_c1_0.msh` for what is left of the model,
-`msh/<model>_p1_0.msh` for the piece), so the originals stay as they are, and **Undo** in the status bar takes it all back.
+`msh/<model>_p1_0.msh` for the piece), so the originals stay as they are, and **Undo** in
+the status bar takes it all back.
 Their names are lowercase and start with at most 16 letters of the model's name, as the
 game's mod upload tool objects to capitals and long names. Materials are pointed at, not
 copied: with a piece from another mod, yours needs that mod.
@@ -555,7 +556,8 @@ to be in a mod you can edit; copy it there first if it isn't.
   is cut, and stands whichever you choose on its floor.
 - **Cut every LOD** cuts the simpler models for further away too, to the same floor.
 
-The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on) and the `.mdl`
+The cut meshes are new files (`msh/<model>_panwell_0.msh` and so on, in lowercase, with at
+most 16 letters of the model's name) and the `.mdl`
 is pointed at them. The original meshes aren't changed, so liveries that share them
 keep their roof. **Undo** in the status bar takes it all back. A pantograph the
 vehicle already has isn't moved down into the recess by itself: use **Edit… › Nodes** for

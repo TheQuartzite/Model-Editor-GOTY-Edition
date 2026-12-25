@@ -10,6 +10,7 @@ characters. The version at the top must be the app's own: a test checks it.
 ## 7.0.3 (2026-12-25)
 
 - **Fixed · Model Splicer · Short, lowercase file names.** TPF3's mod upload tool complained about capitals and long names. Files the splicer made before keep their old names.
+- **Fixed · Recess Cutter · Short, lowercase file names.** The meshes, material and textures of a new recess now follow the same naming as the Model Splicer. Older ones keep theirs.
 
 ## 7.0.2 (2026-12-25)
 

@@ -25,8 +25,9 @@ use crate::mdl_edit::{
 };
 use crate::msh::{self, RawAttr, RawMesh, RawSubMesh};
 use crate::panwell::{
-    carve, cross, dot, free_name, push_value, stitch, sub, triangulate, unit, used_attrs,
-    with_seams, CutModel, CutTriangle, NewValues, NodeMesh, PartKey, Seams, Values, Vert,
+    carve, cross, dot, free_name, push_value, short_stem, stitch, sub, triangulate, unit,
+    used_attrs, with_seams, CutModel, CutTriangle, NewValues, NodeMesh, PartKey, Seams, Values,
+    Vert,
 };
 use crate::parts::{
     self, apply, dependencies, edited, insert_children, insert_lights, is_scripted, leaf, mat_lua,
@@ -908,27 +909,6 @@ struct Work<'a> {
     mdl: Mdl,
     files: Vec<(PathBuf, Vec<u8>)>,
     notes: BTreeSet<String>,
-}
-
-/// A model's name as the start of a file name that TPF3's mod upload takes: only
-/// lowercase letters, digits and `_`, and short.
-fn short_stem(name: &str) -> String {
-    const LONGEST: usize = 16;
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.is_empty() && !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    out.truncate(LONGEST);
-    let out = out.trim_end_matches('_');
-    if out.is_empty() {
-        "model".into()
-    } else {
-        out.into()
-    }
 }
 
 impl<'a> Work<'a> {

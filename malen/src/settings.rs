@@ -208,6 +208,8 @@ pub struct Settings {
     pub mods_open: bool,
     /// The mod whose textures the Mods list shows.
     pub mods_selected: Option<PathBuf>,
+    /// What the Settings window has for Discord.
+    pub discord: discord::Options,
     /// The first-start animation and pages have been shown. Settings saved before
     /// they existed count as shown.
     #[serde(default = "yes")]
@@ -237,6 +239,7 @@ impl Default for Settings {
             wrap_open: false,
             mods_open: true,
             mods_selected: None,
+            discord: Default::default(),
             welcomed: false,
         }
     }

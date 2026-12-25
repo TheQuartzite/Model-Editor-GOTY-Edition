@@ -30,7 +30,7 @@ pub const TOUR: &[Stop] = &[
     Stop {
         part: "mods",
         title: "Mods list",
-        text: "Lists the same mods as TPF3 Model Editor. Click a mod to list its textures. Click a texture to open it.",
+        text: "Lists the same mods as Modular Creation Engine. Click a mod to list its textures. Click a texture to open it.",
     },
     Stop {
         part: "tools",
@@ -174,7 +174,7 @@ fn textures_page(ui: &mut egui::Ui, folders: &EditorConfig, mods_open: &mut bool
         pages::check(ui, mark, what, &paths.join("\n"));
     }
     ui.label(
-        RichText::new("They are set in TPF3 Model Editor, under Settings.").color(theme::p().muted),
+        RichText::new("They are set in Modular Creation Engine, under Settings.").color(theme::p().muted),
     );
     ui.add_space(10.0);
     ui.checkbox(mods_open, "Show the Mods list");

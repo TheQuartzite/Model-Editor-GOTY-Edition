@@ -175,7 +175,7 @@ impl Cmd {
                 "put images on the model nameplate plaque badge insignia raised letters text"
             }
             Cmd::OpenInArtApp => "paint selected texture malen",
-            Cmd::Splice => "cut copy and paste a piece clipboard split shorten lengthen cab wall bulkhead close hole",
+            Cmd::Splice => "cut copy and paste a piece clipboard split shorten coach delete gangway coupler lengthen cab wall bulkhead close hole",
             Cmd::Parts => "add a pantograph headlights taillights",
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
@@ -194,7 +194,7 @@ impl Cmd {
             Cmd::CopyFile => "duplicate model selected material",
             Cmd::RenameFile => "model selected material",
             Cmd::ImportFbx => "blender 3d model mesh new vehicle convert msh",
-            Cmd::PortMod => "convert import tpf1 tpf2 transport fever 2 old train zip",
+            Cmd::PortMod => "convert import tpf1 tpf2 transport fever 2 old train tram bus truck plane ship zip",
             Cmd::ModHub => "mod.io",
             Cmd::StagingAreas => "sync update copy mods to the game",
             Cmd::ToggleProblems => "show hide problems",
@@ -229,7 +229,7 @@ impl Cmd {
             Cmd::ImportFbx => {
                 "Turn an .fbx from Blender into a new model, or parts of the open one."
             }
-            Cmd::PortMod => "Turn the trains of a TPF1 or TPF2 mod into a new TPF3 mod.",
+            Cmd::PortMod => "Turn the vehicles of a TPF1 or TPF2 mod into a new TPF3 mod.",
             Cmd::ModHub => "List the mods installed from mod.io, to open or copy.",
             Cmd::StagingAreas => {
                 "Compare your staging area with the game's, and update either one."
@@ -248,7 +248,7 @@ impl Cmd {
             Cmd::Decals => {
                 "Put an image on the model's surface, or a nameplate or badge with depth."
             }
-            Cmd::Splice => "Cut or copy a piece of a model, and paste it here or onto another.",
+            Cmd::Splice => "Cut, copy, delete and paste pieces of a model, or shorten a vehicle.",
             Cmd::Parts => "Take parts off, or add parts and pantographs from other models.",
             Cmd::ModelDetails => {
                 "Edit the model's name, years, particles and every other value in its file."
@@ -260,7 +260,7 @@ impl Cmd {
             Cmd::ModDetails => "Edit the mod's name, description and creators.",
             Cmd::ToggleProblems => "Show or hide the list of problems below the 3D view.",
             Cmd::OpenInArtApp => "Open the selected texture in your art app.",
-            Cmd::Settings => "Set the folders, shortcuts and animations.",
+            Cmd::Settings => "Set the folders, shortcuts, animations and Discord.",
             Cmd::OpenCrashLogs => "Open the folder where the editor saves its crash logs.",
             Cmd::ReportBug => {
                 "Write a bug report or an idea, and post it on the editor's GitHub page."

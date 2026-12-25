@@ -1,4 +1,4 @@
-//! The Port a mod window: turns the rail vehicles of a TPF1 or TPF2 mod into a TPF3
+//! The Port a mod window: turns the vehicles of a TPF1 or TPF2 mod into a TPF3
 //! mod in the staging area. The conversion itself is in [`tpf3_formats::port`].
 
 use std::collections::BTreeSet;
@@ -12,7 +12,7 @@ use tpf3_formats::modio::human_size;
 use tpf3_formats::modjson::MAX_NAME_LEN;
 use tpf3_formats::names::is_valid_mod_id;
 use tpf3_formats::port::look::{key, OldMod, SoundPlan};
-use tpf3_formats::port::sounds::GAME_SETS;
+use tpf3_formats::port::sounds::{Installed, OLD_SETS};
 use tpf3_formats::port::{self, Fix, Options, Report};
 
 use crate::commands::Cmd;
@@ -75,7 +75,7 @@ impl<T: Send + 'static> Job<T> {
 
 #[derive(Default)]
 pub struct PortWindow {
-    reading: Option<Job<OldMod>>,
+    reading: Option<Job<(OldMod, Installed)>>,
     old: Option<Arc<OldMod>>,
     /// Keys of the ticked vehicles.
     picked: BTreeSet<String>,
@@ -87,15 +87,17 @@ pub struct PortWindow {
 
 impl PortWindow {
     /// Read the old mod in this folder or ZIP.
-    pub fn read(&mut self, ctx: &egui::Context, from: &Path) {
+    pub fn read(&mut self, ctx: &egui::Context, from: &Path, cfg: &Config) {
         if self.porting.is_some() {
             return;
         }
         crashlog::action(format!("port a mod: read {}", from.display()));
         *self = PortWindow::default();
         let from = from.to_path_buf();
+        let game = cfg.game_dir.clone();
         self.reading = Some(Job::start(ctx, move |progress, _| {
-            OldMod::read(&from, progress)
+            let sounds = game.map(|g| Installed::find(&g)).unwrap_or_default();
+            Ok((OldMod::read(&from, progress)?, sounds))
         }));
     }
 
@@ -103,7 +105,7 @@ impl PortWindow {
         if let Some(r) = self.reading.as_ref().and_then(|j| j.poll(ctx)) {
             self.reading = None;
             match r {
-                Ok(m) => self.take(m, cfg),
+                Ok((m, sounds)) => self.take(m, sounds, cfg),
                 Err(e) => self.error = Some(e),
             }
         }
@@ -123,8 +125,9 @@ impl PortWindow {
         PortEvent::None
     }
 
-    fn take(&mut self, m: OldMod, cfg: &Config) {
+    fn take(&mut self, m: OldMod, sounds: Installed, cfg: &Config) {
         let mut o = Options::for_mod(&m);
+        o.installed = sounds;
         // An id whose folder is still free.
         if let Some(dir) = cfg.staging_area() {
             let first = o.mod_id.clone();
@@ -188,13 +191,13 @@ impl PortWindow {
                 .clicked()
             {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    self.read(ui.ctx(), &d);
+                    self.read(ui.ctx(), &d, cfg);
                 }
             }
             if theme::button_ex(ui, "ZIP…", theme::Kind::Normal, ready).clicked() {
                 let dialog = rfd::FileDialog::new().add_filter("ZIP archive", &["zip", "ZIP"]);
                 if let Some(f) = dialog.pick_file() {
-                    self.read(ui.ctx(), &f);
+                    self.read(ui.ctx(), &f, cfg);
                 }
             }
             match &self.old {
@@ -218,7 +221,7 @@ impl PortWindow {
         let Some(m) = self.old.clone() else {
             if self.reading.is_none() {
                 ui.add_space(6.0);
-                ui.label("Locomotives, coaches, wagons and train sets become a new TPF3 mod in your staging area. Other vehicles, buildings and scripts stay behind.");
+                ui.label("Trains, trams, buses, trucks, planes and ships become a new TPF3 mod in your staging area. Buildings, private cars and scripts stay behind.");
                 ui.weak("Steam keeps the TPF2 mods you subscribed to in steamapps/workshop/content/1066780.");
             }
             return None;
@@ -407,25 +410,35 @@ impl PortWindow {
                         ui.add_space(8.0);
                         ui.label(RichText::new("Sounds").strong());
                     }
+                    let sets = o.installed.choices();
                     for u in used {
                         let k = u.name.to_lowercase();
                         let called = |n: &str| {
-                            GAME_SETS
+                            let label = OLD_SETS
                                 .iter()
-                                .find(|g| g.0 == n)
-                                .map_or(n.to_string(), |g| format!("Game: {}", g.2))
+                                .find(|s| s.name == n)
+                                .map_or(n.replace('_', " "), |s| s.label.to_string());
+                            format!("Game: {label}")
                         };
+                        let stand_in = o.installed.stand_in(u);
+                        let other = stand_in.as_deref().map_or("None".to_string(), called);
                         let (usual, why) = match &u.plan {
                             SoundPlan::Own => ("Its own, converted".to_string(), None),
-                            SoundPlan::Game => (called(&k), None),
-                            SoundPlan::Unreadable(e) => (
-                                called(u.stand_in),
-                                Some(format!("Its own can't be converted: {e}")),
+                            _ if stand_in.is_none() => (
+                                other,
+                                Some(if o.installed.is_empty() {
+                                    "It isn't known what TPF3 calls this sound set. Set the game folder in Settings to choose from all of the game's sounds".to_string()
+                                } else {
+                                    "The game doesn't have this sound set. Choose another".to_string()
+                                }),
                             ),
-                            SoundPlan::Missing => (
-                                called(u.stand_in),
-                                Some("The mod doesn't have this sound set".to_string()),
-                            ),
+                            SoundPlan::Game => (other, None),
+                            SoundPlan::Unreadable(e) => {
+                                (other, Some(format!("Its own can't be converted: {e}")))
+                            }
+                            SoundPlan::Missing => {
+                                (other, Some("The mod doesn't have this sound set".to_string()))
+                            }
                         };
                         ui.label(&u.name).on_hover_text(format!(
                             "The old name of the sound set. Vehicles with it: {}",
@@ -436,18 +449,18 @@ impl PortWindow {
                         if own {
                             names.push(usual.clone());
                         }
-                        names.extend(GAME_SETS.iter().map(|g| called(g.0)));
+                        names.extend(sets.iter().map(|(n, _)| called(n)));
                         let now = o.sounds.get(&k).map_or(usual, |s| called(s));
                         let at = names.iter().position(|n| *n == now);
                         let width = ui.available_width().min(260.0);
-                        if let Some(i) = theme::dropdown(ui, ("sound", &k), width, &names, at, "")
+                        if let Some(i) = theme::dropdown(ui, ("sound", &k), width, &names, at, "None")
                         {
                             match i.checked_sub(usize::from(own)) {
-                                Some(g) => o.sounds.insert(k, GAME_SETS[g].0.to_string()),
+                                Some(g) => o.sounds.insert(k, sets[g].0.clone()),
                                 None => o.sounds.remove(&k),
                             };
                         }
-                        if let Some(w) = why {
+                        if let Some(w) = why.filter(|_| !o.sounds.contains_key(&u.name.to_lowercase())) {
                             ui.colored_label(c.warn, w);
                         }
                     }

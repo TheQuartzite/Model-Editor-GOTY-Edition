@@ -12,7 +12,7 @@ use image::{Rgba, RgbaImage};
 
 use super::art::{self, Art};
 use super::files::{self, Item, Plan};
-use super::geom::{self, Tri};
+use super::geom::{self, Cover, Tri};
 use super::Decal;
 use crate::mdl::Mdl;
 use crate::mdl_edit::world_of;
@@ -183,7 +183,7 @@ pub fn save(
             let stem = format!("{PREFIX}{}", i + 1);
             Item {
                 decal,
-                cover: vec![[0.0, 0.0, 1.0, 1.0]],
+                cover: Cover::whole(),
                 material: match TILES[i].0 {
                     Look::Borrowed => own_material.clone(),
                     _ => format!("mat/{stem}.mtl"),

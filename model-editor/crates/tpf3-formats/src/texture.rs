@@ -85,6 +85,8 @@ pub enum BcFormat {
     Bc1,
     Bc2,
     Bc3,
+    /// Red and green only: normal maps.
+    Bc5,
     Bc7,
 }
 
@@ -104,12 +106,15 @@ pub struct GpuFormats {
     pub s3tc: bool,
     /// BC7 (BPTC).
     pub bptc: bool,
+    /// BC5 (RGTC, also called 3Dc).
+    pub rgtc: bool,
 }
 
 impl GpuFormats {
     fn takes(self, f: BcFormat) -> bool {
         match f {
             BcFormat::Bc7 => self.bptc,
+            BcFormat::Bc5 => self.rgtc,
             _ => self.s3tc,
         }
     }
@@ -145,7 +150,7 @@ pub enum GpuTexture {
     Blocks(Compressed),
 }
 
-/// The DDS's blocks and mip levels, if it is BC1/2/3/7 that `gpu` takes, sized in
+/// The DDS's blocks and mip levels, if it is BC1/2/3/5/7 that `gpu` takes, sized in
 /// whole blocks and with more than one level stored. Anything else is `None`: the
 /// caller decodes it instead (and the GPU makes the mip levels).
 pub fn dds_blocks(b: &[u8], gpu: GpuFormats) -> Option<Compressed> {
@@ -172,10 +177,12 @@ pub fn dds_blocks(b: &[u8], gpu: GpuFormats) -> Option<Compressed> {
         b"DXT1" => (BcFormat::Bc1, 128),
         b"DXT2" | b"DXT3" => (BcFormat::Bc2, 128),
         b"DXT4" | b"DXT5" => (BcFormat::Bc3, 128),
+        b"ATI2" | b"BC5U" => (BcFormat::Bc5, 128),
         b"DX10" if b.len() >= 148 => match u32_at(b, 128) {
             70..=72 => (BcFormat::Bc1, 148),
             73..=75 => (BcFormat::Bc2, 148),
             76..=78 => (BcFormat::Bc3, 148),
+            82 | 83 => (BcFormat::Bc5, 148),
             97..=99 => (BcFormat::Bc7, 148),
             _ => return None,
         },
@@ -825,6 +832,7 @@ mod tests {
     #[test]
     fn keeps_compressed_levels_the_gpu_takes() {
         let all = GpuFormats {
+            rgtc: true,
             s3tc: true,
             bptc: true,
         };
@@ -843,6 +851,7 @@ mod tests {
     #[test]
     fn decodes_what_the_gpu_cant_take() {
         let all = GpuFormats {
+            rgtc: true,
             s3tc: true,
             bptc: true,
         };

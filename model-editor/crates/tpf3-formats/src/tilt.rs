@@ -55,7 +55,7 @@ const PIVOT: &str = "tilt_pivot";
 const BODY: &str = "tilt_body";
 
 /// The lists in `metadata` whose entries sit on a node, and the key that names it.
-const ATTACHED: [(&str, &str, &str); 6] = [
+pub(crate) const ATTACHED: [(&str, &str, &str); 6] = [
     ("seatProvider", "seats", "group"),
     ("transportVehicle", "seats", "group"),
     ("labelList", "labels", "childId"),

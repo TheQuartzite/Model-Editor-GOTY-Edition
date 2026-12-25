@@ -2,7 +2,8 @@
 //! paste it onto this model or another.
 //!
 //! - **Cut or copy**: size the box in the 3D view or by number. What it takes is
-//!   lit up.
+//!   lit up. It can also be deleted, without the clipboard.
+//! - **Shorten**: take a section out along the vehicle and draw its ends together.
 //! - **Paste**: pick a piece from the clipboard, move, turn and scale it. If wanted,
 //!   what is in its place is cut away first, which the 3D view shows.
 //!
@@ -22,6 +23,7 @@ use tpf3_formats::panwell::{self, CutModel, DrawnPart, PartKey};
 use tpf3_formats::parts::{self, leaf, Change};
 use tpf3_formats::path::{Resolved, Scope};
 use tpf3_formats::scene::ModelLocation;
+use tpf3_formats::splice::shorten;
 use tpf3_formats::splice::wall::{self, Section, Wall};
 use tpf3_formats::splice::{self, Choices, Clip, PasteSpec, Reached, Region, Spot, Survey};
 use tpf3_formats::workspace::Workspace;
@@ -34,6 +36,7 @@ use crate::viewport::{Extra, Handle, Pick, SpliceBox, Viewport, WellPreview};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tab {
     Take,
+    Shorten,
     Paste,
     Wall,
 }
@@ -50,6 +53,8 @@ pub enum SpliceEvent {
 enum Foot {
     Copy,
     Cut,
+    Delete,
+    Shorten,
     Paste,
     Wall,
 }
@@ -80,6 +85,18 @@ pub struct SpliceWindow {
     region: Option<Region>,
     choices: Choices,
     survey: Survey,
+    /// The part that was clicked last.
+    clicked: Option<PartKey>,
+
+    // Shorten
+    section: Option<shorten::Section>,
+    /// Which parts to cut through.
+    short_choices: Choices,
+    short_parts: Vec<Reached>,
+    /// Show the vehicle with its ends drawn together.
+    closed: bool,
+    /// Why the section can't be taken out.
+    short_problem: Option<String>,
 
     // Paste
     clips: Vec<Kept>,
@@ -115,7 +132,7 @@ pub struct SpliceWindow {
     wall_height_set: bool,
     /// Which parts give it its outline, where they differ from the usual.
     wall_from: Choices,
-    section: Section,
+    outline: Section,
     /// Why it can't stand where it is.
     wall_problem: Option<String>,
 }
@@ -148,6 +165,12 @@ impl SpliceWindow {
             region: None,
             choices: Choices::new(),
             survey: Survey::default(),
+            clicked: None,
+            section: None,
+            short_choices: Choices::new(),
+            short_parts: Vec::new(),
+            closed: false,
+            short_problem: None,
             clips: Vec::new(),
             clips_rx: Some(rx),
             clip: None,
@@ -179,7 +202,7 @@ impl SpliceWindow {
             wall_placed: false,
             wall_height_set: false,
             wall_from: Choices::new(),
-            section: Section::default(),
+            outline: Section::default(),
             wall_problem: None,
         };
         w.load(ws, mdl);
@@ -309,6 +332,15 @@ impl SpliceWindow {
                 }]);
                 view.splice = Some(take_box(&region, !self.survey.triangles.is_empty()));
             }
+            Tab::Shorten => {
+                if !self.editable {
+                    view.set_well_preview(None);
+                    view.set_extras(&[]);
+                    view.splice = None;
+                    return;
+                }
+                self.update_short(mdl, &m, view, dragging);
+            }
             Tab::Paste => {
                 let Some(clip) = self.clip.clone().filter(|_| self.editable) else {
                     view.set_well_preview(None);
@@ -359,6 +391,59 @@ impl SpliceWindow {
         ctx.request_repaint();
     }
 
+    /// Show the section that goes, or the vehicle without it.
+    fn update_short(&mut self, mdl: &Mdl, m: &CutModel, view: &mut Viewport, dragging: bool) {
+        let list = &m.lods[self.lod];
+        let Some((lo, hi)) = m.bounds(self.lod) else {
+            return;
+        };
+        let section = *self.section.get_or_insert_with(|| {
+            let (middle, half) = ((lo[0] + hi[0]) / 2.0, (hi[0] - lo[0]) / 16.0);
+            shorten::Section {
+                from: cm(middle - half),
+                to: cm(middle + half),
+            }
+        });
+        let seen = shorten::reached(list, &section, &self.short_choices);
+        self.short_parts = seen.parts;
+        self.short_problem = m
+            .lods
+            .iter()
+            .enumerate()
+            .find_map(|(lod, l)| shorten::check(mdl, lod, l, &section).err());
+        if self.closed && self.short_problem.is_none() {
+            view.set_extras(&[]);
+            view.splice = None;
+            self.hole_due = self.slow && dragging;
+            if self.hole_due {
+                return;
+            }
+            let began = std::time::Instant::now();
+            match shorten::joined(mdl, self.lod, list, &section, &self.short_choices) {
+                Ok(j) => {
+                    let lod = self.lod;
+                    view.set_well_preview(Some(drawn_together(lod, list, &j)));
+                }
+                Err(e) => self.short_problem = Some(e),
+            }
+            self.slow = began.elapsed().as_millis() > 40;
+            return;
+        }
+        view.set_well_preview(None);
+        view.set_extras(&[Extra {
+            triangles: seen.triangles,
+            color: theme::p().warn,
+            alpha: 0.75,
+        }]);
+        let r = Region {
+            lo: [section.from, lo[1] - 0.1, lo[2] - 0.1],
+            hi: [section.to, hi[1] + 0.1, hi[2] + 0.1],
+        };
+        let mut shown = take_box(&r, self.short_problem.is_none());
+        shown.handles.truncate(2);
+        view.splice = Some(shown);
+    }
+
     /// Work the wall out where it stands, and show it.
     fn update_wall(&mut self, mdl: &Mdl, m: &CutModel, view: &mut Viewport) {
         let list = &m.lods[self.lod];
@@ -370,15 +455,15 @@ impl SpliceWindow {
             self.wall.x = cm(joins.last().copied().or(ahead).unwrap_or(0.0));
             self.wall_placed = true;
         }
-        self.section = wall::section(mdl, self.lod, list, self.wall.x, &self.wall_from);
+        self.outline = wall::section(mdl, self.lod, list, self.wall.x, &self.wall_from);
         if let Some((lo, hi)) = self
-            .section
+            .outline
             .usual_height()
             .filter(|_| !self.wall_height_set)
         {
             (self.wall.bottom, self.wall.top) = (cm(lo), cm(hi));
         }
-        let triangles = match wall::surface(&self.section, &self.wall) {
+        let triangles = match wall::surface(&self.outline, &self.wall) {
             Ok(t) => {
                 self.wall_problem = None;
                 t
@@ -448,6 +533,14 @@ impl SpliceWindow {
         let axis = handle / 2 % 3;
         match self.tab {
             Tab::Wall => self.wall.x = cm(self.wall.x + by),
+            Tab::Shorten => {
+                let Some(s) = &mut self.section else { return };
+                if handle == 0 {
+                    s.from = cm(s.from - by).min(s.to - 0.01);
+                } else {
+                    s.to = cm(s.to + by).max(s.from + 0.01);
+                }
+            }
             Tab::Take => {
                 let Some(r) = &mut self.region else { return };
                 // The handles go -x, +x, -y, … and each slides outwards.
@@ -503,6 +596,15 @@ impl SpliceWindow {
             self.wall.x = cm(f64::from(p.point[0]));
             return;
         }
+        if self.tab == Tab::Shorten {
+            // With the ends drawn together, a click isn't where it seems to be.
+            if let Some(s) = self.section.as_mut().filter(|_| !self.closed) {
+                let half = s.length() / 2.0;
+                let x = f64::from(p.point[0]);
+                (s.from, s.to) = (cm(x - half), cm(x + half));
+            }
+            return;
+        }
         if self.tab == Tab::Paste {
             let Some(clip) = &self.clip else { return };
             // Rest the piece's box on the surface that was clicked.
@@ -523,6 +625,13 @@ impl SpliceWindow {
         let Some((lo, hi)) = m.bounds(self.lod) else {
             return;
         };
+        self.clicked = m.lods[self.lod]
+            .iter()
+            .find(|n| n.node == part.node)
+            .map(|n| n.key(part.submesh));
+        if let Some(k) = &self.clicked {
+            self.choices.insert(k.clone(), true);
+        }
         let ids = parts::loose_pieces(&part.positions);
         let id = ids[p.triangle];
         let points: Vec<[f64; 3]> = part
@@ -578,8 +687,8 @@ impl SpliceWindow {
                 open = panel_title(ui, ToolIcon::Scissors, "Model Splicer");
                 clear_of_scroll_bar(ui);
                 ui.add_space(4.0);
-                let names = ["Cut or copy", "Paste", "Wall"];
-                let tabs = [Tab::Take, Tab::Paste, Tab::Wall];
+                let names = ["Cut or copy", "Shorten", "Paste", "Wall"];
+                let tabs = [Tab::Take, Tab::Shorten, Tab::Paste, Tab::Wall];
                 let now = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
                 if let Some(i) = theme::segments(ui, "tabs", &names, now) {
                     self.go_to(tabs[i]);
@@ -604,6 +713,7 @@ impl SpliceWindow {
                         }
                         match self.tab {
                             Tab::Take => self.take_ui(ui),
+                            Tab::Shorten => self.short_ui(ui),
                             Tab::Paste => self.paste_ui(ui, mdl),
                             Tab::Wall => self.wall_ui(ui),
                         }
@@ -620,6 +730,17 @@ impl SpliceWindow {
                     change = self.cut(ws, mdl);
                 }
             }
+            Some(Foot::Delete) => {
+                change = self.cut(ws, mdl).map(|c| {
+                    c.map(|c| Change {
+                        what: c
+                            .what
+                            .replacen("Cut a piece out of", "Deleted a piece of", 1),
+                        ..c
+                    })
+                });
+            }
+            Some(Foot::Shorten) => change = self.shorten(ws, mdl),
             Some(Foot::Paste) => change = self.paste(ws, mdl),
             Some(Foot::Wall) => change = self.add_wall(ws, mdl),
             None => {}
@@ -649,6 +770,11 @@ impl SpliceWindow {
                             self.go_to(Tab::Wall);
                         }
                         Some(Foot::Paste | Foot::Wall) => self.go_to(Tab::Take),
+                        // The next one would start from the shorter vehicle.
+                        Some(Foot::Shorten) => {
+                            self.closed = false;
+                            self.section = None;
+                        }
                         _ => {}
                     }
                     return SpliceEvent::Written(done);
@@ -701,22 +827,48 @@ impl SpliceWindow {
             Tab::Take => {
                 let any = ready && !self.survey.triangles.is_empty();
                 let mut out = None;
-                if theme::wide_primary(ui, "Copy", any)
-                    .on_hover_text("Puts the piece in the clipboard. The model stays as it is.")
-                    .clicked()
-                {
-                    out = Some(Foot::Copy);
-                }
-                if theme::wide_primary(ui, "Cut", any && self.editable)
-                    .on_hover_text("Puts the piece in the clipboard and takes it out of the model. The original meshes stay as they are: the cut ones are new files in this mod.")
-                    .clicked()
-                {
-                    out = Some(Foot::Cut);
-                }
+                let buttons = [
+                    (
+                        "Copy",
+                        Foot::Copy,
+                        any,
+                        "Puts the piece in the clipboard. The model stays as it is.",
+                    ),
+                    (
+                        "Cut",
+                        Foot::Cut,
+                        any && self.editable,
+                        "Puts the piece in the clipboard and takes it out of the model. The original meshes stay as they are: the cut ones are new files in this mod.",
+                    ),
+                    (
+                        "Delete",
+                        Foot::Delete,
+                        any && self.editable,
+                        "Takes the piece out of the model and leaves the clipboard as it is. The original meshes stay as they are: the cut ones are new files in this mod.",
+                    ),
+                ];
+                ui.columns(buttons.len(), |ui| {
+                    for (ui, (name, foot, on, hint)) in ui.iter_mut().zip(buttons) {
+                        if theme::wide_primary(ui, name, on)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            out = Some(foot);
+                        }
+                    }
+                });
                 if !self.editable {
                     dim(ui, "This model is in the game's files, the Mod Hub or no mod at all, so it can only be copied from.");
                 }
                 out
+            }
+            Tab::Shorten => {
+                let ok = ready && self.editable && self.short_problem.is_none();
+                let by = self.section.map_or(0.0, |s| s.length());
+                theme::wide_primary(ui, format!("Shorten by {by:.2} m"), ok)
+                    .on_hover_text("Takes the section out of every LOD and closes the gap. The original meshes stay as they are: the cut ones are new files in this mod.")
+                    .clicked()
+                    .then_some(Foot::Shorten)
             }
             Tab::Paste => {
                 let clip = self.clip.as_ref()?;
@@ -740,6 +892,88 @@ impl SpliceWindow {
                     .then_some(Foot::Wall)
             }
         }
+    }
+
+    // ----- Shorten -----
+
+    fn short_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.editable {
+            ui.colored_label(theme::p().warn, "This model can't be changed where it is. Copy it to your staging area first (Copy to edit, or the Livery Wizard), then shorten the copy.");
+            return;
+        }
+        dim(ui, "Takes a section out along the vehicle and draws its two ends together until they meet. The middle of the vehicle stays where it is.");
+        step(ui, "1  Choose the section to take out");
+        dim(ui, "Drag its square handles in the 3D view, or click the body to bring it there. Sections of the same shape at both ends join best, such as from one window to the next.");
+        let bounds = self.model.as_ref().and_then(|m| m.bounds(self.lod));
+        if let Some(s) = &mut self.section {
+            self.dirty |= form_row(
+                ui,
+                "Along",
+                "Back and front end of the section. + is towards the front of the vehicle.",
+                |ui| {
+                    numbers(
+                        ui,
+                        &mut [
+                            ("from  ", &mut s.from, 0.01, -200.0..=200.0, " m"),
+                            ("to  ", &mut s.to, 0.01, -200.0..=200.0, " m"),
+                        ],
+                    )
+                },
+            );
+            s.to = s.to.max(s.from + 0.01);
+            if let Some((lo, hi)) = bounds {
+                let long = hi[0] - lo[0];
+                ui.label(format!(
+                    "{long:.2} m long now, {:.2} m afterwards",
+                    long - s.length()
+                ));
+            }
+        }
+        if ui
+            .checkbox(&mut self.closed, "Show it closed up")
+            .on_hover_text("The 3D view shows the vehicle as it will be. Labels and lights move when it is written.")
+            .changed()
+        {
+            self.dirty = true;
+        }
+        if let Some(e) = &self.short_problem {
+            ui.colored_label(theme::p().warn, format!("Not here: {e}."));
+        }
+        step(ui, "2  Tick the parts to cut through");
+        dim(
+            ui,
+            "Parts that aren't ticked stay whole and go with the end they are nearest to.",
+        );
+        let changed = tick_buttons(ui, &self.short_parts, &mut self.short_choices, None);
+        if part_list(
+            ui,
+            "short-parts",
+            &self.short_parts,
+            &mut self.short_choices,
+        ) || changed
+        {
+            self.dirty = true;
+        }
+        step(ui, "What moves along");
+        dim(ui, "Bogies, wheels, doors, lights, labels, seats, smoke, cameras, cargo, the collider and the bounding box. Lights, labels and seats inside the section are taken out; smoke goes to the join.");
+        dim(ui, "Not changed: weight, capacity, power and price (see Model details), and the textures, so stripes and lettering that ran across the section may not line up.");
+    }
+
+    fn shorten(&self, ws: &Workspace, mdl: &Mdl) -> Option<Result<Change, String>> {
+        let (m, section) = (self.model.as_ref()?, self.section.as_ref()?);
+        crashlog::action(format!(
+            "splicer: shorten {} by {section:?}",
+            self.file.display()
+        ));
+        Some(shorten::shorten(
+            ws,
+            &self.file,
+            &self.at,
+            mdl,
+            m,
+            section,
+            &self.short_choices,
+        ))
     }
 
     // ----- Wall -----
@@ -818,7 +1052,7 @@ impl SpliceWindow {
             |ui| ui.color_edit_button_srgb(&mut w.colour),
         );
         step(ui, "3  Tick the parts that give it its shape");
-        if part_list(ui, "wall-parts", &self.section.parts, &mut self.wall_from) {
+        if part_list(ui, "wall-parts", &self.outline.parts, &mut self.wall_from) {
             self.dirty = true;
         }
         if let Some(e) = &self.wall_problem {
@@ -858,7 +1092,7 @@ impl SpliceWindow {
 
     fn take_ui(&mut self, ui: &mut egui::Ui) {
         step(ui, "1  Put the box round the piece");
-        dim(ui, "Drag the box's square handles in the 3D view. Click a part to put the box round it. What it takes is lit up.");
+        dim(ui, "Drag the box's square handles in the 3D view. Click a part, such as a coupler or a gangway, to put the box round it. What it takes is lit up.");
         let bounds = self.model.as_ref().and_then(|m| m.bounds(self.lod));
         ui.horizontal(|ui| {
             theme::button_group(ui, |ui| {
@@ -871,6 +1105,7 @@ impl SpliceWindow {
                 for (i, name) in ["Front", "Middle", "Back", "Everything"].iter().enumerate() {
                     if theme::button(ui, *name).on_hover_text(hints[i]).clicked() {
                         self.region = bounds.map(|b| preset(b, i));
+                        self.choices.clear();
                         self.dirty = true;
                     }
                 }
@@ -908,8 +1143,14 @@ impl SpliceWindow {
         step(ui, "2  Tick the parts to take");
         if self.survey.parts.is_empty() {
             dim(ui, "The box holds nothing.");
+        } else if self.clicked.is_some()
+            && self.survey.parts.iter().filter(|p| p.ticked).count() > 1
+        {
+            dim(ui, "The box also reaches the parts around the one you clicked. Untick them to leave them as they are.");
         }
-        if part_list(ui, "take-parts", &self.survey.parts, &mut self.choices) {
+        let clicked = self.clicked.as_ref();
+        let changed = tick_buttons(ui, &self.survey.parts, &mut self.choices, clicked);
+        if part_list(ui, "take-parts", &self.survey.parts, &mut self.choices) || changed {
             self.dirty = true;
         }
         if self.survey.parts.iter().any(|p| !p.whole) {
@@ -1351,6 +1592,69 @@ fn paste_box(clip: &Clip, spot: &Spot, hole: &splice::Placed, cut_out: bool) -> 
         ok: true,
         handles,
     }
+}
+
+/// The LOD on screen with a section taken out and its ends drawn together.
+fn drawn_together(lod: usize, list: &[panwell::NodeMesh], j: &shorten::Joined) -> WellPreview {
+    let mut parts = Vec::new();
+    for (i, n) in list.iter().enumerate() {
+        let changed = j.meshes.iter().find(|m| m.0 == i).map(|m| &m.1);
+        let by = j.shift[n.node] as f32;
+        if changed.is_none() && by == 0.0 && !j.gone[n.node] {
+            continue;
+        }
+        for s in 0..n.raw.submeshes.len() {
+            let mut d = DrawnPart::default();
+            if !j.gone[n.node] {
+                d = panwell::drawn(n, changed.unwrap_or(&n.raw), s);
+                d.positions.iter_mut().for_each(|p| p[0] += by);
+            }
+            parts.push((n.node, s, d));
+        }
+    }
+    WellPreview {
+        lod,
+        parts,
+        own: None,
+    }
+}
+
+/// Buttons that tick every part of a list, none, or only the one that was clicked in
+/// the 3D view. True if one was used.
+fn tick_buttons(
+    ui: &mut egui::Ui,
+    list: &[Reached],
+    choices: &mut Choices,
+    clicked: Option<&PartKey>,
+) -> bool {
+    if list.len() < 2 {
+        return false;
+    }
+    let mut set: Option<Vec<bool>> = None;
+    let all = |on: bool| Some(vec![on; list.len()]);
+    ui.horizontal(|ui| {
+        theme::button_group(ui, |ui| {
+            if theme::button(ui, "All").clicked() {
+                set = all(true);
+            }
+            if theme::button(ui, "None").clicked() {
+                set = all(false);
+            }
+            if let Some(k) = clicked.filter(|k| list.iter().any(|p| p.key == **k)) {
+                if theme::button(ui, "Only the one I clicked")
+                    .on_hover_text(format!("Ticks {} and unticks the others", k.0))
+                    .clicked()
+                {
+                    set = Some(list.iter().map(|p| p.key == *k).collect());
+                }
+            }
+        });
+    });
+    let Some(set) = set else { return false };
+    for (p, on) in list.iter().zip(set) {
+        choices.insert(p.key.clone(), on);
+    }
+    true
 }
 
 /// Tickable parts the box reaches. True if one was ticked or unticked.

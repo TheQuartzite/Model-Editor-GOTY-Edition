@@ -1,6 +1,6 @@
 #!/bin/sh
 # AppImage entry point. Runs @MAIN_BIN@ from inside the mounted image.
-# Run the AppImage with a tool name (e.g. `./TPF3-Model-Editor.AppImage tpf3me
+# Run the AppImage with a tool name (e.g. `./Modular-Creation-Engine.AppImage tpf3me
 # check mymod`) to start one of the other bundled binaries instead.
 HERE="$(dirname "$(readlink -f "$0")")"
 case "${1:-}" in

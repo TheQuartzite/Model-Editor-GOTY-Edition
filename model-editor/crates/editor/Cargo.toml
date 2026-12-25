@@ -1,6 +1,6 @@
 [package]
 name = "tpf3-model-editor"
-description = "TPF3 model editor window: Livery Wizard, model tree, problems list"
+description = "Modular Creation Engine (MCE) window: Livery Wizard, model tree, problems list"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ path = "src/main.rs"
 tpf3-formats = { path = "../tpf3-formats", features = ["port"] }
 bug-report = { path = "../../../shared/bug-report" }
 changelog = { path = "../../../shared/changelog", features = ["ui"] }
+discord = { path = "../../../shared/discord" }
 crashlog = { path = "../../../shared/crashlog" }
 blueprint = { path = "../../../shared/blueprint" }
 platform = { path = "../../../shared/platform" }

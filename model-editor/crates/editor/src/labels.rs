@@ -12,8 +12,9 @@
 //! - `alignment` LEFT / CENTER / RIGHT, `verticalAlignment` BOTTOM / CENTER / TOP.
 //! - `fitting`: NONE lets text run past the edge, CUT stops it at the edge,
 //!   SCALE squeezes it sideways until it fits.
-//! - `filter`: NUMBER keeps only digits; CUSTOM runs `params.expr` (a regular
-//!   expression) and puts `params.replace` in its place.
+//! - `filter`: NUMBER keeps only digits; CUSTOM looks for `params.expr` (a regular
+//!   expression) and shows `params.replace`, filled in from the match, instead of
+//!   the whole text. Without a match the label is empty.
 //! - Fonts: the game ships Lato (and Noto); the preview always uses Lato.
 
 use ab_glyph::{Font, FontRef, PxScale, PxScaleFont, ScaleFont};
@@ -46,7 +47,8 @@ pub struct LabelTexts {
 impl Default for LabelTexts {
     fn default() -> Self {
         LabelTexts {
-            line_name: "12".into(),
+            // Letters and digits, as many buses have a label for each.
+            line_name: "N12".into(),
             next_stop: "Central Station".into(),
             station_name: "Market Square".into(),
             name: "Vehicle 1".into(),
@@ -113,7 +115,11 @@ pub fn apply_filter(l: &Label, text: &str) -> String {
                     _ => out.push(c),
                 }
             }
-            re.replace(text, out.as_str()).into_owned()
+            let mut shown = String::new();
+            if let Some(found) = re.captures(text) {
+                found.expand(&out, &mut shown);
+            }
+            shown
         }
         _ => text.to_string(),
     }
@@ -379,6 +385,27 @@ mod tests {
         assert_eq!(apply_filter(&l, "Central Station"), "Central!");
         l.filter_expr = Some("(".into());
         assert_eq!(apply_filter(&l, "Same"), "Same");
+    }
+
+    /// The filters of a TPF2 bus: the line's letters on one label, its number on
+    /// another.
+    #[test]
+    fn a_letters_filter_leaves_the_number_out() {
+        let mut l = label("SCALE", 0);
+        l.filter = "CUSTOM".into();
+        l.filter_expr = Some("([a-zA-Z-]*)".into());
+        l.filter_replace = Some(r"\1".into());
+        assert_eq!(apply_filter(&l, "N12"), "N");
+        assert_eq!(apply_filter(&l, "Eastgate 12"), "Eastgate");
+        assert_eq!(apply_filter(&l, "12"), "");
+        l.kind = "LINE_NAME".into();
+        assert_eq!(LabelTexts::default().text_for(&l), "N");
+
+        // Nothing is shown without a match; \0 is the whole match.
+        l.filter_expr = Some("[[:alpha:]]+".into());
+        l.filter_replace = Some(r"<\0>".into());
+        assert_eq!(apply_filter(&l, "12"), "");
+        assert_eq!(apply_filter(&l, "12 North"), "<North>");
     }
 
     #[test]

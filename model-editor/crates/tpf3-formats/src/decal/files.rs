@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::art::{self, Art};
-use super::geom::{self, Mask, Piece, Rect, Tri, V3};
+use super::geom::{self, Cover, Mask, Piece, Tri, V3};
 use super::plate;
 use super::test_sheet::Look;
 use super::Decal;
@@ -493,7 +493,7 @@ pub fn save(
     let [mtl, alb, mga] = material_files(dir, &stem);
     let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
     let text = format!(
-        "{}-- Made by the TPF3 model editor's Decals window, which reads its settings from the line below.\n{MARK}{json}\n",
+        "{}-- Made by Modular Creation Engine's Decals window, which reads its settings from the line below.\n{MARK}{json}\n",
         material_text(
             &stem,
             match d.plate {
@@ -531,7 +531,7 @@ pub fn save(
 /// One decal to lay onto the model.
 pub(super) struct Item<'a> {
     pub decal: &'a Decal,
-    pub cover: Vec<Rect>,
+    pub cover: Cover,
     /// Its node and mesh files start with this.
     pub stem: String,
     /// As the `.mdl` writes it.

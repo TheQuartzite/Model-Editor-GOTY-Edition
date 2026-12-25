@@ -1,6 +1,7 @@
-# TPF3 model editor
+# Modular Creation Engine
 
-A model editor for Transport Fever 3 reskins, for Linux (Bazzite, Wayland) and Windows.
+Modular Creation Engine (MCE) is a model editor for Transport Fever 3 reskins, for Linux
+(Bazzite, Wayland) and Windows.
 It repaints vehicles, previews them in 3D, edits the values and parts of their models,
 and checks mods for problems. TPF3's official Model Editor stays installed alongside;
 nothing here replaces or touches it.
@@ -22,12 +23,22 @@ entry at the AppImage you ran, so an update that renames the file keeps working.
 AppImageLauncher) already added the AppImage, the editor sees that and leaves it
 alone.
 
-The editor was called TF3 Model Editor up to 0.5.36. Its settings, crash log, backup
-and cache folders are renamed from `tf3-model-editor` to `tpf3-model-editor` the first
-time 0.5.37 or later starts. The app id (`io.github.thequartzite.TF3ModelEditor`) keeps
-the old name: menu entries, pinned icons and Flatpak installs are tied to it. Releases
-also carry the same files under the old `TF3-Model-Editor` name, because older copies
-look for it when they update.
+### Earlier names
+
+MCE was called TF3 Model Editor up to 0.5.36 and TPF3 Model Editor up to 7.0.4. The name
+you see has changed; what other things depend on has not:
+
+- Settings, crash logs, backups, the Model Splicer's clipboard and the cache stay in the
+  folders named `tpf3-model-editor`. (0.5.37 and later rename them from
+  `tf3-model-editor` the first time they start.)
+- The program is still `tpf3-model-editor`, and the command line tool `tpf3me`.
+- The app id is still `io.github.thequartzite.TF3ModelEditor`: menu entries, pinned
+  icons and Flatpak installs are tied to it.
+- Release tags still start with `model-editor-v`, and each release also has its files
+  under both old names, because older copies look for those when they update
+  (`packaging/old-names.sh`).
+- An update replaces the file you have and keeps its name, so a copy named
+  `TPF3-Model-Editor…` stays named that. You can rename it yourself.
 
 The icon is `flatpak/io.github.thequartzite.TF3ModelEditor.svg`. After changing it,
 re-render the PNG sizes with
@@ -52,7 +63,7 @@ To run without Flatpak: `cargo run --release -p tpf3-model-editor`.
 
 ## Windows
 
-Download `TPF3-Model-Editor.exe` from the Releases page and run it; see the
+Download `Modular-Creation-Engine.exe` from the Releases page and run it; see the
 [main README](../README.md#download) for the first start. Differences from Linux:
 
 - Settings are in `%APPDATA%\tpf3-model-editor`; crash logs, backups, autosaves and
@@ -60,7 +71,7 @@ Download `TPF3-Model-Editor.exe` from the Releases page and run it; see the
 - The game is found in every Steam library, and where GOG and Epic install by default.
 - For **Art app command** in Settings, **Browse…** picks the program, e.g. `Malen.org.exe`.
 - An update can't overwrite the running program, so the old one waits as
-  `TPF3-Model-Editor.exe.old` until the next start.
+  `Modular-Creation-Engine.exe.old` until the next start.
 - The `tpf3me` command line tool isn't in the download; build it with
   `cargo build --release -p tpf3me`.
 
@@ -372,8 +383,29 @@ drop the pixels their alpha switches off.
   yet; if a livery appears mirrored top to bottom, tick this and report it so the
   default can be fixed.
 
-Lighting is a plain sun-and-sky shade plus the model's light sources. Normal maps, metal
-and gloss don't affect it yet. Company colour, dirt and rust show when they are turned on in
+#### Reflections and roughness
+
+With **Reflections** ticked (it is from the start), the Lit view shows how shiny, rough or
+metallic each surface is:
+
+- **Metal, gloss and AO** come from `map_metal_gloss_ao`. The glossier a surface, the
+  sharper it reflects. A material with `map_albedo_gloss` instead takes its gloss from
+  there, and one with neither counts as half-shiny paint.
+- **Bumps** come from `map_normal`, as strong as `normal_scale` says.
+- **`albedo_scale`** and **`alpha_scale`** change the colour and how see-through a material
+  is, also with Reflections off.
+- **The surroundings** are a made-up landscape: sky with clouds, trees and hills on the
+  horizon, grass and ballast. A model doesn't reflect itself or the vehicles near it. The
+  sun's highlight follows the sun when you move it (Ctrl + left-drag).
+
+![Reflections on paint, metal and glass](docs/screenshots/reflections.png)
+
+The game's own light, sky and exposure aren't documented, so compare finishes with each
+other here and check the final one in the game. A material with `isLegacyMaterial = true` is
+drawn like any other, because how the game converts it isn't documented either. The Icon
+Maker's pictures keep the plain light, which is matched to the official editor's.
+
+With Reflections off, lighting is a plain sun-and-sky shade plus the model's light sources. Company colour, dirt and rust show when they are turned on in
 *Options › Config*; otherwise the preview shows the base colour as painted.
 
 `tpf3me scene path/to/model.mdl [--lod N]` prints the same assembly as text (parts,
@@ -425,16 +457,18 @@ Not covered: bones and skinned meshes, shape keys, and draft animals.
 
 ## Porting TPF1 and TPF2 mods
 
-**File › Port a mod…** (Ctrl+Shift+Y, or `--port=old_mod.zip`) turns the locomotives,
-coaches, wagons and train sets of a mod for TPF1 or TPF2 into a new TPF3 mod in your
+**File › Port a mod…** (Ctrl+Shift+Y, or `--port=old_mod.zip`) turns the trains,
+trams, buses, trucks, planes and ships of a mod for TPF1 or TPF2 into a new TPF3 mod in your
 staging area. It reads the mod's folder or a ZIP of it, and never changes the old mod.
 
 ![The Port a mod window](docs/screenshots/port-a-mod.png)
 
 - **What comes along:** models in both of the old layouts, their meshes, materials,
   textures, animations, seats, cameras, labels, smoke, visible loads, sound sets, names in
-  every language, and the menu groups. Head and tail lights that switch with the direction
-  use TPF3's own animations for it.
+  every language, and the menu groups. Head and tail lights that switch with the direction,
+  brake lights and indicators use TPF3's own animations for it. Propellers, paddles,
+  rudders, ailerons, elevators, flaps and landing, beacon and strobe lights get animations
+  that do what the old settings said.
 - **What changes:** every file gets a plain lower-case name in one folder. TGA textures,
   and DDS textures in a format TPF3 doesn't take, become DDS. Speeds, weights and ages are
   worked out in TPF3's units, and cargo types become TPF3's.
@@ -442,13 +476,16 @@ staging area. It reads the mod's folder or a ZIP of it, and never changes the ol
   once, and copies of the game's dirt and rust textures are replaced by the game's own.
   Both can be switched off.
 - **Sounds:** a mod's own sound set is converted. For one that can't be, or that isn't in
-  the mod, choose one of the game's.
+  the mod, choose one of the game's. Set the game folder in Settings to choose from all of
+  them: without it only the sets known by name are offered, and none for planes and ships.
 - **Afterwards** the first vehicle opens in the 3D preview, and a list says what still
   needs a hand, with a button for the tool that does it.
 
 ![A ported locomotive and the list of what is left to do](docs/screenshots/port-report.png)
 
-Not covered: road vehicles, trams, ships, aircraft, constructions and scripts. Parts that a
+Not covered: private cars, constructions, assets and scripts. Flags on ships don't wave.
+Which way rudders, ailerons, elevators and flaps turn, and which side a tram's indicators
+are on, isn't certain, so look at them in the game. Parts that a
 mod borrowed from the old game or from another mod are left out and listed. The menu
 pictures have to be made anew with the Icon Maker.
 
@@ -493,6 +530,7 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 **Tools › Model Splicer** (Ctrl+Shift+X, or `--splice` on the command line) cuts or
 copies a piece of the open model and pastes it elsewhere on it, or onto another model.
+It also deletes pieces, and makes a vehicle shorter.
 A model that can't be edited where it is can still be copied from.
 
 ![A cab from another locomotive being placed](docs/screenshots/model-splicer.png)
@@ -505,8 +543,31 @@ A model that can't be edited where it is can still be copied from.
 - **Tick the parts to take.** Parts that reach out of the box are cut through at it, and
   are open there. Parts wholly inside come along as they are, with their animations and
   lights.
+  *Only the one I clicked* leaves out what is around a coupler or a gangway.
 - **Copy** or **Cut** puts the piece in the clipboard, with every LOD. Pieces stay there
   after the app is closed (`~/.local/state/tpf3-model-editor/clipboard/`).
+- **Delete** takes the piece out of the model and leaves the clipboard as it is.
+
+**Shorten**
+
+Takes a section out along the vehicle and draws its two ends together until they meet, in
+every LOD (`--splice-shorten`). Both ends move by half of it, so the middle stays put.
+
+![A section of a locomotive about to be taken out](docs/screenshots/model-splicer-shorten.png)
+
+- **Choose the section** with its two handles, with a click on the body, or by number. The
+  panel says how long the vehicle is now and will be. Ends of the same shape join best,
+  such as from one window to the next. A section with a bogie or wheel in it is refused.
+- **Show it closed up** shows the vehicle at its new length before anything is written.
+- **Tick the parts to cut through.** The others stay whole and go with the end they are
+  nearest to.
+- **What moves along:** bogies, wheels, doors and other parts, light sources, labels, seats,
+  smoke, cameras, cargo, entrances, the collider and the bounding box. Light sources,
+  labels and seats in the section are taken out. Smoke, cameras and cargo slots in it go to
+  the join, and a note says so.
+- **What doesn't change:** weight, capacity, power and price, which are in Model details; and
+  the textures, so stripes and lettering that ran across the section may not line up. Cargo
+  lanes, and colliders that aren't a box or points, are left as they are, with a note.
 
 **Paste**
 
@@ -708,6 +769,13 @@ problem's file opens that model. Selecting a material shows its textures by plai
 name. Select one and press Ctrl+E to open it in your art app (set the command in
 Settings).
 
+### Discord
+
+*Settings › Discord* can show MCE on your Discord profile. It is off until you switch it
+on, and then you choose what is shown: what you're doing, the names of the file and mod
+(off until you tick it), the time, and a button to the GitHub page. MCE talks only to the
+Discord on the same computer.
+
 ### Embellishments
 
 *Settings › Embellishments* has a switch for every animation. Changes show at once
@@ -766,9 +834,20 @@ model and cut to the shape of the surface underneath, live as you move it.
   (a bodyside carrying on over a doorway, say) are looked through. The panel lists
   the parts it sticks to after **On:**.
 
+To put the same decal in more places:
+
+- **Copy here** saves a copy where the decal is now and keeps it in hand for the next
+  spot. A saved decal you opened with **Change…** stays where it was. **Done** ends it.
+- **Duplicate** saves the decal and goes on with a second one beside it, with the same
+  settings.
+- Both are also in the list of saved decals. There **Copy here** puts the copy in the
+  middle of the view, so look at the new spot first.
+
+Every copy is a decal of its own, with its own files, and can be changed or removed alone.
+
 **Save to the model** writes a thin mesh per LOD, a material and two textures
 (`decal_<name>…`) into the mod and adds them to the `.mdl`. Saved decals are listed in the
-panel, where **Change…** and **Remove** work on them later, and **Undo** takes the
+panel, where **Change…**, **Duplicate**, **Copy here** and **Remove** work on them later, and **Undo** takes the
 last step back. Models outside your own mods can't be changed: copy them first.
 
 #### Decal sheets
@@ -815,6 +894,19 @@ light parts stand out. **Stands out** switches that to the dark parts or to noth
 
 Plates are real geometry in a solid `PHYSICAL` material.
 
+#### The meshes
+
+Decals and plates hold triangles only, with no many-sided faces and no corners halfway
+along a neighbour's edge. What lies in one plane is joined first, so the model's own
+triangles underneath leave no cuts, and a picture that isn't square is cut along its
+outline. A plate's raised parts are cut out of its face and share their corners with it,
+and each wall is made of four-cornered pieces, two triangles each. Flat faces get
+only the few extra corners that keep splinters away; most triangles go into the outlines. Decals and plates from
+before 7.1.0 keep their old mesh until you save them again (**Change…**, then **Save to
+the model**).
+
+![The triangles of a nameplate and a plaque, before and after 7.1.0](docs/screenshots/decal-mesh.png)
+
 ![A nameplate with raised letters](docs/screenshots/nameplate.png)
 
 Decals saved by 0.5.19 or earlier don't show in the game: save them again
@@ -847,10 +939,16 @@ upside down, tick **Store the texture upside down**.
   the parts you tick, in every LOD. This is also how to change a material that belongs to
   the game or another mod: make a copy.
 - **Textures** lists the slots of the type. **Choose…** opens the texture browser;
-  **Plain one** makes a new texture in a neutral colour.
-- **Settings** covers the parameters in the docs: transparency, lighting, two-sided,
-  recolouring, dirt and rust, overlays, window light, glow, tint, layering, fading and
-  moving textures. Anything else in the file is kept as it is.
+  **Plain one** makes a new texture in a neutral colour. The round arrow puts back
+  the saved one.
+- **Settings** has the same list, names and order as the game's own Materials Editor:
+  albedo scale, alpha scale, alpha test, colour blend, dirt/rust and so on.
+  **Albedo scale** has a slider and a number for each of red, green and blue, and
+  **Lock values** keeps the three the same. Its sliders go to 2, as in the game; type a
+  higher number in the box. The round arrow takes a setting out of the file, so the game uses its own
+  values. Anything else in the file is kept as it is.
+- **Template** under alpha test, dirt/rust and light receiver fills in the values that
+  the game's editor offers there, such as Interior / Exterior Glass.
 
 Nothing is written until you save, and Undo is in the status bar.
 
@@ -963,8 +1061,7 @@ and save at once:
   copies the model to `<name>_group.mdl`, sets the copy to never be sold
   (`multipleUnitOnly = true`, no `groupFileName`) and points this model at it.
 
-Every save backs the old file up first. Material templates (dirt/rust,
-interior/exterior) aren't in yet: the docs don't say what they set.
+Every save backs the old file up first.
 
 Options → Rendering also has **axle, wheel, bogie, fake bogie, cargo bay and cargo
 slot** locators, **Tangents** and a 1.8 m **Reference figure**; Config has **colour

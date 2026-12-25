@@ -15,6 +15,7 @@ bug-report = { path = "../shared/bug-report" }
 changelog = { path = "../shared/changelog", features = ["ui"] }
 bytemuck = { version = "1", features = ["derive"] }
 crashlog = { path = "../shared/crashlog" }
+discord = { path = "../shared/discord" }
 desktop-entry = { path = "../shared/desktop-entry" }
 platform = { path = "../shared/platform" }
 updater = { path = "../shared/updater", features = ["ui"] }

@@ -10,6 +10,7 @@ characters. The version at the top must be the app's own: a test checks it.
 ## 7.1.0 (2026-12-25)
 
 - **Changed · Updates · The model editor has a new name.** TPF3 Model Editor is now called Modular Creation Engine, or MCE for short. Malen lists the same mods and folders as before.
+- **New · Discord · Show Malen on your profile.** Off until you switch it on in File › Settings. Shows what you are doing; file and mod names only if you tick them.
 
 ## 7.0.4 (2026-12-25)
 

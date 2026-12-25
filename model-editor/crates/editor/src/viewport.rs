@@ -870,7 +870,8 @@ impl Viewport {
         for (i, h) in b.handles.iter().enumerate() {
             let Some(p) = spot(h.at) else { continue };
             let hot = hot == Some(i);
-            let ink = if hot { theme::p().text } else { colour };
+            // Not the box's colour: the piece is tinted with it.
+            let ink = if hot { colour } else { theme::p().text };
             let edge = egui::Stroke::new(1.0, theme::p().viewport);
             if let Some(from) = h.from {
                 line(from, h.at, 2.5);

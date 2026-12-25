@@ -491,6 +491,46 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 ![The Icon Maker](docs/screenshots/icons.png)
 
+## Model Splicer
+
+**Tools › Model Splicer** (Ctrl+Shift+X, or `--splice` on the command line) cuts or
+copies a piece of the open model and pastes it elsewhere on it, or onto another model.
+A model that can't be edited where it is can still be copied from.
+
+![A cab from another locomotive being placed](docs/screenshots/model-splicer.png)
+
+**Cut or copy**
+
+- **Put the box round the piece.** Drag its square handles, click a part to put it round
+  that part, or type the numbers. *Front*, *Middle*, *Back* and *Everything* are starting
+  points. What the box takes is lit up.
+- **Tick the parts to take.** Parts that reach out of the box are cut through at it, and
+  are open there. Parts wholly inside come along as they are, with their animations and
+  lights.
+- **Copy** or **Cut** puts the piece in the clipboard, with every LOD. Pieces stay there
+  after the app is closed (`~/.local/state/tpf3-model-editor/clipboard/`).
+
+**Paste**
+
+- **Place it** by dragging the arrows, clicking a surface or typing. *Size* scales it,
+  as a whole or in length, width and height. *Other end* moves it to the other end of
+  the vehicle, facing the other way; lights that follow the driving direction are
+  switched to match. An open end snaps to the end of the model when it is within 6 cm.
+- **Cut out what is in its place** takes away what the piece replaces, and the 3D view
+  shows the hole while you place it. Untick a part to keep it whole. *Clearance* takes a
+  little more away at the piece's own ends.
+- **Keep this model's bogies and wheels** leaves the piece's out, because the game turns
+  only the wheels that the vehicle's details name. A bogie that was cut out of the same
+  model goes back under its own name.
+- **Attach to** makes the piece move with another part, such as the leaning body of a
+  train that tilts.
+
+The cut meshes are new files (`msh/<model>_cut1_0.msh`, `msh/<model>_piece1_0.msh`), so
+the originals stay as they are, and **Undo** in the status bar takes it all back.
+Materials are pointed at, not copied: with a piece from another mod, yours needs that mod.
+Not moved with a piece: labels, seats, particles and the axles in the vehicle's details.
+Skinned meshes can't be cut. Not yet tried in the game.
+
 ## Recess Cutter (pan wells)
 
 **Tools › Recess Cutter** (Ctrl+Shift+W, or `--pan-well` on the
@@ -1019,6 +1059,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Livery Wizard | Ctrl+L |
 | Mod details | Ctrl+I |
 | Add or remove parts | Ctrl+Shift+P |
+| Model Splicer | Ctrl+Shift+X |
 | Recess Cutter | Ctrl+Shift+W |
 | Tilt | Ctrl+Shift+K |
 | Pantographs | Ctrl+Shift+U |

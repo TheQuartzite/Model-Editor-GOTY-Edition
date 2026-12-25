@@ -93,6 +93,10 @@ pub struct SpliceWindow {
     reached: Vec<Reached>,
     lights: bool,
     every_lod: bool,
+    /// Working out the hole takes too long to do for every step of a drag.
+    slow: bool,
+    /// The hole shown is from before the drag.
+    hole_due: bool,
     /// Keep this model's bogies and wheels rather than the piece's.
     own_gear: bool,
     /// Which parts those are.
@@ -145,6 +149,8 @@ impl SpliceWindow {
             reached: Vec::new(),
             lights: true,
             every_lod: true,
+            slow: false,
+            hole_due: false,
             own_gear: true,
             gear: BTreeSet::new(),
             gear_returns: false,
@@ -257,6 +263,10 @@ impl SpliceWindow {
         if let Some(p) = view.picked.take() {
             self.pick(&p, view, &m);
         }
+        let dragging = ctx.input(|i| i.pointer.any_down());
+        if self.hole_due && !dragging {
+            self.dirty = true;
+        }
         if !std::mem::take(&mut self.dirty) {
             return;
         }
@@ -281,15 +291,20 @@ impl SpliceWindow {
                 };
                 let place = self.spot.matrix();
                 let hole = splice::cut_out_box(&clip, &self.spot, self.room);
-                let preview = self
-                    .cut_out
-                    .then(|| self.hole(mdl, &m, &hole))
-                    .transpose()
-                    .unwrap_or_else(|e| {
-                        self.message = Some((false, format!("Can't show the cut-out: {e}.")));
-                        None
-                    });
-                view.set_well_preview(preview);
+                self.hole_due = self.cut_out && self.slow && dragging;
+                if !self.hole_due {
+                    let began = std::time::Instant::now();
+                    let preview = self
+                        .cut_out
+                        .then(|| self.hole(mdl, &m, &hole))
+                        .transpose()
+                        .unwrap_or_else(|e| {
+                            self.message = Some((false, format!("Can't show the cut-out: {e}.")));
+                            None
+                        });
+                    view.set_well_preview(preview);
+                    self.slow = began.elapsed().as_millis() > 40;
+                }
                 let shown = self.gear_returns || !self.keeps_gear();
                 let gear = if shown { &clip.gear_shape[..] } else { &[] };
                 view.set_extras(&[Extra {
@@ -563,8 +578,16 @@ impl SpliceWindow {
         if let Some((ok, m)) = &self.message {
             ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
         }
-        for n in &self.notes {
-            ui.label(RichText::new(format!("• {n}")).small());
+        // Closed, so that they don't push the form out of a small window.
+        if !self.notes.is_empty() {
+            let plural = if self.notes.len() == 1 { "" } else { "s" };
+            egui::CollapsingHeader::new(format!("{} note{plural}", self.notes.len()))
+                .id_salt("splice-notes")
+                .show(ui, |ui| {
+                    for n in &self.notes {
+                        ui.label(RichText::new(format!("• {n}")).small());
+                    }
+                });
         }
         let ready = self.model.is_some();
         match self.tab {
@@ -848,6 +871,30 @@ impl SpliceWindow {
     fn place_ui(&mut self, ui: &mut egui::Ui, clip: &Clip) {
         let before = self.spot;
         let s = &mut self.spot;
+        ui.horizontal(|ui| {
+            theme::button_group(ui, |ui| {
+                if theme::button(ui, "Where it was")
+                    .on_hover_text("Back to the place and size it had in its own model")
+                    .clicked()
+                {
+                    *s = Spot::of(clip);
+                }
+                if theme::button(ui, "Turn 180°")
+                    .on_hover_text("Turn it to face the other way, where it is")
+                    .clicked()
+                {
+                    s.turn_deg[2] = half_turned(s.turn_deg[2]);
+                }
+                if theme::button(ui, "Other end")
+                    .on_hover_text("To the other end of the vehicle, facing the other way. Lights that follow the driving direction are switched to match.")
+                    .clicked()
+                {
+                    s.to[0] = 0.0 - s.to[0];
+                    s.to[1] = 0.0 - s.to[1];
+                    s.turn_deg[2] = half_turned(s.turn_deg[2]);
+                }
+            });
+        });
         form_row(
             ui,
             "Middle (m)",
@@ -907,30 +954,6 @@ impl SpliceWindow {
         {
             s.scale = [s.scale[0]; 3];
         }
-        ui.horizontal(|ui| {
-            theme::button_group(ui, |ui| {
-                if theme::button(ui, "Where it was")
-                    .on_hover_text("Back to the place and size it had in its own model")
-                    .clicked()
-                {
-                    *s = Spot::of(clip);
-                }
-                if theme::button(ui, "Turn 180°")
-                    .on_hover_text("Turn it to face the other way, where it is")
-                    .clicked()
-                {
-                    s.turn_deg[2] = (s.turn_deg[2] + 360.0).rem_euclid(360.0) - 180.0;
-                }
-                if theme::button(ui, "Other end")
-                    .on_hover_text("To the other end of the vehicle, facing the other way. Lights that follow the driving direction are switched to match.")
-                    .clicked()
-                {
-                    s.to[0] = -s.to[0];
-                    s.to[1] = -s.to[1];
-                    s.turn_deg[2] = (s.turn_deg[2] + 360.0).rem_euclid(360.0) - 180.0;
-                }
-            });
-        });
         if self.spot != before {
             self.dirty = true;
         }
@@ -991,6 +1014,15 @@ impl SpliceWindow {
             lights: self.lights,
         };
         Some(splice::paste(ws, &self.file, &self.at, mdl, m, &spec))
+    }
+}
+
+/// Turned half round, from -180 (not included) to 180 degrees.
+fn half_turned(deg: f64) -> f64 {
+    if deg > 0.0 {
+        deg.rem_euclid(360.0) - 180.0
+    } else {
+        180.0 - (-deg).rem_euclid(360.0)
     }
 }
 

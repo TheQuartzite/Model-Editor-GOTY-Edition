@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, RichText};
 use tpf3_formats::fileops::{self, Done};
 use tpf3_formats::lua::{Node, Value};
-use tpf3_formats::material::{self, Catalog, Field, Group, Kind, Known, Setting, TypeInfo};
+use tpf3_formats::material::{
+    self, Catalog, Field, Group, Kind, Known, Setting, Template, TypeInfo,
+};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mdl_edit::{self, num};
 use tpf3_formats::mtl::{friendly_map_name, type_is_skinned, type_needs_uv1, Mtl};
@@ -1345,26 +1347,17 @@ impl MaterialWindow {
                 continue;
             }
             ui.indent(("material-setting", s.name), |ui| {
+                let masks = kind.map_or(1, TypeInfo::masks);
+                if let Some(r) = templates(ui, &self.draft, m, s) {
+                    self.change(r);
+                }
                 for f in s.fields {
-                    let masks = kind.map_or(1, TypeInfo::masks);
-                    if masks == 4 && s.name == "color_blend" && f.key == "color" {
-                        // These take a list of four, `colors`, instead.
+                    // Types with four masks take a list, `colors`, the others one `color`.
+                    let other = if masks == 4 { "color" } else { "colors" };
+                    if f.key == other && material::value(m, s.name, f.key).is_none() {
                         continue;
                     }
                     if let Some(r) = field(ui, &self.draft, m, s, f, masks) {
-                        self.change(r);
-                    }
-                }
-                if s.name == "dirt_rust" && !written {
-                    let fill = theme::small_button(ui, "Fill in the docs' example")
-                        .on_hover_text(
-                            "Set every value to that of the example in the game's modding docs",
-                        )
-                        .clicked();
-                    if fill {
-                        let r = s.fields.iter().try_fold(self.draft.clone(), |t, f| {
-                            material::set_value(&t, s, f.key, material::example(s.name, f.key))
-                        });
                         self.change(r);
                     }
                 }
@@ -1431,11 +1424,31 @@ fn row_with_reset(
     .inner
 }
 
+fn colours_text(v: &[[f64; 3]]) -> String {
+    let v: Vec<String> = v.iter().map(|c| numbers_text(c)).collect();
+    format!("{{ {}, }}", v.join(", "))
+}
+
+/// A colour to click and change. True if it was changed.
+fn swatch(ui: &mut egui::Ui, c: &mut [f64; 3]) -> bool {
+    let old = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+    let mut rgb = old;
+    ui.color_edit_button_srgb(&mut rgb);
+    if rgb != old {
+        *c = rgb.map(|c| f64::from(c) / 255.0);
+    }
+    rgb != old
+}
+
 /// A slider from 0 to `top`, and a box where up to `max` can be typed. True if changed.
 fn slider(ui: &mut egui::Ui, v: &mut f64, top: f64, max: f64) -> bool {
+    // A long slider still needs room for the small numbers.
+    let long = top > 50.0;
     let bar = egui::Slider::new(v, 0.0..=top)
         .show_value(false)
         .step_by(0.01)
+        .logarithmic(long)
+        .smallest_positive(0.1)
         .clamping(egui::SliderClamping::Never);
     ui.spacing_mut().slider_width = (ui.available_width() - 74.0).max(40.0);
     let moved = ui.add(bar).changed();
@@ -1443,7 +1456,7 @@ fn slider(ui: &mut egui::Ui, v: &mut f64, top: f64, max: f64) -> bool {
 }
 
 /// Red, green and blue, each with a slider, and a tick that keeps them the same.
-fn scales(ui: &mut egui::Ui, id: (&str, &str), v: &mut [f64]) -> bool {
+fn scales(ui: &mut egui::Ui, id: (&str, &str), v: &mut [f64], top: f64) -> bool {
     let id = egui::Id::unique(("material-lock", id));
     let mut lock = ui.data(|d| d.get_temp(id)).unwrap_or(false);
     if ui
@@ -1458,7 +1471,7 @@ fn scales(ui: &mut egui::Ui, id: (&str, &str), v: &mut [f64]) -> bool {
         ui.horizontal(|ui| {
             let size = egui::vec2(14.0, ui.spacing().interact_size.y);
             ui.add_sized(size, egui::Label::new(name));
-            if slider(ui, &mut v[i], 2.0, 1000.0) {
+            if slider(ui, &mut v[i], top, 1000.0) {
                 moved = Some(v[i]);
             }
         });
@@ -1472,6 +1485,23 @@ fn scales(ui: &mut egui::Ui, id: (&str, &str), v: &mut [f64]) -> bool {
 fn numbers_text(v: &[f64]) -> String {
     let v: Vec<String> = v.iter().map(|v| num((v * 1e4).round() / 1e4)).collect();
     format!("{{ {}, }}", v.join(", "))
+}
+
+/// The game's templates for a setting. Returns the draft with one filled in.
+fn templates(ui: &mut egui::Ui, src: &str, m: &Mtl, s: &Setting) -> Option<Result<String, String>> {
+    let all = Template::of(s.name);
+    if all.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = all.iter().map(|t| t.name).collect();
+    let here = all.iter().position(|t| t.matches(m));
+    let hint = "Values that go together, from the game's own Materials Editor";
+    form_row(ui, "Template", hint, |ui| {
+        let w = ui.available_width() - RESET - ui.spacing().item_spacing.x;
+        let salt = ("material-template", s.name);
+        theme::dropdown(ui, salt, w, &names, here, "None")
+    })
+    .map(|i| all[i].apply(src))
 }
 
 /// One value of a setting. Returns the draft with a new value, if it was changed.
@@ -1493,8 +1523,8 @@ fn field(
         return (v != on).then(|| write(v.then(|| "true".to_string())));
     }
     let values = material::numbers(m, s.name, f.key);
-    if let (Kind::Scales, Some(mut v)) = (f.kind, values.clone().filter(|v| v.len() == 3)) {
-        let changed = scales(ui, (s.name, f.key), &mut v);
+    if let (Kind::Scales(top), Some(mut v)) = (f.kind, values.clone().filter(|v| v.len() == 3)) {
+        let changed = scales(ui, (s.name, f.key), &mut v, top);
         return changed.then(|| write(Some(numbers_text(&v))));
     }
     form_row(ui, f.label, &hint, |ui| {
@@ -1541,6 +1571,16 @@ fn value_box(
                 out = Some(write(Some(format!("\"{}\"", options[i]))));
             }
         }
+        Kind::Colours if material::colours(m, s.name, f.key).is_some_and(|c| !c.is_empty()) => {
+            let mut all = material::colours(m, s.name, f.key).unwrap_or_default();
+            let mut changed = false;
+            for c in &mut all {
+                changed |= swatch(ui, c);
+            }
+            if changed {
+                out = Some(write(Some(colours_text(&all))));
+            }
+        }
         Kind::LightMask => {
             let masks = [2.0, 32.0, 34.0];
             let names = ["Exterior", "Interior", "Both, as for people"];
@@ -1564,7 +1604,10 @@ fn value_box(
                         _ if f.key == "albedoScales" => numbers_text(&vec![1.0; masks]),
                         _ if like.is_some() => like.unwrap_or_default().to_string(),
                         Kind::Number(..) | Kind::Slider(..) => "1".into(),
-                        Kind::Scales => numbers_text(&[1.0; 3]),
+                        Kind::Scales(_) => numbers_text(&[1.0; 3]),
+                        Kind::Colours => {
+                            colours_text(&vec![[50.0 / 255.0, 85.0 / 255.0, 38.0 / 255.0]; masks])
+                        }
                         Kind::Numbers(n) => numbers_text(&vec![1.0; n]),
                         _ => numbers_text(&[0.5; 3]),
                     })));
@@ -1574,13 +1617,9 @@ fn value_box(
             };
             match f.kind {
                 Kind::Colour if v.len() == 3 => {
-                    let to8 = |v: &f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-                    let old = [to8(&v[0]), to8(&v[1]), to8(&v[2])];
-                    let mut rgb = old;
-                    ui.color_edit_button_srgb(&mut rgb);
-                    if rgb != old {
-                        let v = rgb.map(|c| f64::from(c) / 255.0);
-                        out = Some(write(Some(numbers_text(&v))));
+                    let mut c = [v[0], v[1], v[2]];
+                    if swatch(ui, &mut c) {
+                        out = Some(write(Some(numbers_text(&c))));
                     }
                 }
                 Kind::Number(speed, lo, hi) => {

@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tpf3_formats::material::{self, setting, Catalog, Group, Known, TypeInfo, SETTINGS};
+use tpf3_formats::material::{
+    self, setting, Catalog, Group, Known, Template, TypeInfo, SETTINGS, TEMPLATES,
+};
 use tpf3_formats::mtl::Mtl;
 use tpf3_formats::path::{Resolved, Scope};
 use tpf3_formats::workspace::Workspace;
@@ -335,4 +337,40 @@ fn a_parameter_can_be_put_back() {
     let added = material::set_texture(BODY, "map_op_1", "tex/op.dds", &c).unwrap();
     let back = material::restore_param(&added, BODY, "map_op_1").unwrap();
     assert_eq!(maps(&back), maps(BODY));
+}
+
+#[test]
+fn the_games_templates() {
+    for t in TEMPLATES {
+        let s = setting(t.setting).unwrap();
+        for (key, _) in t.values {
+            assert!(s.fields.iter().any(|f| f.key == *key), "{key}");
+        }
+        assert!(!t.matches(&Mtl::parse(BODY).unwrap()));
+        let out = t.apply(BODY).unwrap();
+        let m = Mtl::parse(out.as_str()).unwrap();
+        let fits: Vec<_> = Template::of(t.setting)
+            .into_iter()
+            .filter(|t| t.matches(&m))
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(fits, [t.name], "{out}");
+    }
+}
+
+#[test]
+fn four_masks_take_a_list_of_colours() {
+    let c = Catalog::default();
+    assert_eq!(c.get("PHYSICAL_NRML_MAP_CBLEND4").unwrap().masks(), 4);
+    let s = setting("color_blend").unwrap();
+    let list = "{ { 0.1, 0.2, 0.3 }, { 1, 127.5/255, 0 } }";
+    let out = material::set_value(BODY, s, "colors", Some(list)).unwrap();
+    let m = Mtl::parse(out.as_str()).unwrap();
+    assert_eq!(
+        material::colours(&m, "color_blend", "colors"),
+        Some(vec![[0.1, 0.2, 0.3], [1.0, 0.5, 0.0]])
+    );
+    // The game's name for the overlay textures ends in a number.
+    let out = material::set_texture(BODY, "map_op_1", "tex/a.dds", &c).unwrap();
+    assert!(out.contains("opTex1"));
 }

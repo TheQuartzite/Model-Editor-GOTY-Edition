@@ -67,9 +67,15 @@ pub struct MeshData {
 pub struct CanvasUpload {
     pub key: u64,
     pub size: [u32; 2],
-    /// x, y, w, h of `data` within the image.
+    /// x, y, w, h of the part.
     pub region: [u32; 4],
-    pub data: Vec<u8>,
+    pub pixels: CanvasPixels,
+}
+
+pub enum CanvasPixels {
+    Rgba(Vec<u8>),
+    /// The layers are on the GPU already.
+    Layers(crate::mixer::MixJob),
 }
 
 #[repr(C)]
@@ -566,7 +572,7 @@ fn tex_desc(w: u32, h: u32, mips: u32) -> wgpu::TextureDescriptor<'static> {
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
+        view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
     }
 }
 
@@ -663,7 +669,17 @@ impl CallbackTrait for WrapCallback {
                         gpu.canvas = Some((up.key, up.size, GpuTex { tex, bind }));
                     }
                     let (_, _, t) = gpu.canvas.as_ref().unwrap();
-                    write_region(queue, &t.tex, up.region, &up.data);
+                    match &up.pixels {
+                        CanvasPixels::Rgba(data) => write_region(queue, &t.tex, up.region, data),
+                        CanvasPixels::Layers(job) => {
+                            let to = t.tex.create_view(&wgpu::TextureViewDescriptor {
+                                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                                mip_level_count: Some(1),
+                                ..Default::default()
+                            });
+                            job.draw(enc, &to);
+                        }
+                    }
                     gpu.gen_mips(device, enc, &t.tex);
                 }
             }

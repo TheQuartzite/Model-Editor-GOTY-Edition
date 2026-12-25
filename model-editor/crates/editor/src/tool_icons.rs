@@ -45,6 +45,7 @@ pub enum ToolIcon {
     Swap,
     Timeline,
     Shelf,
+    Scissors,
 }
 
 impl ToolIcon {
@@ -77,6 +78,12 @@ impl ToolIcon {
                     dot((5.0, y), 2.6);
                     line(&[(10.5, y), (22.0, y)]);
                 }
+            }
+            ToolIcon::Scissors => {
+                line(&[(5.0, 2.0), (15.5, 16.5)]);
+                line(&[(19.0, 2.0), (8.5, 16.5)]);
+                ring((6.5, 18.7), 3.0);
+                ring((17.5, 18.7), 3.0);
             }
             ToolIcon::Shelf => {
                 // A menu with a tab on top and things in it.

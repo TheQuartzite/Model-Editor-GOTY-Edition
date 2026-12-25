@@ -11,6 +11,12 @@ characters. The version at the top must be the app's own: a test checks it.
 
 - **Changed · Updates · One version number for both apps.** Malen and the TPF3 Model Editor now have the same version number, and each new version comes out for both.
 
+## 0.6.13 (2026-12-24)
+
+- **Changed · Window · The graphics card puts layers together.** Only changed pixels are sent to it. Changing a layer's opacity, blend mode, order or visibility sends none.
+- **Changed · Wrapped View · Follows the canvas with less work.** The model takes its picture from the layers already on the graphics card.
+- **Changed · Window · Without a graphics card.** The processor puts layers together as before, also for images with more than 1 GB of layers or when graphics memory runs out.
+
 ## 0.6.12 (2026-12-24)
 
 - **Changed · Window · Less waiting after each change on big images.** Only the layer you changed gets a new thumbnail, and the layers aren't put together a second time for the tab's.

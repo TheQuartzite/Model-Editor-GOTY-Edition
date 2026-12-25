@@ -81,6 +81,11 @@ pub fn backup_dir() -> PathBuf {
     state_dir().join("backups")
 }
 
+/// Where the Model Splicer keeps its clipboard, a folder for each piece.
+pub fn clipboard_dir() -> PathBuf {
+    state_dir().join("clipboard")
+}
+
 impl Config {
     pub fn load() -> Self {
         let mut cfg = Self::load_from(&config_path());

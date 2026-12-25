@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
-use image::{Rgba32FImage, RgbaImage};
+use image::imageops::FilterType;
+use image::{ImageBuffer, Luma, Rgba32FImage, RgbaImage};
 
 use super::geom::Rect;
+use super::plate::{Plate, Raised};
 
 /// Largest texture side written. The docs allow 4096; a decal rarely needs half that.
 pub const MAX_SIDE: u32 = 2048;
@@ -20,7 +22,13 @@ pub struct Art {
     pub image: RgbaImage,
     /// The parts of the image that show something.
     pub cover: Vec<Rect>,
+    /// Which parts stand out on a plate, 0 to 1 per pixel, when that's known
+    /// (letters drawn by the editor). Otherwise it's told by how light they are.
+    pub mask: Option<Grey>,
 }
+
+/// One value per pixel.
+pub type Grey = ImageBuffer<Luma<f32>, Vec<f32>>;
 
 impl Art {
     pub fn load(path: &Path) -> Result<Art, String> {
@@ -39,6 +47,11 @@ impl Art {
     }
 
     pub fn new(img: RgbaImage) -> Result<Art, String> {
+        Art::with_mask(img, None)
+    }
+
+    /// `mask` has the size of `img`.
+    pub fn with_mask(img: RgbaImage, mask: Option<Grey>) -> Result<Art, String> {
         let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
         for (x, y, p) in img.enumerate_pixels() {
             if p.0[3] > CLEAR {
@@ -51,18 +64,109 @@ impl Art {
         }
         let image = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
         let cover = cover(&image);
-        Ok(Art { image, cover })
+        let mask = mask.map(|m| image::imageops::crop_imm(&m, x0, y0, x1 - x0, y1 - y0).to_image());
+        Ok(Art { image, cover, mask })
     }
 
     /// Turn the picture over: left to right, top to bottom, or both.
     pub fn turn_over(&mut self, sideways: bool, upside_down: bool) {
         if sideways {
             image::imageops::flip_horizontal_in_place(&mut self.image);
+            if let Some(m) = &mut self.mask {
+                image::imageops::flip_horizontal_in_place(m);
+            }
         }
         if upside_down {
             image::imageops::flip_vertical_in_place(&mut self.image);
+            if let Some(m) = &mut self.mask {
+                image::imageops::flip_vertical_in_place(m);
+            }
         }
         self.cover = cover(&self.image);
+    }
+
+    /// One value per pixel, made `w` × `h`.
+    fn field(&self, w: u32, h: u32, mirror: bool, f: impl Fn(u32, u32) -> f32) -> Vec<f32> {
+        let g = Grey::from_fn(self.image.width(), self.image.height(), |x, y| {
+            Luma([f(x, y)])
+        });
+        let mut g = if g.dimensions() == (w, h) {
+            g
+        } else {
+            image::imageops::resize(&g, w, h, FilterType::CatmullRom)
+        };
+        if mirror {
+            image::imageops::flip_horizontal_in_place(&mut g);
+        }
+        g.into_raw()
+    }
+
+    /// The picture's outline: 0.5 and up is inside.
+    pub fn outline(&self, w: u32, h: u32, mirror: bool) -> Vec<f32> {
+        self.field(w, h, mirror, |x, y| {
+            self.image.get_pixel(x, y).0[3] as f32 / 255.0
+        })
+    }
+
+    /// The parts that stand out: 0.5 and up does.
+    pub fn raised(&self, w: u32, h: u32, mirror: bool, dark: bool, level: f32) -> Vec<f32> {
+        self.field(w, h, mirror, |x, y| {
+            let p = self.image.get_pixel(x, y).0;
+            let r = match &self.mask {
+                Some(m) if dark => 1.0 - m.get_pixel(x, y).0[0],
+                Some(m) => m.get_pixel(x, y).0[0],
+                // Steep, so colours near the level don't blur the edge.
+                None => {
+                    let over = (lightness(p) - level) * 3.0;
+                    (0.5 + if dark { -over } else { over }).clamp(0.0, 1.0)
+                }
+            };
+            r.min(p[3] as f32 / 255.0)
+        })
+    }
+
+    /// The lightness that best tells the picture's light and dark parts apart, and
+    /// the share of it that's light.
+    pub fn split_level(&self) -> (f32, f32) {
+        let mut count = [0.0f64; 256];
+        for p in self.image.pixels().filter(|p| p.0[3] > 127) {
+            count[(lightness(p.0) * 255.0) as usize] += 1.0;
+        }
+        let total: f64 = count.iter().sum::<f64>().max(1.0);
+        let sum: f64 = count.iter().enumerate().map(|(i, n)| i as f64 * n).sum();
+        // Otsu's method. Every level in an empty gap is as good: take its middle.
+        let (mut below, mut sum_below) = (0.0, 0.0);
+        let (mut best, mut first, mut last, mut dark) = (0.0, 127, 127, total);
+        for (i, n) in count.iter().enumerate() {
+            below += n;
+            sum_below += i as f64 * n;
+            if below == 0.0 || below == total {
+                continue;
+            }
+            let gap = sum_below / below - (sum - sum_below) / (total - below);
+            let score = below * (total - below) * gap * gap;
+            if score > best * (1.0 + 1e-9) {
+                (best, first, last, dark) = (score, i, i, below);
+            } else if *n == 0.0 && last + 1 == i {
+                last = i;
+            }
+        }
+        let level = ((first + last) as f64 / 2.0 + 0.5) / 255.0;
+        (level.clamp(0.02, 0.98) as f32, (1.0 - dark / total) as f32)
+    }
+
+    /// Metal and gloss of a plate, per pixel of its picture.
+    pub fn plate_finish(&self, plate: &Plate, mirror: bool, w: u32, h: u32) -> RgbaImage {
+        let on = match plate.raised {
+            Raised::Nothing => vec![0.0; (w * h) as usize],
+            r => self.raised(w, h, mirror, r == Raised::Dark, plate.level),
+        };
+        let (a, b) = (plate.plate_finish, plate.raised_finish);
+        RgbaImage::from_fn(w, h, |x, y| {
+            let t = on[(y * w + x) as usize].clamp(0.0, 1.0);
+            let mix = |a: f32, b: f32| ((a + (b - a) * t).clamp(0.0, 1.0) * 255.0).round() as u8;
+            image::Rgba([mix(a.metal, b.metal), mix(a.gloss, b.gloss), 255, 255])
+        })
     }
 
     /// Width divided by height.
@@ -106,6 +210,11 @@ impl Art {
         }
         out
     }
+}
+
+/// How light a colour looks, 0 to 1.
+fn lightness(p: [u8; 4]) -> f32 {
+    (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0
 }
 
 /// `img` at another size, with colour weighted by alpha (or clear pixels tint the
@@ -280,6 +389,24 @@ mod tests {
             let k = (t.width() as f32 / w as f32) / (t.height() as f32 / h as f32);
             assert!(k.log2().abs() <= 0.51, "{w}x{h}: {k}");
         }
+    }
+
+    #[test]
+    fn finds_the_level_between_letters_and_plate() {
+        let a = Art::new(RgbaImage::from_fn(100, 50, |x, _| {
+            image::Rgba(if x < 20 {
+                [220, 220, 220, 255]
+            } else {
+                [60, 60, 60, 255]
+            })
+        }))
+        .unwrap();
+        let (level, light) = a.split_level();
+        assert!((0.5..0.6).contains(&level), "{level}");
+        assert!((light - 0.2).abs() < 1e-6);
+        // One colour all over has nothing to tell apart.
+        let a = Art::new(RgbaImage::from_pixel(9, 9, image::Rgba([80, 80, 80, 255]))).unwrap();
+        assert!(a.split_level().0 > 0.4);
     }
 
     #[test]

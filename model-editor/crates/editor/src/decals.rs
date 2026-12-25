@@ -5,6 +5,9 @@
 //! the settings of the one being placed) and the handles drawn over the 3D
 //! preview. Drag the decal to move it over the model, a corner to scale it, the
 //! round handle to turn it. Dragging anywhere else still turns the model.
+//!
+//! A decal can also be a raised plate: a nameplate, a depot plaque or a badge, made
+//! from an image or from text ([`crate::nameplate`]).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,13 +18,15 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use tpf3_formats::decal::art::Art;
 use tpf3_formats::decal::files::{self, Saved};
 use tpf3_formats::decal::geom::{self, Frame, Tri, V3};
-use tpf3_formats::decal::{test_sheet, Decal, Fit};
+use tpf3_formats::decal::plate::{self, Finish, Plate, Raised, Shape};
+use tpf3_formats::decal::{test_sheet, Decal, Fit, Lettering, Outline};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::scene::{self, ModelLocation};
 use tpf3_formats::texture::Rgba;
 use tpf3_formats::workspace::Workspace;
 
-use crate::theme;
+use crate::tool_icons::{form_row, numbers};
+use crate::{nameplate, theme};
 
 /// Longest side of the picture the preview shows while placing.
 const PREVIEW_SIDE: u32 = 2048;
@@ -41,7 +46,10 @@ pub struct Drawn {
     /// The node each run of vertices lies on (so it moves with doors), and its length.
     pub runs: Arc<Vec<(usize, usize)>>,
     pub picture: Arc<Rgba>,
-    /// Changes whenever the picture does.
+    /// Metal, gloss and AO of a raised plate, which is drawn as a solid.
+    /// `None` for a flat picture.
+    pub finish: Option<Arc<Rgba>>,
+    /// Changes whenever a picture does.
     pub picture_id: u64,
 }
 
@@ -52,8 +60,13 @@ struct Editing {
     art: Art,
     picture: Arc<Rgba>,
     picture_id: u64,
-    /// The mirroring `picture` was made with.
-    pictured: bool,
+    finish: Option<Arc<Rgba>>,
+    /// The mirroring and plate `picture` and `finish` were made with.
+    pictured: Option<(bool, Option<Plate>)>,
+    /// A plate's outlines, and what they were traced for.
+    shape: Option<(ShapeKey, Shape)>,
+    /// Letter size as a share of the picture's height, for a plate made from text.
+    letter_share: f32,
     /// The decal the vertices below were made for.
     pressed: Option<Decal>,
     verts: Arc<Vec<f32>>,
@@ -61,6 +74,16 @@ struct Editing {
     /// A new decal waiting to be put where the camera looks.
     unplaced: bool,
     keep_shape: bool,
+}
+
+/// What a plate's outlines depend on besides the picture: its mirroring, which parts
+/// stand out and from what level, and the proportions. Not the size: they scale along.
+type ShapeKey = (bool, Raised, u32, i32);
+
+fn shape_key(d: &Decal, p: &Plate) -> ShapeKey {
+    let aspect = (d.width / d.height).ln() * 200.0;
+    let level = (p.level * 1000.0).round() as u32;
+    (d.mirror, p.raised, level, aspect.round() as i32)
 }
 
 /// The model's triangles for one LOD, read in the background.
@@ -186,6 +209,56 @@ impl DecalTool {
         self.edit(decal, art, None);
     }
 
+    /// Start a nameplate with this text.
+    pub fn start_nameplate(&mut self, text: &str) {
+        crashlog::action("decal: nameplate");
+        self.message = None;
+        let lettering = Lettering {
+            text: text.into(),
+            font: nameplate::fonts().default_name().into(),
+            ..Default::default()
+        };
+        let (art, share) = match nameplate::draw(&lettering) {
+            Ok(a) => a,
+            Err(e) => return self.fail(format!("Can't draw the nameplate: {e}.")),
+        };
+        // Letters 15 cm big.
+        let height = 0.15 / share;
+        let decal = Decal {
+            name: "nameplate".into(),
+            width: height * art.aspect(),
+            height,
+            plate: Some(Plate::default()),
+            lettering: Some(lettering),
+            ..Default::default()
+        };
+        self.edit(decal, art, None);
+        if let Some(e) = &mut self.editing {
+            e.letter_share = share;
+        }
+    }
+
+    /// Draw a nameplate's picture again after its text or colours changed. The
+    /// letters keep their size on the model.
+    fn redraw_lettering(&mut self) {
+        let Some(e) = &mut self.editing else { return };
+        let Some(l) = &e.decal.lettering else { return };
+        match nameplate::draw(l) {
+            Ok((art, share)) => {
+                let letter = e.decal.height * e.letter_share;
+                let stretch = e.decal.width / e.decal.height / e.art.aspect();
+                e.decal.height = (letter / share).clamp(0.02, 40.0);
+                e.decal.width = (e.decal.height * art.aspect() * stretch).clamp(0.02, 40.0);
+                e.letter_share = share;
+                e.art = art;
+                e.pictured = None;
+                e.pressed = None;
+                self.message = None;
+            }
+            Err(err) => self.fail(format!("Can't draw the nameplate: {err}.")),
+        }
+    }
+
     /// Swap the image of the decal being placed, keeping its place and width.
     fn swap_image(&mut self, image: &Path) {
         let art = match Art::load(image) {
@@ -196,10 +269,13 @@ impl DecalTool {
         let Some(e) = &mut self.editing else { return };
         e.decal.height = e.decal.width / art.aspect();
         e.decal.image = image.to_path_buf();
-        e.picture = picture(&art, e.decal.mirror);
-        e.picture_id = self.next_picture;
-        self.next_picture += 1;
+        e.decal.lettering = None;
+        if let Some(p) = &mut e.decal.plate {
+            let new = Plate::for_art(&art);
+            (p.raised, p.level) = (new.raised, new.level);
+        }
         e.art = art;
+        e.pictured = None;
         e.pressed = None;
     }
 
@@ -207,7 +283,29 @@ impl DecalTool {
     fn change(&mut self, s: Saved) {
         // The original picture, or if that's gone, the texture made from it.
         let mut decal = s.decal.clone();
+        if let Some(l) = &decal.lettering {
+            match nameplate::draw(l) {
+                Ok((art, share)) => {
+                    let missing = !nameplate::fonts().names.contains(&l.font);
+                    let font = l.font.clone();
+                    self.message = None;
+                    self.edit(decal, art, Some(s));
+                    if let Some(e) = &mut self.editing {
+                        e.letter_share = share;
+                    }
+                    if missing {
+                        self.fail(format!("The font \"{font}\" isn't on this computer, so another one is shown. Cancel to keep the plate as it is."));
+                    }
+                }
+                Err(e) => self.fail(format!("Can't draw this nameplate: {e}.")),
+            }
+            return;
+        }
         let art: Result<Art, String> = Art::load(&decal.image).or_else(|first| {
+            if decal.plate.is_some() {
+                // The texture of a plate doesn't keep its outline.
+                return Err(first);
+            }
             let stem = s.mtl_file.file_stem().unwrap_or_default().to_string_lossy();
             let tex = s.mtl_file.with_file_name(format!("tex/{stem}_alb.dds"));
             let mut a = Art::load(&tex).map_err(|_| first)?;
@@ -227,9 +325,16 @@ impl DecalTool {
 
     fn edit(&mut self, decal: Decal, art: Art, old: Option<Saved>) {
         self.editing = Some(Editing {
-            picture: picture(&art, decal.mirror),
-            picture_id: self.next_picture,
-            pictured: decal.mirror,
+            picture: Arc::new(Rgba {
+                width: 1,
+                height: 1,
+                pixels: vec![0; 4],
+            }),
+            picture_id: 0,
+            finish: None,
+            pictured: None,
+            shape: None,
+            letter_share: 1.0,
             art,
             unplaced: old.is_none(),
             old,
@@ -239,7 +344,6 @@ impl DecalTool {
             runs: Default::default(),
             keep_shape: true,
         });
-        self.next_picture += 1;
         self.drag = None;
     }
 
@@ -298,9 +402,16 @@ impl DecalTool {
         let (Some(e), Some(s)) = (&mut self.editing, &self.surface) else {
             return;
         };
-        if e.pictured != e.decal.mirror {
-            e.pictured = e.decal.mirror;
-            e.picture = picture(&e.art, e.decal.mirror);
+        let pictured = e.pictured.as_ref();
+        if pictured.is_none_or(|(m, p)| *m != e.decal.mirror || *p != e.decal.plate) {
+            let mirror = e.decal.mirror;
+            if pictured.is_none_or(|(m, _)| *m != mirror) {
+                e.picture = rgba(e.art.texture(mirror, PREVIEW_SIDE));
+                e.shape = None;
+            }
+            let plate = e.decal.plate.as_ref();
+            e.finish = plate.map(|p| rgba(e.art.plate_finish(p, mirror, 256, 256)));
+            e.pictured = Some((mirror, e.decal.plate.clone()));
             e.picture_id = self.next_picture;
             self.next_picture += 1;
         }
@@ -308,8 +419,23 @@ impl DecalTool {
             let cover = e.art.cover_for(e.decal.mirror);
             let mut v = Vec::new();
             let mut runs = Vec::new();
+            if let Some(p) = &e.decal.plate {
+                let key = shape_key(&e.decal, p);
+                if e.shape.as_ref().is_none_or(|(k, _)| *k != key) {
+                    let [near, _] = plate::shapes(&e.art, p, &e.decal);
+                    e.shape = Some((key, near));
+                }
+            }
             for f in e.decal.frames() {
-                for p in geom::press(&s.tris, &e.decal, &f, &cover) {
+                let pieces = match (&e.decal.plate, &e.shape) {
+                    (Some(p), Some((_, shape))) => {
+                        plate::press(&s.tris, &e.decal, p, &f, shape, &cover)
+                            .into_iter()
+                            .collect()
+                    }
+                    _ => geom::press(&s.tris, &e.decal, &f, &cover),
+                };
+                for p in pieces {
                     for i in 0..p.positions.len() {
                         v.extend(p.positions[i]);
                         v.extend(p.normals[i]);
@@ -331,6 +457,7 @@ impl DecalTool {
             verts: e.verts.clone(),
             runs: e.runs.clone(),
             picture: e.picture.clone(),
+            finish: e.finish.clone(),
             picture_id: e.picture_id,
         })
     }
@@ -594,7 +721,7 @@ impl DecalTool {
         } else if let Some(e) = self.saved_list(ui) {
             ev = e;
         }
-        if let Some((ok, m)) = &self.message {
+        if let (Some((ok, m)), None) = (&self.message, &self.editing) {
             ui.add_space(6.0);
             ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
         }
@@ -610,6 +737,14 @@ impl DecalTool {
             }
         }
         ui.weak("PNG, JPG, WebP, BMP, TGA or DDS. See-through parts stay see-through. You can also drop a file here.");
+        ui.add_space(6.0);
+        if theme::button(ui, "Make a nameplate…")
+            .on_hover_text("Type a name and get a plate with raised letters")
+            .clicked()
+        {
+            self.start_nameplate("NAMEPLATE");
+        }
+        ui.weak("A solid plate with raised letters. For a plaque or badge from an image, add the image and pick Raised plate.");
         let content = self.ws.current.content_dir();
         if content.with_file_name("_content.json").is_file() {
             ui.colored_label(theme::p().warn, "This mod has a _content.json, a list of its files that packed mods come with. New files aren't on it, so the game may not show new decals.");
@@ -689,13 +824,28 @@ impl DecalTool {
 
     fn settings(&mut self, ui: &mut egui::Ui, hidden: &HashSet<String>) {
         let mut new_image = None;
-        let mut save = false;
         let mut test = false;
-        let mut cancel = false;
         let square_before = self.square;
         let Some(e) = &mut self.editing else { return };
         let aspect = e.art.aspect();
+        let lettering_before = e.decal.lettering.clone();
         let d = &mut e.decal;
+        let now = d.plate.is_some() as usize;
+        match theme::segments(ui, "decal-kind", &["Flat picture", "Raised plate"], now) {
+            Some(0) => d.plate = None,
+            Some(_) if d.lettering.is_some() => d.plate = Some(Plate::default()),
+            Some(_) => d.plate = Some(Plate::for_art(&e.art)),
+            None => {}
+        }
+        ui.add_space(6.0);
+        if let Some(l) = &mut d.lettering {
+            lettering_rows(ui, l, &mut d.plate);
+            ui.add_space(8.0);
+        }
+        if let Some(p) = &mut d.plate {
+            plate_rows(ui, p, d.lettering.as_ref());
+            ui.add_space(8.0);
+        }
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         egui::Grid::new("decal")
             .num_columns(2)
@@ -704,21 +854,24 @@ impl DecalTool {
                 ui.label("Name");
                 ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(170.0));
                 ui.end_row();
-                ui.label("Image");
-                ui.horizontal(|ui| {
-                    if theme::button(ui, "Swap…").clicked() {
-                        new_image = pick_image();
-                    }
-                    let n = d
-                        .image
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    ui.add(egui::Label::new(RichText::new(n).color(theme::p().muted)).truncate())
-                        .on_hover_text(d.image.display().to_string());
-                });
-                ui.end_row();
+                if d.lettering.is_none() {
+                    ui.label("Image");
+                    ui.horizontal(|ui| {
+                        if theme::button(ui, "Swap…").clicked() {
+                            new_image = pick_image();
+                        }
+                        let n = d
+                            .image
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        let n = RichText::new(n).color(theme::p().muted);
+                        ui.add(egui::Label::new(n).truncate())
+                            .on_hover_text(d.image.display().to_string());
+                    });
+                    ui.end_row();
+                }
                 ui.label("Width");
                 let mut w = d.width;
                 if ui.add(metres(&mut w, 0.02..=40.0)).changed() {
@@ -775,25 +928,31 @@ impl DecalTool {
         ui.checkbox(&mut self.square, "Straight from the side")
             .on_hover_text("Lay it on as seen squarely from the side, so lines stay level on a curved bodyside. Off: face the way the surface leans.");
         ui.add_space(8.0);
-        ui.strong("Fit");
-        ui.radio_value(&mut d.fit, Fit::Surface, "Follow every panel and rib")
+        if d.plate.is_none() {
+            ui.strong("Fit");
+            ui.radio_value(&mut d.fit, Fit::Surface, "Follow every panel and rib")
             .on_hover_text("Cut from the model's own surface, so it can't sink in. Doors take their part of it along when they open.");
-        ui.radio_value(&mut d.fit, Fit::Sheet, "One smooth sheet")
-            .on_hover_text("Bridges door gaps and grooves up to about 6 cm wide");
+            ui.radio_value(&mut d.fit, Fit::Sheet, "One smooth sheet")
+                .on_hover_text("Bridges door gaps and grooves up to about 6 cm wide");
+        }
         egui::CollapsingHeader::new("More").id_salt("decal-more").show(ui, |ui| {
             egui::Grid::new("decal-more-grid").num_columns(2).show(ui, |ui| {
+                if d.plate.is_none() {
                 ui.label("Gap").on_hover_text("How far it floats off the surface. Raise it if the decal flickers in game.");
                 let mut mm = d.offset * 1000.0;
                 if ui.add(egui::Slider::new(&mut mm, 0.5..=30.0).suffix(" mm").max_decimals(1)).changed() {
                     d.offset = mm / 1000.0;
                 }
                 ui.end_row();
+                }
                 ui.label("Reach").on_hover_text("How deep it looks for surface. Raise it for a big decal on a strongly curved side.");
                 ui.add(egui::Slider::new(&mut d.reach, 0.02..=2.0).suffix(" m").max_decimals(2));
                 ui.end_row();
-                ui.label("Shine");
-                ui.add(egui::Slider::new(&mut d.gloss, 0.0..=1.0).max_decimals(2));
-                ui.end_row();
+                if d.plate.is_none() {
+                    ui.label("Shine");
+                    ui.add(egui::Slider::new(&mut d.gloss, 0.0..=1.0).max_decimals(2));
+                    ui.end_row();
+                }
             });
             ui.checkbox(&mut d.flip_v, "Store the texture upside down")
                 .on_hover_text("Looks the same here. Tick it only if the decal is upside down in game.");
@@ -824,29 +983,48 @@ impl DecalTool {
         if !hidden.is_empty() {
             ui.weak("Meshes hidden in the model tree don't take the decal.");
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let ready = !e.verts.is_empty() && !e.decal.name.trim().is_empty();
-            ui.add_enabled_ui(ready, |ui| {
-                save = theme::primary(ui, "Save to the model").clicked();
-            });
-            cancel = theme::button(ui, "Cancel").clicked();
-            if self.saving.is_some() {
-                ui.spinner();
-            }
-        });
         if self.square != square_before && self.square {
             e.decal.normal = geom::square_to_side(e.decal.normal);
         }
+        let redraw = e.decal.lettering != lettering_before;
         if let Some(f) = new_image {
             self.swap_image(&f);
+        } else if redraw {
+            self.redraw_lettering();
         }
+        if test {
+            self.save(hidden, true);
+        }
+    }
+
+    /// The buttons at the foot of the panel while a decal is being placed, and how
+    /// the last thing went.
+    pub fn foot(&mut self, ui: &mut egui::Ui, hidden: &HashSet<String>) {
+        let Some(e) = &self.editing else { return };
+        if let Some((ok, m)) = &self.message {
+            ui.colored_label(if *ok { theme::p().ok } else { theme::p().err }, m);
+            ui.add_space(4.0);
+        }
+        let ready = !e.verts.is_empty() && !e.decal.name.trim().is_empty();
+        let saving = self.saving.is_some();
+        let (mut save, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(ready && !saving, |ui| {
+                save = theme::primary(ui, "Save to the model").clicked();
+            });
+            ui.add_enabled_ui(!saving, |ui| {
+                cancel = theme::button(ui, "Cancel").clicked();
+            });
+            if saving {
+                ui.spinner();
+            }
+        });
         if cancel {
             self.editing = None;
             self.drag = None;
             self.message = None;
-        } else if save || test {
-            self.save(hidden, test);
+        } else if save {
+            self.save(hidden, false);
         }
     }
 
@@ -894,8 +1072,142 @@ fn hint(ui: &egui::Ui, view: &View, text: &str) {
     );
 }
 
-fn picture(art: &Art, mirror: bool) -> Arc<Rgba> {
-    let t = art.texture(mirror, PREVIEW_SIDE);
+/// The text of a nameplate and how it's drawn.
+fn lettering_rows(ui: &mut egui::Ui, l: &mut Lettering, plate: &mut Option<Plate>) {
+    ui.add(
+        egui::TextEdit::multiline(&mut l.text)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY)
+            .hint_text("Name, then smaller lines under it"),
+    );
+    let fonts = nameplate::fonts();
+    form_row(ui, "Font", "Every font on this computer", |ui| {
+        let now = fonts.names.iter().position(|n| *n == l.font);
+        let w = ui.available_width();
+        if let Some(i) = theme::dropdown(ui, "plate-font", w, &fonts.names, now, &l.font) {
+            l.font = fonts.names[i].clone();
+        }
+    });
+    let outlines = [
+        Outline::Square,
+        Outline::Rounded,
+        Outline::Oval,
+        Outline::LettersOnly,
+    ];
+    let now = outlines.iter().position(|o| *o == l.outline).unwrap_or(0);
+    let names = ["Square", "Rounded", "Oval", "Letters only"];
+    form_row(
+        ui,
+        "Outline",
+        "The plate's shape. Letters only leaves the plate out: each letter is a piece of its own.",
+        |ui| {
+            let w = ui.available_width();
+            if let Some(i) = theme::dropdown(ui, "plate-outline", w, &names, Some(now), "") {
+                l.outline = outlines[i];
+                if let Some(p) = plate {
+                    // The letters are the plate then, so they keep their metal.
+                    p.plate_finish = match l.outline {
+                        Outline::LettersOnly => p.raised_finish,
+                        _ if outlines[now] == Outline::LettersOnly => Plate::default().plate_finish,
+                        _ => p.plate_finish,
+                    };
+                }
+            }
+        },
+    );
+    let alone = l.outline == Outline::LettersOnly;
+    form_row(ui, "Colours", "", |ui| {
+        ui.color_edit_button_srgb(&mut l.letter_colour);
+        ui.label("letters");
+        if !alone {
+            ui.add_space(8.0);
+            ui.color_edit_button_srgb(&mut l.plate_colour);
+            ui.label("plate");
+        }
+    });
+    let hint = "All as a share of the first line's letter size";
+    form_row(ui, "Spacing", hint, |ui| {
+        let (mut gap, mut rim) = (l.spacing as f64 * 100.0, l.rim as f64 * 100.0);
+        let mut fields = vec![("letters  ", &mut gap, 0.5, -20.0..=100.0, " %")];
+        if !alone {
+            fields.push(("rim  ", &mut rim, 0.5, 0.0..=50.0, " %"));
+        }
+        if numbers(ui, &mut fields) {
+            (l.spacing, l.rim) = (gap as f32 / 100.0, rim as f32 / 100.0);
+        }
+    });
+    if l.text.trim_end().lines().count() > 1 {
+        form_row(ui, "Other lines", hint, |ui| {
+            let mut small = l.small as f64 * 100.0;
+            if numbers(ui, &mut [("size  ", &mut small, 0.5, 10.0..=200.0, " %")]) {
+                l.small = small as f32 / 100.0;
+            }
+        });
+    }
+}
+
+/// How deep a plate is, what stands out on it and what it's made of.
+fn plate_rows(ui: &mut egui::Ui, p: &mut Plate, lettering: Option<&Lettering>) {
+    let alone = lettering.is_some_and(|l| l.outline == Outline::LettersOnly);
+    if !alone {
+        ui.strong("Stands out");
+        let kinds = [Raised::Light, Raised::Dark, Raised::Nothing];
+        let now = kinds.iter().position(|k| *k == p.raised).unwrap_or(0);
+        let names = match lettering {
+            Some(_) => ["Letters", "Around letters", "Nothing"],
+            None => ["Light parts", "Dark parts", "Nothing"],
+        };
+        if let Some(i) = theme::segments(ui, "plate-raised", &names, now) {
+            p.raised = kinds[i];
+        }
+        ui.add_space(4.0);
+    }
+    let raised = !alone && p.raised != Raised::Nothing;
+    if raised && lettering.is_none() {
+        form_row(ui, "Level", "How light a part has to be to count as light. Move it until the right parts stand out.", |ui| {
+            ui.add(egui::Slider::new(&mut p.level, 0.02..=0.98).max_decimals(2));
+        });
+    }
+    form_row(
+        ui,
+        "Depth",
+        "How far the plate stands off the bodyside, and the raised parts off the plate",
+        |ui| {
+            let (mut t, mut h) = (p.thickness as f64 * 1000.0, p.height as f64 * 1000.0);
+            let mut fields = vec![("plate  ", &mut t, 0.1, 1.0..=200.0, " mm")];
+            if raised {
+                fields.push(("raised  ", &mut h, 0.1, 0.5..=100.0, " mm"));
+            }
+            if numbers(ui, &mut fields) {
+                (p.thickness, p.height) = (t as f32 / 1000.0, h as f32 / 1000.0);
+            }
+        },
+    );
+    let hint = "Metal: 0 % is paint, 100 % is bare metal. Shine: 0 % is matte.";
+    let mut finish = |name: &str, f: &mut Finish| {
+        form_row(ui, name, hint, |ui| {
+            let (mut m, mut g) = (f.metal as f64 * 100.0, f.gloss as f64 * 100.0);
+            let changed = numbers(
+                ui,
+                &mut [
+                    ("metal  ", &mut m, 1.0, 0.0..=100.0, " %"),
+                    ("shine  ", &mut g, 1.0, 0.0..=100.0, " %"),
+                ],
+            );
+            if changed {
+                (f.metal, f.gloss) = (m as f32 / 100.0, g as f32 / 100.0);
+            }
+        });
+    };
+    finish(if alone { "Letters" } else { "Plate" }, &mut p.plate_finish);
+    if raised {
+        finish("Raised parts", &mut p.raised_finish);
+    }
+    ui.checkbox(&mut p.bend, "Bend with the bodyside")
+        .on_hover_text("Off: the plate stays flat, and its edges reach back to the side where that curves away. On: it curves evenly along.");
+}
+
+fn rgba(t: image::RgbaImage) -> Arc<Rgba> {
     Arc::new(Rgba {
         width: t.width(),
         height: t.height(),

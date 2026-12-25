@@ -895,10 +895,10 @@ triangles underneath leave no cuts, and a picture that isn't square is cut along
 outline. A plate's raised parts are cut out of its face and share their corners with it,
 and each wall is made of four-cornered pieces, two triangles each. Flat faces get
 only the few extra corners that keep splinters away; most triangles go into the outlines. Decals and plates from
-before 7.0.5 keep their old mesh until you save them again (**Change…**, then **Save to
+before 7.1.0 keep their old mesh until you save them again (**Change…**, then **Save to
 the model**).
 
-![The triangles of a nameplate and a plaque, before and after 7.0.5](docs/screenshots/decal-mesh.png)
+![The triangles of a nameplate and a plaque, before and after 7.1.0](docs/screenshots/decal-mesh.png)
 
 ![A nameplate with raised letters](docs/screenshots/nameplate.png)
 

@@ -18,6 +18,10 @@ use crate::workspace::Workspace;
 /// How the names of the scripts written here begin.
 pub const PREFIX: &str = "pantograph_over_";
 
+/// How the names of those end that also level the heads on a leaning body. Models made
+/// before keep the script they came with until they are set up again.
+const SUFFIX: &str = "_2";
+
 /// How many pantographs of one model the script moves.
 pub const MOST: usize = 4;
 
@@ -56,6 +60,11 @@ pub fn is_ours(name: &str) -> bool {
     name.rsplit(['/', ':'])
         .next()
         .is_some_and(|f| f.starts_with(PREFIX))
+}
+
+/// True for one that does all that the ones written now do.
+pub fn is_newest(name: &str) -> bool {
+    is_ours(name) && name.trim_end_matches(".trf").ends_with(SUFFIX)
 }
 
 /// The start of the first line of a script written here. The script it runs follows.
@@ -160,7 +169,7 @@ pub fn over(ws: &Workspace, at: &Resolved, base: &str) -> Result<Script, String>
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let name = format!("{PREFIX}{stem}");
+    let name = format!("{PREFIX}{stem}{SUFFIX}");
     let before = absolute_form(&trf.scope, &trf.content_path);
     let trf_text = format!(
         "{FIRST_LINE}{before}, and pantographs that follow the wire.\n\

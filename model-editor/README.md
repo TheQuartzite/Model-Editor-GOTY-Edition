@@ -584,12 +584,15 @@ needs its own tilt.
   (`ani/tilt_6.ani`), so that needs the game folder in Settings.
 - **Faster through curves** sets `curveSpeedScale` to 1.25, as two of the game's tilting
   trains have. The modding docs don't explain that setting.
-- **Pantographs** stay on the wire: they keep upright and the roof moves under them, as on
-  a Pendolino, where a cradle turns the pantograph back as the body tilts. The game's
-  wire is drawn in yellow. In the `.mdl`, a pantograph that hangs on the body moves out to
-  beside it, at the same place. **Lean with the body** shows how far the head would swing
-  off the wire. A pantograph that is one mesh with the body has to be made a part first,
-  with the Pantographs tool.
+- **Pantographs** stay on the wire, which is drawn in yellow. The base and the arms lean
+  with the roof, and only the head stays level at the height of the wire. The arms reach a
+  few centimetres further as the roof carries them away from it, and where the wire would
+  run off the end of the head, the head slides along to keep it on. A folded pantograph
+  lies on the roof. **Lean with the body** shows how far the head would swing off the wire.
+- For that a pantograph has to be split into parts, which the Pantographs tool does. One
+  that isn't stays upright as a whole: in the `.mdl` it moves out to beside the leaning
+  body, at the same place, and the roof moves under it. One that is one mesh with the body
+  leans with it until the Pantographs tool has made it a part.
 - **Tick the parts that lean.** Wheels and bogies always stay level.
 - **Try it** leans the model in the 3D view before anything is saved.
 - **Remove the tilt** puts the parts back.

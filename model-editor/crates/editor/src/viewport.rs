@@ -261,10 +261,8 @@ pub struct WellPreview {
 
 /// Parts of the loaded model leaning over, for the Tilt panel.
 pub struct LeanPreview {
-    /// Per node of the shown LOD: whether it leans.
-    pub nodes: Vec<bool>,
-    /// Where it moves them from rest.
-    pub matrix: [f32; 16],
+    /// Per node of the shown LOD: where it goes from rest.
+    pub nodes: Vec<[f32; 16]>,
 }
 
 /// Which part of the outline is being dragged.
@@ -1914,8 +1912,7 @@ if theme::button(ui, "Frame")
     fn current_node_pose(&self) -> Option<Vec<[f32; 16]>> {
         let sc = self.anim_scene.as_ref()?;
         if let Some(l) = &self.lean {
-            let on = |i| l.nodes.get(i).copied().unwrap_or(false);
-            let of = |i| if on(i) { l.matrix } else { IDENTITY_F32 };
+            let of = |i| l.nodes.get(i).copied().unwrap_or(IDENTITY_F32);
             return Some((0..sc.nodes.len()).map(of).collect());
         }
         let e = self.anim.event.as_ref()?;

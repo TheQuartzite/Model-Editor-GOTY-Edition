@@ -7,6 +7,10 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.3 (2026-12-25)
+
+- **Fixed · Model Splicer · Short, lowercase file names.** TPF3's mod upload tool complained about capitals and long names. Files the splicer made before keep their old names.
+
 ## 7.0.2 (2026-12-25)
 
 - **Changed · Tilt · Only the pantograph's head stays level.** Its base and arms lean with the roof, and the head stays on the wire. For a model that tilts already, save it again in Tilt.

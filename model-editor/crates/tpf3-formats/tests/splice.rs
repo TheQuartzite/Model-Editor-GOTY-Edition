@@ -461,6 +461,26 @@ fn it_can_be_scaled_and_goes_onto_another_model() {
 }
 
 #[test]
+fn new_files_have_short_lowercase_names() {
+    let (_t, car, _) = cars();
+    let named = car.file.with_file_name("BR Class-66_DBS Cargo_Copy.mdl");
+    fs::rename(&car.file, &named).unwrap();
+    let car = Car::open(car.ws.clone(), &named);
+    let r = front(3.3);
+    let clip = car.copy(&r);
+    let (car, _) = car.with(car.cut(&r));
+    let (_, _) = car.with(car.paste(&spec(&clip, Spot::of(&clip), None)));
+    let mut names: Vec<String> = fs::read_dir(car.file.with_file_name("msh"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("br") && n.ends_with(".msh"))
+        .collect();
+    names.sort();
+    let want = ["c1_0", "c1_1", "p1_0", "p1_1"].map(|n| format!("br_class_66_dbs_{n}.msh"));
+    assert_eq!(names, want);
+}
+
+#[test]
 fn the_cut_out_follows_a_turned_piece_and_keeps_unticked_parts() {
     let (_t, car, _) = cars();
     // A bit of the roof, from above the axles.

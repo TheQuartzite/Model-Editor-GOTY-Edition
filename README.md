@@ -33,7 +33,7 @@ TPF3's official Model Editor is still needed alongside them.
 |---|---|
 | Livery Wizard | Makes a repaint of a vehicle from the game, your mods or the Mod Hub: you pick the new textures, and it writes the model, materials and `mod.json`. |
 | 3D preview | Shows the whole model with its textures, lights, labels and animations, and updates when a texture is saved. |
-| Decals | Puts a picture on the model, cut to the shape of the surface under it. |
+| Decals | Puts a picture on the model, cut to the shape of the surface under it, or makes a nameplate, plaque or badge with depth. |
 | Add or remove parts | Takes parts off a model, or adds parts and pantographs from other models. |
 | Import FBX | Turns an `.fbx` exported by Blender into a new model, or into parts of the open one: meshes, LODs, materials, textures, animations and lights. |
 | Port a mod | Turns the trains of a TPF1 or TPF2 mod into a new TPF3 mod, and leaves out the files it doesn't need. |

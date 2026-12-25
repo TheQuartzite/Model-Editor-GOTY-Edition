@@ -25,6 +25,7 @@ mod mod_details;
 mod model_details;
 mod model_edit;
 mod model_tree;
+mod nameplate;
 mod pan_well;
 mod pantographs;
 mod parts_window;

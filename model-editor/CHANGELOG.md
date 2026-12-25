@@ -7,6 +7,13 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.5.51 (2026-12-25)
+
+- **New · Decals · Nameplates with depth.** Make a nameplate turns text into a solid plate with raised letters and a rim. Choose the font, outline, colours, depth, metal and shine.
+- **New · Decals · Plaques and badges from an image.** Raised plate gives an image a thickness along its outline, and its light or dark parts stand out from the face.
+- **New · Decals · Plates fit the bodyside.** A plate stays flat with edges that reach back to the side, or bends evenly with it. Plates are not yet tried in the game.
+- **Changed · Decals · Save stays in view.** Save to the model and Cancel are at the foot of the panel, however long the settings get.
+
 ## 0.5.49 (2026-12-24)
 
 - **Changed · Tilt · Pantographs stay on the wire.** The pantograph keeps upright and the roof moves under it, as on a Pendolino. For a model that tilts already, open Tilt and save the changes.

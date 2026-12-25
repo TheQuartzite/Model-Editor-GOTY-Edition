@@ -53,6 +53,8 @@ pub struct Config {
     /// Settings › Embellishments. The wireframe phase has its own setting with the
     /// 3D preview's.
     pub embellishments: crate::theme::Motion,
+    /// Settings › Discord.
+    pub discord: discord::Options,
 }
 
 fn yes() -> bool {

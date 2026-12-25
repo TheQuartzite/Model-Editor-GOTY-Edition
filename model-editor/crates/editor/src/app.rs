@@ -199,6 +199,9 @@ pub struct App {
     changes: ChangesWindow,
     /// The first-start animation and set-up, while they show.
     first_start: Option<FirstStart>,
+    discord: discord::Presence,
+    /// The mod folder whose name was last looked up for Discord.
+    discord_mod: Option<(PathBuf, String)>,
     tour: Option<Tour>,
 }
 
@@ -207,6 +210,7 @@ const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 // Tools in the changelog that aren't a command of their own.
 const LABELS: &str = "Labels";
 const UPDATES: &str = "Updates";
+const DISCORD: &str = "Discord";
 
 /// The command that opens a tool of the changelog.
 fn command_for(tool: &str) -> Option<Cmd> {
@@ -242,6 +246,7 @@ fn place_of(tool: &str) -> Place {
         "Mods list" => ("The left panel".into(), false),
         "Menus" => ("The top of the window".into(), false),
         "Buttons and lists" => ("Settings › Embellishments".into(), false),
+        DISCORD => ("Settings › Discord".into(), true),
         "App menu" => ("The Help menu, in the AppImage".into(), false),
         "Copy and paste" => ("Every text box".into(), false),
         "Windows" => ("The Releases page on GitHub".into(), false),
@@ -258,6 +263,7 @@ enum SettingsTab {
     #[default]
     General,
     Embellishments,
+    Discord,
 }
 
 #[derive(Clone)]
@@ -293,6 +299,8 @@ impl App {
         let mut app = App {
             cfg,
             ws,
+            discord: discord::Presence::new(discord::MCE),
+            discord_mod: None,
             mod_root: None,
             model: None,
             unit: None,
@@ -436,10 +444,12 @@ impl App {
                 if let Some(t) = &mut app.viewport.decal_tool {
                     t.start_nameplate(text);
                 }
-            } else if arg == "--settings" || arg == "--embellishments" {
+            } else if arg == "--settings" || arg == "--embellishments" || arg == "--discord" {
                 app.settings_open = true;
                 if arg == "--embellishments" {
                     app.settings_tab = SettingsTab::Embellishments;
+                } else if arg == "--discord" {
+                    app.settings_tab = SettingsTab::Discord;
                 }
             } else if arg == "--mod-details" {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
@@ -3046,6 +3056,10 @@ if theme::button(ui, "Rename…")
         match show.as_deref() {
             None => {}
             Some(UPDATES) => self.updates.check_now(ctx),
+            Some(DISCORD) => {
+                self.settings_open = true;
+                self.settings_tab = SettingsTab::Discord;
+            }
             Some(tool) => {
                 if let Some(c) = command_for(tool) {
                     self.run(c, ctx);
@@ -3054,8 +3068,44 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// What you're working on, for Discord.
+    fn doing(&mut self) -> discord::Doing {
+        let (plain, verb, file) = if self.wizard.is_some() {
+            ("Making a livery", "", None)
+        } else if let Some(u) = &self.unit {
+            ("Editing a multiple unit", "Editing", Some(&u.file))
+        } else if let Some(m) = &self.model {
+            ("Editing a model", "Editing", Some(&m.file))
+        } else if self.mod_root.is_some() {
+            ("Working on a mod", "", None)
+        } else {
+            ("No model open", "", None)
+        };
+        let file = file
+            .and_then(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        // Its name is in a file, so it's read once for each mod, and only if it's shown.
+        if let Some(root) = self.mod_root.as_ref().filter(|_| self.cfg.discord.names) {
+            if self.discord_mod.as_ref().map(|(r, _)| r) != Some(root) {
+                let name = tpf3_formats::modio::display_name(root);
+                self.discord_mod = Some((root.clone(), name));
+            }
+        } else {
+            self.discord_mod = None;
+        }
+        discord::Doing {
+            plain,
+            verb,
+            file,
+            in_mod: self.discord_mod.as_ref().map(|(_, name)| name.clone()),
+        }
+    }
+
     /// Takes the New mark off tools that are open, whichever way they were opened.
     fn note_used(&mut self) {
+        if self.settings_open && self.settings_tab == SettingsTab::Discord {
+            self.log.used(DISCORD);
+        }
         let parts = self.parts.is_some();
         let open = [
             (self.staging.is_some(), Cmd::StagingAreas),
@@ -4204,6 +4254,7 @@ if theme::button(ui, "Rename…")
         if !self.settings_open {
             return;
         }
+        let doing = self.doing();
         let form = self.settings_text.get_or_insert_with(|| SettingsForm {
             game_dir: self
                 .cfg
@@ -4267,6 +4318,9 @@ if theme::button(ui, "Rename…")
             replay: false,
         };
         let before = fx;
+        let presence = &self.discord;
+        let mut shown = self.cfg.discord;
+        let mut discord_changed = false;
         egui::Window::new("Settings")
             .open(&mut open)
             .default_width(520.0)
@@ -4274,10 +4328,18 @@ if theme::button(ui, "Rename…")
                 ui.horizontal(|ui| {
                     ui.selectable_value(tab, SettingsTab::General, "General");
                     ui.selectable_value(tab, SettingsTab::Embellishments, "Embellishments");
+                    if presence.available() {
+                        ui.selectable_value(tab, SettingsTab::Discord, DISCORD);
+                    }
                 });
                 ui.separator();
                 if *tab == SettingsTab::Embellishments {
                     fx.show(ui);
+                    return;
+                }
+                if *tab == SettingsTab::Discord {
+                    let app = "Modular Creation Engine";
+                    discord_changed = presence.settings(ui, app, &mut shown, &doing);
                     return;
                 }
                 egui::Grid::new("settings")
@@ -4412,6 +4474,10 @@ if theme::button(ui, "Rename…")
                     save = true;
                 }
             });
+        if discord_changed {
+            self.cfg.discord = shown;
+            self.save_config();
+        }
         if fx.motion != before.motion {
             self.cfg.embellishments = fx.motion;
             theme::set_motion(ctx, fx.motion);
@@ -4550,6 +4616,8 @@ impl eframe::App for App {
             self.run(c, &ctx);
         }
         self.settings_window(&ctx);
+        let doing = self.doing();
+        self.discord.show(self.cfg.discord, doing);
         self.hub_window(&ctx);
         self.deps_window(&ctx);
         self.file_op_window(&ctx);

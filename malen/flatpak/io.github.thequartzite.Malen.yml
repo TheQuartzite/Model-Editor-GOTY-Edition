@@ -25,6 +25,9 @@ finish-args:
   - --filesystem=/run/media
   # Help > Check for updates asks GitHub for the newest release.
   - --share=network
+  # Discord's local socket, for the Discord settings: the usual one and the Flatpak's.
+  - --filesystem=xdg-run/discord-ipc-0
+  - --filesystem=xdg-run/app/com.discordapp.Discord:create
 modules:
   - name: malen
     buildsystem: simple

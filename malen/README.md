@@ -50,6 +50,12 @@ The first start after installing plays a short animation (any key or click skips
 then lists the folders the Mods list uses and the main shortcuts, and offers a tour of
 the window. Updates don't show it. The Help menu shows both again.
 
+## Discord
+
+*File › Settings* can show Malen on your Discord profile. It is off until you switch it on,
+and then you choose what is shown: what you're doing, the names of the file and mod (off
+until you tick it), the time, and a button to the GitHub page.
+
 ## What it does
 
 | Area | What you get |

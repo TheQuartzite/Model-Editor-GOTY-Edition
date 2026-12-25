@@ -771,6 +771,11 @@ Settings).
 
 ### Embellishments
 
+*Settings › Discord* can show MCE on your Discord profile. It is off until you switch it
+on, and then you choose what is shown: what you're doing, the names of the file and mod
+(off until you tick it), the time, and a button to the GitHub page. MCE talks only to the
+Discord on the same computer.
+
 *Settings › Embellishments* has a switch for every animation. Changes show at once
 and are saved as you click; none of them changes what the editor does.
 

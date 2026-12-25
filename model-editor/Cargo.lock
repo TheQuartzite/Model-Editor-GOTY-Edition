@@ -661,6 +661,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "discord"
+version = "0.1.0"
+dependencies = [
+ "blueprint",
+ "egui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3313,6 +3323,7 @@ dependencies = [
  "changelog",
  "crashlog",
  "desktop-entry",
+ "discord",
  "eframe",
  "fontdb",
  "image",

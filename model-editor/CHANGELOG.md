@@ -36,6 +36,7 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Fixed · Materials · Panel folds up after saving.** The settings you had open now stay open when you save.
 - **Fixed · Labels · Letters-only labels.** The 3D preview showed a line's whole name where a label's filter keeps only part of it, such as the letters on a bus. Now it shows that part.
 - **Changed · Labels · Demo line name N12.** It was 12, which leaves a letters-only label empty. If yours still says 12, change it at Line in the Labels row.
+- **New · Discord · Show MCE on your profile.** Off until you switch it on in Settings › Discord. Shows what you are doing; file and mod names only if you tick them.
 
 ## 7.0.4 (2026-12-25)
 

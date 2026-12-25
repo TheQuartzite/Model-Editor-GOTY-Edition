@@ -4,7 +4,7 @@ use blueprint as theme;
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, vec2};
 
 use crate::adjust::{Adjustment, CHANNEL_NAMES, ChannelOp};
-use crate::app::{CHANGES, FIRST_START, MODS, MalenApp, REPORT, UPDATES, WRAPPED};
+use crate::app::{CHANGES, DISCORD, FIRST_START, MODS, MalenApp, REPORT, UPDATES, WRAPPED};
 use crate::canvas::Drag;
 use crate::desktop::MenuEntry;
 use crate::dialogs::Dialog;
@@ -94,6 +94,14 @@ impl MalenApp {
                 }
                 if ui.add_enabled(has_doc, egui::Button::new("Save As…").shortcut_text("Ctrl+Shift+S")).clicked() {
                     self.save(self.current, true, false);
+                }
+                if self.discord.available() {
+                    ui.separator();
+                    let r = ui.button("Settings…");
+                    if marked(&self.log, ui, r, DISCORD, "").clicked() {
+                        self.settings_open = true;
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 if ui.add_enabled(has_doc, egui::Button::new("Close").shortcut_text("Ctrl+W")).clicked() {

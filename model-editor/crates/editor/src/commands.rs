@@ -260,7 +260,7 @@ impl Cmd {
             Cmd::ModDetails => "Edit the mod's name, description and creators.",
             Cmd::ToggleProblems => "Show or hide the list of problems below the 3D view.",
             Cmd::OpenInArtApp => "Open the selected texture in your art app.",
-            Cmd::Settings => "Set the folders, shortcuts and animations.",
+            Cmd::Settings => "Set the folders, shortcuts, animations and Discord.",
             Cmd::OpenCrashLogs => "Open the folder where the editor saves its crash logs.",
             Cmd::ReportBug => {
                 "Write a bug report or an idea, and post it on the editor's GitHub page."

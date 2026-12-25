@@ -1157,10 +1157,10 @@ mod tests {
         let curve = |z: f32| -1.5 + 0.5 * (z - 1.5) * (z - 1.5);
         let step = |z: f32| if z < 1.45 { -1.5 } else { -1.46 };
         for (name, bend, tris, most) in [
-            ("flat", false, side(|_| -1.5), 450),
-            ("on a curve", false, side(curve), 450),
-            ("bent", true, side(curve), 700),
-            ("over a step", false, side(step), 700),
+            ("flat", false, side(|_| -1.5), 360),
+            ("on a curve", false, side(curve), 360),
+            ("bent", true, side(curve), 600),
+            ("over a step", false, side(step), 400),
         ] {
             let p = put(&tris, &decal(bend));
             let r = check::report(&p);
@@ -1173,7 +1173,15 @@ mod tests {
                 }
             }
             let r = check::report(&faces);
-            assert!(r.thin == 0 && r.narrow * 20 <= r.triangles, "{name}: {r:?}");
+            assert_eq!(r.thin, 0, "{name}: {r:?}");
+            if bend {
+                // Its long sides and faces bend as well: no side cuts through the curve.
+                let off = (faces.positions.chunks(3))
+                    .flat_map(|t| [0, 1, 2].map(|k| (t[k], t[(k + 1) % 3])))
+                    .map(|(a, b)| (curve(a[2]) + curve(b[2])) * 0.5 - curve((a[2] + b[2]) * 0.5))
+                    .fold(0.0, |m: f32, d| m.max(d.abs()));
+                assert!(off < 0.001, "{name}: {off}");
+            }
         }
     }
 

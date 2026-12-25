@@ -249,3 +249,61 @@ fn lines_up_the_cars_of_a_multiple_unit() {
     assert_eq!(sc.nodes.len(), 3);
     assert_eq!(sc.parts[2].node, 2);
 }
+
+/// The preview's reflections need the normal map (kept compressed for the GPU) and
+/// the material's scales, in TPF3's layout and in TPF2's flat one.
+#[test]
+fn reads_what_changes_how_a_material_looks() {
+    use tpf3_formats::scene::MaterialLook;
+    use tpf3_formats::texture::{encode_dds, DdsKind, GpuFormats};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("my_bus");
+    let v = root.join("content/vehicle/bus/my_bus");
+    for d in ["msh", "mat/tex"] {
+        fs::create_dir_all(v.join(d)).unwrap();
+    }
+    fs::write(root.join("mod.json"), r#"{"modId":"my_bus","revision":1}"#).unwrap();
+    write_triangle(&v.join("msh"), "body");
+    fs::write(
+        v.join("mat/body.mtl"),
+        r#"function data() return { type = "PHYSICAL_NRML_MAP", params = {
+            map_albedo_gloss = { fragmentSamplers = { t = { fileName = "tex/a.dds" } } },
+            map_normal = { fragmentSamplers = { normalTex = { fileName = "tex/n.dds", redGreen = true } } },
+            albedo_scale = { fragmentProperties = { { albedoScale = { 51/255, 1, 2.5 } } } },
+            alpha_scale = { fragmentProperties = { { alphaScale = 1.5 } } },
+            normal_scale = { fragmentProperties = { { normalScale = 0.4 } } },
+        } } end"#,
+    )
+    .unwrap();
+    fs::write(v.join("mat/tex/a.dds"), bgra_dds(1, 1, [9, 9, 9, 128])).unwrap();
+    let grey = |s| image::RgbaImage::from_pixel(s, s, image::Rgba([128; 4]));
+    let levels = [grey(8), grey(4), grey(2), grey(1)];
+    fs::write(v.join("mat/tex/n.dds"), encode_dds(&levels, DdsKind::Bc5)).unwrap();
+    let mdl_src = r#"function data() return { version = 2, lods = { { node = {
+        name = "body", mesh = "msh/body.msh", materials = { "mat/body.mtl" } },
+        visibleFrom = 0, visibleTo = 100 } } } end"#;
+    let file = v.join("my_bus.mdl");
+    fs::write(&file, mdl_src).unwrap();
+    let ws = Workspace::new(&root);
+    let loc = ModelLocation::find(&ws, &file);
+    let gpu = GpuFormats {
+        rgtc: true,
+        ..Default::default()
+    };
+    let sc = scene::build_for_gpu(&ws, &loc, &Mdl::parse(mdl_src).unwrap(), 0, gpu);
+    assert!(sc.problems.is_empty(), "{:?}", sc.problems);
+    let m = &sc.materials[0];
+    assert!(m.gloss_in_alpha);
+    assert_eq!(m.look.albedo_scale, [0.2, 1.0, 2.5]);
+    assert_eq!(m.look.alpha_scale, 1.5);
+    assert_eq!(m.look.normal_scale, 0.4);
+    assert_eq!(m.look.emissive_color, [1.0; 3]);
+    let n = &sc.gpu_textures[m.normal.as_ref().unwrap()];
+    assert_eq!((n.width, n.levels.len()), (8, 4));
+
+    let flat = tpf3_formats::mtl::Mtl::parse(
+        "function data() return { params = { albedo_scale = { albedoScale = { 1, 0.5, 0.5 } } } } end",
+    )
+    .unwrap();
+    assert_eq!(MaterialLook::read(&flat).albedo_scale, [1.0, 0.5, 0.5]);
+}

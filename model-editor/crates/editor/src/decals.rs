@@ -58,6 +58,8 @@ pub struct Drawn {
     /// Metal, gloss and AO of a raised plate, which is drawn as a solid.
     /// `None` for a flat picture.
     pub finish: Option<Arc<Rgba>>,
+    /// How shiny a flat picture is.
+    pub gloss: f32,
     /// Changes whenever a picture does.
     pub picture_id: u64,
 }
@@ -603,6 +605,7 @@ impl DecalTool {
             runs: e.runs.clone(),
             picture: e.picture.clone(),
             finish: e.finish.clone(),
+            gloss: e.decal.gloss,
             picture_id: e.picture_id,
         })
     }

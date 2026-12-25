@@ -34,6 +34,7 @@ mod port_window;
 mod sound_sets;
 mod splice_window;
 mod staging_window;
+mod surroundings;
 mod tex_browser;
 mod theme;
 mod tilt_window;

@@ -832,7 +832,8 @@ Decals and plates hold triangles only, with no many-sided faces and no corners h
 along a neighbour's edge. What lies in one plane is joined first, so the model's own
 triangles underneath leave no cuts, and a picture that isn't square is cut along its
 outline. A plate's raised parts are cut out of its face and share their corners with it,
-and each wall is made of four-cornered pieces, two triangles each. Decals and plates from
+and each wall is made of four-cornered pieces, two triangles each. Flat faces get
+only the few extra corners that keep splinters away; most triangles go into the outlines. Decals and plates from
 before 7.0.5 keep their old mesh until you save them again (**Change…**, then **Save to
 the model**).
 

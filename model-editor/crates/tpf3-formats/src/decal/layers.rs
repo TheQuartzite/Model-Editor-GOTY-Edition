@@ -2,8 +2,9 @@
 //!
 //! The plate's outline and those of its raised parts go into the same net, so what
 //! stands out is cut out of the face around it and both share their corners. The
-//! faces are then evened out with corners of their own, which keeps triangles from
-//! getting long and thin.
+//! faces are then evened out with a few corners of their own, which keeps triangles
+//! from getting long and thin. The outlines get no more corners from that: one there
+//! costs twice as many triangles, as the walls have to follow.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -18,9 +19,10 @@ pub(super) type D2 = [f64; 2];
 
 /// No corner sharper than this (degrees), where the outline allows: close up, and
 /// from further away.
-const SHARPEST: [f64; 2] = [15.0, 5.0];
-/// Sides are at most this part of the plate's length.
-const STEPS: f64 = 10.0;
+const SHARPEST: [f64; 2] = [8.0, 5.0];
+/// Sides are at most this part of the plate's length. Every step in a side also costs
+/// two triangles in its wall, so not many.
+const STEPS: f64 = 6.0;
 
 /// What a triangle belongs to.
 pub(super) const NOTHING: u8 = 0;
@@ -113,13 +115,14 @@ pub(super) fn cut(
         })
         .collect();
     // Long sides in even steps, so that both sides of a rim have their corners across
-    // from each other.
+    // from each other, and short enough to follow a bend.
     let longest = {
         let range = |k: usize| {
             let v = points.iter().map(|p| p[k]);
             v.clone().fold(f64::MIN, f64::max) - v.fold(f64::MAX, f64::min)
         };
-        range(0).max(range(1)) / if far { 1.0 } else { STEPS }
+        let longest = range(0).max(range(1)) / if far { 1.0 } else { STEPS };
+        span.map_or(longest, |s| longest.min(s))
     };
     for i in 0..borders.len() {
         let (a, b, kinds) = borders[i];
@@ -146,25 +149,8 @@ pub(super) fn cut(
         span,
     };
     let mut triangles = Vec::new();
-    // What the face around the raised parts splits, they have to follow. The other way
-    // round, a narrow rim would cut up everything.
-    even_out(
-        &mut points,
-        &mut borders,
-        PLATE,
-        &limits,
-        false,
-        &mut triangles,
-    )?;
-    if !raised.is_empty() {
-        even_out(
-            &mut points,
-            &mut borders,
-            RAISED,
-            &limits,
-            true,
-            &mut triangles,
-        )?;
+    for kind in [PLATE, RAISED] {
+        even_out(&mut points, &borders, kind, &limits, &mut triangles)?;
     }
     Some(Layers { points, triangles })
 }
@@ -175,25 +161,28 @@ struct Limits {
     span: Option<f64>,
 }
 
-/// Triangles for everything of one kind, with corners added until none is too sharp:
-/// inside it, and on its borders unless they're to `stay`.
+/// Triangles for everything of one kind, with corners added inside it until none is
+/// too sharp, as far as its borders allow.
 fn even_out(
     points: &mut Vec<D2>,
-    borders: &mut Vec<Border>,
+    borders: &[Border],
     kind: u8,
     limits: &Limits,
-    stay: bool,
     triangles: &mut Vec<([usize; 3], u8)>,
 ) -> Option<()> {
     let mut net = Net::new();
     let mut handles: HashMap<usize, FixedVertexHandle> = HashMap::new();
     // The points of the net, in the order it has them.
     let mut names: Vec<usize> = Vec::new();
-    let own: Vec<usize> = (0..borders.len())
-        .filter(|i| borders[*i].2.contains(&kind))
+    let own: Vec<[usize; 2]> = (borders.iter())
+        .filter(|b| b.2.contains(&kind))
+        .map(|b| [b.0, b.1])
         .collect();
-    for i in &own {
-        for v in [borders[*i].0, borders[*i].1] {
+    if own.is_empty() {
+        return Some(());
+    }
+    for side in &own {
+        for v in *side {
             if let Entry::Vacant(e) = handles.entry(v) {
                 let h = net.insert(Point2::new(points[v][0], points[v][1])).ok()?;
                 e.insert(h);
@@ -203,8 +192,8 @@ fn even_out(
             }
         }
     }
-    for i in &own {
-        let [a, b] = [borders[*i].0, borders[*i].1].map(|v| handles[&v]);
+    for side in own {
+        let [a, b] = side.map(|v| handles[&v]);
         if a != b {
             net.try_add_constraint(a, b);
         }
@@ -212,15 +201,13 @@ fn even_out(
     let mut more = net.num_vertices() * 2 + 200;
     let mut limit = RefinementParameters::new()
         .exclude_outer_faces(true)
+        .keep_constraint_edges()
         .with_angle_limit(AngleLimit::from_deg(limits.sharpest))
         .with_min_required_area(limits.fine * limits.fine);
     if let Some(s) = limits.span {
         // As big as a triangle with sides that long gets.
         limit = limit.with_max_allowed_area((s * s * 0.45).max(limits.fine.powi(2) * 2.0));
         more += 2000;
-    }
-    if stay {
-        limit = limit.keep_constraint_edges();
     }
     let outer = net
         .refine(limit.with_max_additional_vertices(more))
@@ -232,39 +219,6 @@ fn even_out(
     }
     for f in net.inner_faces().filter(|f| !outer.contains(&f.fix())) {
         triangles.push((f.vertices().map(|v| names[v.fix().index()]), kind));
-    }
-    if !stay {
-        for i in own {
-            let (a, b, kinds) = borders[i];
-            let mut last = a;
-            let mut at = handles[&a];
-            let end = handles[&b];
-            // Follow the pieces it's in now.
-            while at != end {
-                let from = net.vertex(at);
-                let (p, q) = (from.position(), net.vertex(end).position());
-                let to = [q.x - p.x, q.y - p.y];
-                let next = from
-                    .out_edges()
-                    .filter(|e| e.is_constraint_edge())
-                    .map(|e| {
-                        let o = e.to().position();
-                        let d = [o.x - p.x, o.y - p.y];
-                        let straight = (d[0] * to[0] + d[1] * to[1]) / d[0].hypot(d[1]);
-                        (straight / to[0].hypot(to[1]), e.to().fix())
-                    })
-                    .max_by(|a, b| a.0.total_cmp(&b.0))
-                    .filter(|n| n.0 > 0.999)?
-                    .1;
-                let name = names[next.index()];
-                if at == handles[&a] {
-                    borders[i].1 = name;
-                } else {
-                    borders.push((last, name, kinds));
-                }
-                (last, at) = (name, next);
-            }
-        }
     }
     Some(())
 }

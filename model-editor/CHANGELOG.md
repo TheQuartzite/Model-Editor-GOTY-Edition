@@ -12,7 +12,7 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · Decals · Copy here.** Saves a copy where the decal is now and keeps it in hand for the next spot. On a saved decal it puts a copy in the middle of the view.
 - **New · Decals · Duplicate.** Starts a second decal beside the first with the same settings, ready to drag into place. Works for pictures, sheets and nameplates.
 - **Changed · Decals · Cleaner meshes.** No many-sided faces and no loose corners along edges. On a flat side a picture is two triangles, or follows its outline instead of steps.
-- **Changed · Decals · Cleaner nameplates.** Even triangles instead of long splinters, and raised letters share their corners with the plate. Save an older plate again to get this.
+- **Changed · Decals · Cleaner nameplates.** Raised letters share their corners with the plate, with few triangles and hardly any splinters. Save an older plate again to get this.
 
 ## 7.0.4 (2026-12-25)
 

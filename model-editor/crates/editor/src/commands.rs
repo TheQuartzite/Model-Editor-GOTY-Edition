@@ -194,7 +194,7 @@ impl Cmd {
             Cmd::CopyFile => "duplicate model selected material",
             Cmd::RenameFile => "model selected material",
             Cmd::ImportFbx => "blender 3d model mesh new vehicle convert msh",
-            Cmd::PortMod => "convert import tpf1 tpf2 transport fever 2 old train zip",
+            Cmd::PortMod => "convert import tpf1 tpf2 transport fever 2 old train tram bus truck plane ship zip",
             Cmd::ModHub => "mod.io",
             Cmd::StagingAreas => "sync update copy mods to the game",
             Cmd::ToggleProblems => "show hide problems",
@@ -229,7 +229,7 @@ impl Cmd {
             Cmd::ImportFbx => {
                 "Turn an .fbx from Blender into a new model, or parts of the open one."
             }
-            Cmd::PortMod => "Turn the trains of a TPF1 or TPF2 mod into a new TPF3 mod.",
+            Cmd::PortMod => "Turn the vehicles of a TPF1 or TPF2 mod into a new TPF3 mod.",
             Cmd::ModHub => "List the mods installed from mod.io, to open or copy.",
             Cmd::StagingAreas => {
                 "Compare your staging area with the game's, and update either one."

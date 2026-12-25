@@ -234,7 +234,7 @@ fn folder(r: &Report) -> PathBuf {
 fn a_tpf2_train() {
     let (_tmp, m, r) = run(tpf2);
     assert_eq!((m.game, m.name.as_str()), (Game::Tpf2, "Night Train"));
-    assert_eq!(m.others, [("road vehicles or trams", 1)]);
+    assert_eq!(m.others, [("private cars", 1)]);
     assert_eq!((m.sounds.len(), &m.sounds[0].plan), (1, &SoundPlan::Own));
     assert_eq!((r.vehicles, r.sets, r.sound_sets), (2, 1, 1));
     assert_eq!((r.lamps, r.smoke), (2, 2));
@@ -337,4 +337,218 @@ fn stopping_and_bad_choices_leave_nothing() {
     let none = tmp.path().join("nothing");
     put(&none, "readme.txt", "x");
     assert!(OldMod::read(&none, &|_| {}).is_err());
+}
+
+/// A model of eight boxes: 1 to 8 are its nodes, with a wheel at 2 and 3.
+fn model(root: &Path, file: &str, metadata: &str) {
+    let node = |mesh: &str, x: i32| {
+        format!(
+            r#"{{ mesh = "x/{mesh}.msh", materials = {{ "x/paint.mtl" }},
+                transf = {{ 2,0,0,0, 0,2,0,0, 0,0,2,0, {x},0,1,1 }} }},"#
+        )
+    };
+    let nodes: String = ["body", "w1", "w2", "a", "b", "c", "d", "e"]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| node(m, i as i32))
+        .collect();
+    put(
+        root,
+        &format!("res/models/model/vehicle/{file}"),
+        format!(
+            r#"function data() return {{ version = 1,
+            boundingInfo = {{ bbMin = {{ -2, -1, 0 }}, bbMax = {{ 2, 1, 4 }} }},
+            lods = {{ {{ visibleFrom = 0, visibleTo = 500, node = {{ children = {{ {nodes} }} }} }} }},
+            metadata = {{ {metadata} }} }} end"#
+        ),
+    );
+}
+
+fn every_kind(root: &Path) {
+    put(
+        root,
+        "mod.lua",
+        "function data() return { info = { name = 'Mixed', authors = {} } } end",
+    );
+    put(
+        root,
+        "res/models/material/x/paint.mtl",
+        r#"function data() return { type = "PHYSICAL", params = {
+            map_albedo = { fileName = "paint.tga", type = "TWOD" } } } end"#,
+    );
+    put(root, "res/textures/paint.tga", tga([10, 20, 200, 255]));
+    for (n, z) in [("body", 1.0), ("w1", 0.5), ("w2", 0.6), ("a", 0.1)] {
+        mesh(root, &format!("x/{n}.msh"), z, "");
+    }
+    for (n, z) in [("b", 0.2), ("c", 0.3), ("d", 0.4), ("e", 0.7)] {
+        mesh(root, &format!("x/{n}.msh"), z, "");
+    }
+    let carries = |carrier: &str, what: &str| {
+        format!(
+            r#"transportVehicle = {{ carrier = "{carrier}", compartmentsList = {{ {{ loadConfigs = {{ {{
+                cargoEntries = {{ {{ capacity = 8, type = "{what}" }} }}, toHide = {{}} }} }} }} }} }},"#
+        )
+    };
+    let road = r#"roadVehicle = { topSpeed = 20, weight = 11,
+        engine = { type = "DIESEL", power = 200, tractiveEffort = 50 },
+        soundSet = { name = "bus_modern", horn = "" },
+        configs = { { wheels = { "x/w1.msh" }, axles = { "x/w2.msh" }, steeringParts = { 4 },
+            brakeLights = { 5 }, blinkLightsLeft = { 6 }, blinkLightsRight = { 7 }, headLights = { 8 },
+            fakeBogies = { { group = 1, position = 6, offset = 0 }, { group = 1, position = 2, offset = 0 },
+                { group = 1, position = -1, offset = 0 }, { group = 1, position = -4, offset = 0 } } } } },"#;
+    let people = carries("ROAD", "PASSENGERS");
+    let seat = "seatProvider = { seats = { { group = 1, crew = true } } },";
+    model(root, "bus/one.mdl", &format!("{road} {people} {seat}"));
+    model(root, "bus/two.mdl", &format!("{road} {people}"));
+    model(root, "car/small.mdl", &format!("{road} car = {{}},"));
+    let coal = carries("ROAD", "COAL");
+    model(root, "truck/lorry.mdl", &format!("{road} {coal} {seat}"));
+    let people = carries("TRAM", "PASSENGERS");
+    model(
+        root,
+        "tram/tram.mdl",
+        &format!(
+            r#"railVehicle = {{ topSpeed = 15, weight = 20, soundSet = {{ name = "tram_modern" }},
+            engines = {{ {{ type = "ELECTRIC", power = 100, tractiveEffort = 50 }} }},
+            configs = {{ {{ axles = {{ "x/w1.msh" }}, blinkingLights0 = {{ 5 }}, blinkingLights1 = {{ 6 }} }} }} }},
+            {people} {seat}"#
+        ),
+    );
+    let people = carries("AIR", "PASSENGERS");
+    model(
+        root,
+        "plane/plane.mdl",
+        &format!(
+            r#"airVehicle = {{ topSpeed = 200, weight = 20100, maxPayload = 500, maxThrust = 138000,
+            idleThrust = 6400, timeToFullThrust = 2, wingArea = 122, type = "SMALL",
+            configs = {{ {{ wheels = {{ "x/w1.msh" }}, axles = {{ "x/w2.msh" }}, steeringParts = {{}},
+                aileronLeft = {{ ids = {{ 4 }}, maxAngle = 30 }}, flaps = {{ ids = {{ 5 }}, maxAngle = 20 }},
+                props = {{ 6 }}, propsBlurred = {{ 7 }}, strobeLights = {{ 8 }} }} }} }},
+            soundConfig = {{ soundSet = {{ name = "aircraft_jet_modern" }} }}, {people} {seat}"#
+        ),
+    );
+    let people = carries("WATER", "PASSENGERS");
+    model(
+        root,
+        "ship/ship.mdl",
+        &format!(
+            r#"waterVehicle = {{ topSpeed = 12, weight = 177000, area = 10, availPower = 5000, maxRpm = 300,
+            type = "BIG", waterLine = {{ {{ -3, 0 }}, {{ 3, 0 }} }},
+            configs = {{ {{ paddles = {{ ids = {{ 4 }}, maxAngle = 0 }},
+                rudder = {{ ids = {{ 5 }}, maxAngle = 60 }}, flags = {{ ids = {{ 6 }}, maxAngle = 9 }} }} }} }},
+            soundConfig = {{ soundSet = {{ name = "ship_steamer" }} }}, {people} {seat}"#
+        ),
+    );
+}
+
+#[test]
+fn every_kind_of_vehicle() {
+    let (_tmp, m, r) = run(every_kind);
+    assert_eq!(m.others, [("private cars", 1)]);
+    let kinds: Vec<_> = m.vehicles.iter().map(|v| v.kind()).collect();
+    assert_eq!(kinds, ["Bus", "Bus", "Plane", "Ship", "Tram", "Truck"]);
+    // In the folder of what most of them are.
+    let dir = folder(&r);
+    assert!(dir
+        .to_string_lossy()
+        .replace('\\', "/")
+        .contains("content/vehicle/bus/"));
+    let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+    let check = |f: &str, all: &[&str]| {
+        let text = read(f);
+        for has in all {
+            assert!(text.contains(has), "{f}: {has}\n{text}");
+        }
+        text
+    };
+    let one = check(
+        "one.mdl",
+        &[
+            "transportModes = { \"BUS\", }",
+            "engineTransportModes = { \"BUS\", }",
+            "carrier = \"ROAD\"",
+            "axles = { \"w2\", }",
+            "wheels = { \"w1\", }",
+            "steeringParts = { \"a\", }",
+            "::/vehicle/shared/default_road.trf",
+            "::/vehicle/shared/ani/brake_lights_on.ani",
+            "::/vehicle/shared/ani/blink_lights_left_off.ani",
+            "::/vehicle/shared/ani/blink_lights_right_on.ani",
+            "weightEmpty = 11000",
+            "power = 200",
+            "drivingLicense = \"BUS\"",
+            // The front one of four, and one in the middle of the rest.
+            "position = 6,",
+            "position = -1,",
+            // The game at hand isn't known, so only a set that is sure to be there.
+            "::/vehicle/truck/shared/sound/truck_old.snd",
+        ],
+    );
+    assert_eq!(one.matches("position = ").count(), 2);
+    assert!(!one.contains("friction"));
+    check(
+        "lorry.mdl",
+        &[
+            "transportModes = { \"TRUCK\", }",
+            "drivingLicense = \"TRUCK\"",
+        ],
+    );
+    check(
+        "tram.mdl",
+        &[
+            "transportModes = { \"TRAM\", \"ELECTRIC_TRAM\", }",
+            "engineTransportModes = { \"ELECTRIC_TRAM\", }",
+            "::/vehicle/tram/shared/default_tram.trf",
+            "::/vehicle/tram/shared/sound/tram_modern.snd",
+            "blink_lights_left_on",
+            "drivingLicense = \"TRAM\"",
+        ],
+    );
+    let plane = check(
+        "plane.mdl",
+        &[
+            "transportModes = { \"SMALL_AIRCRAFT\", }",
+            "::/vehicle/shared/default_air.trf",
+            "hasFlaps = true",
+            "weightEmpty = 20100",
+            "weightMaxPayload = 500",
+            // One metre up, and as far along as its place in the list.
+            "wheelRadii = { ",
+            "id = \"ani/aileron_left.ani\"",
+            "props_off",
+            "props_blurred_on",
+            "strobe_lights",
+            "drivingLicense = \"AIR\"",
+        ],
+    );
+    assert!(!plane.contains("soundConfig"));
+    // Flush with the wing, then the back edge down.
+    let flaps = read("ani/flaps.ani");
+    assert!(
+        flaps.contains("times = { 0, 1000, }") && flaps.contains("0.34202, 0,"),
+        "{flaps}"
+    );
+    let ship = check(
+        "ship.mdl",
+        &[
+            "transportModes = { \"SHIP\", }",
+            "weightEmpty = 177000",
+            "waterLine = {",
+            "id = \"ani/paddles.ani\"",
+            "id = \"ani/rudder.ani\"",
+            "drivingLicense = \"WATER\"",
+        ],
+    );
+    assert!(!ship.contains("landVehicle"));
+    for (fix, about) in [
+        (Fix::Sounds, "Plane"),
+        (Fix::Parts, "Ship (flags)"),
+        (Fix::Lights, "Tram"),
+    ] {
+        let found = r
+            .todo
+            .iter()
+            .any(|t| t.fix == fix && t.about.iter().any(|a| a == about));
+        assert!(found, "{about}: {:#?}", r.todo);
+    }
 }

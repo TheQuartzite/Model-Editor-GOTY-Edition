@@ -30,13 +30,57 @@ impl Game {
     }
 }
 
+/// What a vehicle runs on, and what TPF3 calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Carrier {
+    Rail,
+    Tram,
+    Bus,
+    Truck,
+    Ship,
+    Plane,
+    Helicopter,
+}
+
+impl Carrier {
+    /// The folder below `content/vehicle/` that TPF3 keeps them in.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Carrier::Rail => "train",
+            Carrier::Tram => "tram",
+            Carrier::Bus => "bus",
+            Carrier::Truck => "truck",
+            Carrier::Ship => "ship",
+            Carrier::Plane => "plane",
+            Carrier::Helicopter => "helicopter",
+        }
+    }
+
+    pub fn is_road(self) -> bool {
+        matches!(self, Carrier::Bus | Carrier::Truck)
+    }
+
+    pub fn is_air(self) -> bool {
+        matches!(self, Carrier::Plane | Carrier::Helicopter)
+    }
+}
+
+/// The parts of the metadata that say how a vehicle moves.
+pub const BODIES: [&str; 4] = ["railVehicle", "roadVehicle", "waterVehicle", "airVehicle"];
+
+/// The one of [`BODIES`] that a model has.
+pub fn body(data: &V) -> Option<&V> {
+    BODIES.iter().find_map(|b| data.at(&["metadata", b]))
+}
+
 #[derive(Debug)]
 pub struct Vehicle {
     /// Below `res/models/model/`, in its real spelling.
     pub file: String,
     pub name: String,
+    pub carrier: Carrier,
     pub years: (i64, i64),
-    /// `ELECTRIC`, `DIESEL`, `STEAM`; none for a wagon.
+    /// `ELECTRIC`, `DIESEL`, `STEAM`, `HORSE`; none for a wagon.
     pub engine: Option<String>,
     pub passengers: bool,
     /// Only the heading of a group of vehicles in the old game's menu.
@@ -50,6 +94,15 @@ pub struct Vehicle {
 
 impl Vehicle {
     pub fn kind(&self) -> &'static str {
+        match self.carrier {
+            Carrier::Rail => {}
+            Carrier::Tram => return "Tram",
+            Carrier::Bus => return "Bus",
+            Carrier::Truck => return "Truck",
+            Carrier::Ship => return "Ship",
+            Carrier::Plane => return "Plane",
+            Carrier::Helicopter => return "Helicopter",
+        }
         match (self.engine.as_deref(), self.passengers) {
             (Some("STEAM"), _) => "Steam",
             (Some("DIESEL"), _) => "Diesel",
@@ -87,8 +140,8 @@ pub enum SoundPlan {
 pub struct SoundUse {
     pub name: String,
     pub plan: SoundPlan,
-    /// The game's set that fits the first vehicle using it.
-    pub stand_in: &'static str,
+    /// The old games' sets that fit the first vehicle using it, best first.
+    pub stand_ins: &'static [&'static str],
     /// Keys of the vehicles that use it.
     pub vehicles: Vec<String>,
 }
@@ -173,9 +226,9 @@ impl OldMod {
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(if has.is_empty() {
-                "There are no locomotives, coaches or wagons in it.".into()
+                "There are no vehicles in it.".into()
             } else {
-                format!("There are no locomotives, coaches or wagons in it, only {has}. Those can't be ported yet.")
+                format!("There are no vehicles for players in it, only {has}. Those can't be ported yet.")
             });
         }
         Ok(m)
@@ -281,24 +334,18 @@ impl OldMod {
 
     fn read_vehicles(&mut self, progress: &(dyn Fn(f32) + Sync)) {
         let mut todo = Vec::new();
-        let (mut road, mut water, mut air) = (0, 0, 0);
         for path in self.source.list(MODELS, ".mdl") {
             let text = self.source.text(path).unwrap_or_default();
             let k = path.to_lowercase();
-            let rail = text.contains("railVehicle");
             // Some mods put the metadata together in a script of their own.
             let built = text.contains("require")
-                && ["/train/", "/waggon/", "/wagon/"]
-                    .iter()
-                    .any(|d| k.contains(d));
-            if rail || built {
+                && [
+                    "train", "waggon", "wagon", "tram", "bus", "truck", "ship", "plane",
+                ]
+                .iter()
+                .any(|d| k.contains(&format!("/vehicle/{d}/")));
+            if built || BODIES.iter().any(|b| text.contains(b)) {
                 todo.push(path.to_string());
-            } else if text.contains("roadVehicle") {
-                road += 1;
-            } else if text.contains("waterVehicle") {
-                water += 1;
-            } else if text.contains("airVehicle") {
-                air += 1;
             }
         }
         let next = AtomicUsize::new(0);
@@ -325,10 +372,17 @@ impl OldMod {
         found.sort_by_key(|(p, _)| p.to_lowercase());
         let mut vehicles = Vec::new();
         let mut problems = Vec::new();
+        let mut cars = 0;
         for (path, got) in found {
             match got {
-                Ok(data) if data.at(&["metadata", "railVehicle"]).is_some() => {
-                    vehicles.push(self.vehicle_from(&path[MODELS.len()..], data));
+                Ok(data) if body(&data).is_some() => {
+                    let car = data.at(&["metadata", "roadVehicle"]).is_some()
+                        && data.at(&["metadata", "transportVehicle"]).is_none();
+                    if car {
+                        cars += 1;
+                    } else {
+                        vehicles.push(self.vehicle_from(&path[MODELS.len()..], data));
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => problems.push((path.clone(), e)),
@@ -347,15 +401,10 @@ impl OldMod {
         self.vehicles = vehicles;
         let cons = self.source.list("res/construction/", ".con").count()
             + self.source.list("res/construction/", ".module").count();
-        self.others = [
-            ("road vehicles or trams", road),
-            ("ships", water),
-            ("aircraft", air),
-            ("constructions", cons),
-        ]
-        .into_iter()
-        .filter(|(_, n)| *n > 0)
-        .collect();
+        self.others = [("private cars", cars), ("constructions", cons)]
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .collect();
     }
 
     fn vehicle_from(&self, file: &str, data: V) -> Vehicle {
@@ -365,15 +414,11 @@ impl OldMod {
                 .and_then(V::num)
                 .map_or(0, |n| n as i64)
         };
-        let engine = meta(&["railVehicle", "engines"])
-            .map(V::list)
-            .unwrap_or_default()
-            .iter()
-            .find(|e| !e.is_empty())
-            .map(|e| {
-                let kind = e.get("type").and_then(V::text).unwrap_or("DIESEL");
-                kind.to_uppercase()
-            });
+        let body = body(&data).unwrap_or(&V::Nil);
+        let mut engine = engines(body).first().map(|e| {
+            let kind = e.get("type").and_then(V::text).unwrap_or("DIESEL");
+            kind.to_uppercase()
+        });
         let name = self.say(meta(&["description", "name"]));
         let loads = super::cargo::loads(meta(&["transportVehicle"]).unwrap_or(&V::Nil));
         let passengers = loads.iter().flatten().flat_map(|l| &l.entries).any(|e| {
@@ -381,13 +426,45 @@ impl OldMod {
                 .and_then(V::text)
                 .is_none_or(|t| t == "PASSENGERS")
         });
-        let sound = meta(&["railVehicle", "soundSet"]).and_then(|s| {
-            s.text()
-                .or_else(|| s.get("name").and_then(V::text))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        });
+        let sound = [body.get("soundSet"), meta(&["soundConfig", "soundSet"])]
+            .into_iter()
+            .flatten()
+            .find_map(|s| {
+                s.text()
+                    .or_else(|| s.get("name").and_then(V::text))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            });
+        let has = |b: &str| meta(&[b]).is_some();
+        let says = |v: Option<&V>, what: &str| {
+            v.and_then(V::text)
+                .is_some_and(|t| t.eq_ignore_ascii_case(what))
+        };
+        let carrier = if has("railVehicle") {
+            if says(meta(&["transportVehicle", "carrier"]), "TRAM") {
+                Carrier::Tram
+            } else {
+                Carrier::Rail
+            }
+        } else if has("waterVehicle") {
+            Carrier::Ship
+        } else if has("airVehicle") {
+            let lifts = body.get("isHelicopter") == Some(&V::Bool(true));
+            if lifts || says(body.get("type"), "HELICOPTER") {
+                Carrier::Helicopter
+            } else {
+                Carrier::Plane
+            }
+        } else if passengers {
+            Carrier::Bus
+        } else {
+            Carrier::Truck
+        };
+        // Ships don't say what drives them.
+        if carrier == Carrier::Ship && sound.as_ref().is_some_and(|s| s.contains("steam")) {
+            engine = Some("STEAM".into());
+        }
         // TPF2 reads TPF1's layout too, but its files have a version, name their loads
         // differently and count days instead of years.
         let old = data
@@ -409,6 +486,7 @@ impl OldMod {
             } else {
                 name.trim().to_string()
             },
+            carrier,
             years: (year("yearFrom"), year("yearTo")),
             engine,
             passengers,
@@ -463,6 +541,12 @@ impl OldMod {
             .filter(|(own, group)| own != group)
             .map(|(_, group)| group)
             .collect();
+        // Some are of another kind than the vehicles listed under them.
+        let kinds: BTreeMap<String, Carrier> = self
+            .vehicles
+            .iter()
+            .filter_map(|v| Some((group_of(&v.data)?, v.carrier)))
+            .collect();
         let used: BTreeSet<&String> = self.sets.iter().flat_map(|s| &s.parts).collect();
         for v in &mut self.vehicles {
             let k = key(&v.file);
@@ -472,6 +556,9 @@ impl OldMod {
                 .and_then(V::bool)
                 .unwrap_or(false);
             v.heading = !used.contains(&k) && (v.empty || (named.contains(&k) && only_sets));
+            if let (true, Some(c)) = (v.heading, kinds.get(&k)) {
+                v.carrier = *c;
+            }
         }
     }
 
@@ -485,11 +572,7 @@ impl OldMod {
                 .or_insert_with(|| SoundUse {
                     name: name.clone(),
                     plan: SoundPlan::Missing,
-                    stand_in: sounds::stand_in(
-                        v.engine.as_deref(),
-                        v.passengers,
-                        v.years.0 >= 1960,
-                    ),
+                    stand_ins: sounds::stand_ins(v),
                     vehicles: Vec::new(),
                 })
                 .vehicles
@@ -501,7 +584,7 @@ impl OldMod {
                     Ok(_) => SoundPlan::Own,
                     Err(e) => SoundPlan::Unreadable(e),
                 },
-                None if sounds::game_set(&u.name).is_some() => SoundPlan::Game,
+                None if sounds::is_old_set(&u.name) => SoundPlan::Game,
                 None => SoundPlan::Missing,
             };
         }
@@ -575,6 +658,19 @@ fn info_from_text(text: &str) -> V {
     }
     out.set("authors", V::List(list));
     out
+}
+
+/// The engines of a vehicle. Road vehicles had only one.
+pub fn engines(body: &V) -> Vec<V> {
+    let one = body.get("engine").filter(|e| matches!(e, V::Map(_)));
+    body.get("engines")
+        .map(V::list)
+        .unwrap_or_default()
+        .iter()
+        .chain(one)
+        .filter(|e| !e.is_empty())
+        .cloned()
+        .collect()
 }
 
 /// The vehicle that a vehicle is grouped under.

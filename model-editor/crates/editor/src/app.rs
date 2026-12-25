@@ -3150,7 +3150,7 @@ if theme::button(ui, "Rename…")
     fn open_port(&mut self, ctx: &egui::Context, from: Option<&Path>) {
         let w = self.port.get_or_insert_with(PortWindow::default);
         if let Some(f) = from {
-            w.read(ctx, f);
+            w.read(ctx, f, &self.cfg);
         }
     }
 

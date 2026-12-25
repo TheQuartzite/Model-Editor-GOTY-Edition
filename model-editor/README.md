@@ -425,16 +425,18 @@ Not covered: bones and skinned meshes, shape keys, and draft animals.
 
 ## Porting TPF1 and TPF2 mods
 
-**File › Port a mod…** (Ctrl+Shift+Y, or `--port=old_mod.zip`) turns the locomotives,
-coaches, wagons and train sets of a mod for TPF1 or TPF2 into a new TPF3 mod in your
+**File › Port a mod…** (Ctrl+Shift+Y, or `--port=old_mod.zip`) turns the trains,
+trams, buses, trucks, planes and ships of a mod for TPF1 or TPF2 into a new TPF3 mod in your
 staging area. It reads the mod's folder or a ZIP of it, and never changes the old mod.
 
 ![The Port a mod window](docs/screenshots/port-a-mod.png)
 
 - **What comes along:** models in both of the old layouts, their meshes, materials,
   textures, animations, seats, cameras, labels, smoke, visible loads, sound sets, names in
-  every language, and the menu groups. Head and tail lights that switch with the direction
-  use TPF3's own animations for it.
+  every language, and the menu groups. Head and tail lights that switch with the direction,
+  brake lights and indicators use TPF3's own animations for it. Propellers, paddles,
+  rudders, ailerons, elevators, flaps and landing, beacon and strobe lights get animations
+  that do what the old settings said.
 - **What changes:** every file gets a plain lower-case name in one folder. TGA textures,
   and DDS textures in a format TPF3 doesn't take, become DDS. Speeds, weights and ages are
   worked out in TPF3's units, and cargo types become TPF3's.
@@ -442,13 +444,16 @@ staging area. It reads the mod's folder or a ZIP of it, and never changes the ol
   once, and copies of the game's dirt and rust textures are replaced by the game's own.
   Both can be switched off.
 - **Sounds:** a mod's own sound set is converted. For one that can't be, or that isn't in
-  the mod, choose one of the game's.
+  the mod, choose one of the game's. Set the game folder in Settings to choose from all of
+  them: without it only the sets known by name are offered, and none for planes and ships.
 - **Afterwards** the first vehicle opens in the 3D preview, and a list says what still
   needs a hand, with a button for the tool that does it.
 
 ![A ported locomotive and the list of what is left to do](docs/screenshots/port-report.png)
 
-Not covered: road vehicles, trams, ships, aircraft, constructions and scripts. Parts that a
+Not covered: private cars, constructions, assets and scripts. Flags on ships don't wave.
+Which way rudders, ailerons, elevators and flaps turn, and which side a tram's indicators
+are on, isn't certain, so look at them in the game. Parts that a
 mod borrowed from the old game or from another mod are left out and listed. The menu
 pictures have to be made anew with the Icon Maker.
 

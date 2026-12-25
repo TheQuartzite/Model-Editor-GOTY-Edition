@@ -500,6 +500,42 @@ pub fn numbers(
     changed
 }
 
+/// How wide a [`reset_button`] is.
+pub const RESET: f32 = 24.0;
+
+/// A small round arrow that puts one value back. Without anything to put back it
+/// only keeps the place free, so that the rows line up.
+pub fn reset_button(ui: &mut Ui, on: bool, hint: &str) -> bool {
+    let size = vec2(RESET, ui.spacing().interact_size.y);
+    if !on {
+        ui.allocate_exact_size(size, Sense::hover());
+        return false;
+    }
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, true, "Reset"));
+    let c = theme::p();
+    let col = if r.hovered() || r.has_focus() {
+        c.accent
+    } else {
+        c.text_dim
+    };
+    let (mid, radius) = (rect.center(), 5.0);
+    let on_ring = |deg: f32| mid + radius * eframe::egui::Vec2::angled(deg.to_radians());
+    let ring: Vec<_> = (0..=20)
+        .map(|i| on_ring(-150.0 + 14.0 * i as f32))
+        .collect();
+    let start = ring[0];
+    let line = Stroke::new(1.6, col);
+    ui.painter().line(ring, line);
+    ui.painter().line(
+        vec![start - vec2(0.5, 4.5), start, start + vec2(4.5, 0.0)],
+        line,
+    );
+    r.on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
+}
+
 /// Keep what scrolls clear of the scroll bar, for a panel made of full-width rows.
 pub fn clear_of_scroll_bar(ui: &mut Ui) {
     let scroll = &mut ui.spacing_mut().scroll;

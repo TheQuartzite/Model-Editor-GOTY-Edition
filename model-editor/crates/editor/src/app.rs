@@ -3839,6 +3839,7 @@ if theme::button(ui, "Rename…")
             MaterialEvent::Close => self.materials = None,
             MaterialEvent::Picked(p) => self.selection = Selection::Material(p),
             MaterialEvent::Saved(done, select) => {
+                let view = w.view();
                 self.materials = None;
                 self.status = done.message.clone();
                 self.last_file_op = Some(done);
@@ -3847,6 +3848,9 @@ if theme::button(ui, "Rename…")
                 if let Some(p) = select {
                     self.selection = Selection::Material(p.clone());
                     self.open_materials(Some(p));
+                    if let Some(w) = self.materials.as_mut() {
+                        w.set_view(view);
+                    }
                 }
                 self.validate();
             }

@@ -847,10 +847,14 @@ upside down, tick **Store the texture upside down**.
   the parts you tick, in every LOD. This is also how to change a material that belongs to
   the game or another mod: make a copy.
 - **Textures** lists the slots of the type. **Choose…** opens the texture browser;
-  **Plain one** makes a new texture in a neutral colour.
-- **Settings** covers the parameters in the docs: transparency, lighting, two-sided,
-  recolouring, dirt and rust, overlays, window light, glow, tint, layering, fading and
-  moving textures. Anything else in the file is kept as it is.
+  **Plain one** makes a new texture in a neutral colour. The round arrow puts back
+  the saved one.
+- **Settings** has the same list, names and order as the game's own Materials Editor:
+  albedo scale, alpha scale, alpha test, colour blend, dirt/rust and so on.
+  **Albedo scale** has a slider and a number for each of red, green and blue, and
+  **Lock values** keeps the three the same. Sliders go to 2; type a higher number in
+  the box. The round arrow takes a setting out of the file, so the game uses its own
+  values. Anything else in the file is kept as it is.
 
 Nothing is written until you save, and Undo is in the status bar.
 

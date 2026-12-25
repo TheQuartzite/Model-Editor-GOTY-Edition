@@ -7,6 +7,13 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 0.5.52 (2026-12-25)
+
+- **New · Model Splicer · Cut or copy a piece of a model.** Put a box round it in the 3D view. Surfaces are cut at the box, in every LOD. In the Tools menu, or Ctrl+Shift+X.
+- **New · Model Splicer · A clipboard for pieces.** They stay after you open another model or restart the app, until you delete them.
+- **New · Model Splicer · Paste into this or another model.** Move, turn and scale the piece in the 3D view before it is saved. Other end puts it on the other end of the vehicle.
+- **New · Model Splicer · Cut out what is in its place.** A tick box while placing: the 3D view shows the model with the hole. The model can keep its own bogies and wheels.
+
 ## 0.5.51 (2026-12-25)
 
 - **New · Decals · Nameplates with depth.** Make a nameplate turns text into a solid plate with raised letters and a rim. Choose the font, outline, colours, depth, metal and shine.

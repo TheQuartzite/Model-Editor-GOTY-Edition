@@ -29,6 +29,7 @@ pub enum Cmd {
     Pantographs,
     Decals,
     Parts,
+    Splice,
     Materials,
     ModelDetails,
     SoundSets,
@@ -70,6 +71,7 @@ impl Cmd {
         Cmd::AssetMenus,
         Cmd::Decals,
         Cmd::Parts,
+        Cmd::Splice,
         Cmd::Materials,
         Cmd::ModDetails,
         Cmd::ToggleProblems,
@@ -106,6 +108,7 @@ impl Cmd {
             Cmd::Pantographs => "pantographs",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
+            Cmd::Splice => "splice",
             Cmd::Materials => "materials",
             Cmd::ModelDetails => "model_details",
             Cmd::SoundSets => "sound_sets",
@@ -145,6 +148,7 @@ impl Cmd {
             Cmd::Pantographs => "Pantographs…",
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
+            Cmd::Splice => "Model Splicer…",
             Cmd::Materials => "Materials…",
             Cmd::ModelDetails => "Model details…",
             Cmd::SoundSets => "Sound sets…",
@@ -171,6 +175,7 @@ impl Cmd {
                 "put images on the model nameplate plaque badge insignia raised letters text"
             }
             Cmd::OpenInArtApp => "paint selected texture malen",
+            Cmd::Splice => "cut copy and paste a piece clipboard split shorten lengthen cab",
             Cmd::Parts => "add a pantograph headlights taillights",
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
@@ -243,6 +248,7 @@ impl Cmd {
             Cmd::Decals => {
                 "Put an image on the model's surface, or a nameplate or badge with depth."
             }
+            Cmd::Splice => "Cut or copy a piece of a model, and paste it here or onto another.",
             Cmd::Parts => "Take parts off, or add parts and pantographs from other models.",
             Cmd::ModelDetails => {
                 "Edit the model's name, years, particles and every other value in its file."
@@ -273,6 +279,7 @@ impl Cmd {
             Cmd::Decals => ToolIcon::Sticker,
             Cmd::OpenInArtApp => ToolIcon::Brush,
             Cmd::Parts => ToolIcon::Puzzle,
+            Cmd::Splice => ToolIcon::Scissors,
             Cmd::Materials => ToolIcon::Ball,
             Cmd::PanWell => ToolIcon::Well,
             Cmd::Tilt => ToolIcon::Tilt,
@@ -356,6 +363,7 @@ impl Cmd {
             Cmd::Materials,
             Cmd::SoundSets,
             Cmd::Parts,
+            Cmd::Splice,
             Cmd::PanWell,
             Cmd::Tilt,
             Cmd::Pantographs,
@@ -394,6 +402,7 @@ impl Cmd {
             Cmd::Pantographs => "Ctrl+Shift+U",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
+            Cmd::Splice => "Ctrl+Shift+X",
             Cmd::Materials => "Ctrl+Shift+T",
             Cmd::ModelDetails => "Ctrl+M",
             Cmd::SoundSets => "Ctrl+Shift+S",

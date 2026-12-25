@@ -8,12 +8,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::cargo;
-use super::look::{group_of, key, stem, Game, OldMod, SoundPlan, Vehicle, MODELS};
+use super::look::{
+    body, engines, group_of, key, stem, Carrier, Game, OldMod, SoundPlan, Vehicle, BODIES, MODELS,
+};
 use super::pictures::{self, Clear, Role};
-use super::sounds;
 use super::value::V;
 use super::{Fix, Options, Report};
 use crate::material::{self, Catalog};
+use crate::mdl::mat_mul;
 use crate::msh::RawMesh;
 
 const IDENTITY: [f64; 16] = [
@@ -28,6 +30,16 @@ const GAME_MATERIALS: &[&str] = &[
     "vehicle/train/emissive/train_all_lights.mtl",
     "vehicle/train/emissive/train_red_lights.mtl",
 ];
+
+/// Whether TPF3 has a lamp material of the old games under the same name.
+fn is_game_material(file: &str) -> bool {
+    let k = key(file);
+    ["bus", "car", "truck", "tram"].iter().any(|t| {
+        ["all", "add", "brake", "blink"]
+            .iter()
+            .any(|l| k == format!("vehicle/{t}/emissive/{t}_{l}_lights.mtl"))
+    }) || GAME_MATERIALS.contains(&k.as_str())
+}
 
 /// A slow piece of work whose result has a name already.
 pub struct Job {
@@ -55,6 +67,8 @@ struct Mesh {
     hi: [f64; 3],
 }
 
+type Corners = ([f64; 3], [f64; 3]);
+
 /// The nodes of one level of detail, numbered as the old games did.
 #[derive(Default)]
 struct Level {
@@ -80,6 +94,8 @@ pub struct Porter<'a> {
     taken: BTreeSet<String>,
     same: HashMap<(String, u64), String>,
     meshes: HashMap<String, Option<Mesh>>,
+    /// The corners of each new mesh, by its new name.
+    bounds: HashMap<String, Corners>,
     materials: HashMap<(String, bool), String>,
     textures: HashMap<(String, Role), Option<String>>,
     clear: HashMap<String, Clear>,
@@ -201,12 +217,76 @@ fn any_node(n: &V, f: &dyn Fn(&V) -> bool) -> bool {
         .any(|c| any_node(c, f))
 }
 
+/// A turn by some degrees around x, y or z.
+fn turned(axis: usize, degrees: f64) -> [f64; 16] {
+    let round = |x: f64| (x * 1e6).round() / 1e6;
+    let (s, c) = degrees.to_radians().sin_cos();
+    let (s, c) = (round(s), round(c));
+    let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+    let mut m = IDENTITY;
+    m[a * 4 + a] = c;
+    m[a * 4 + b] = s;
+    m[b * 4 + a] = -s;
+    m[b * 4 + b] = c;
+    m
+}
+
+/// TPF3 takes two fake bogies for a node. Lorries of the old games often had one for
+/// each axle: the front one stays, and one in the middle of the others stands for them.
+fn two_each(bogies: Vec<V>) -> Vec<V> {
+    let on = |b: &V| b.get("group").and_then(V::text).map(String::from);
+    let at = |b: &V, k: &str| b.get(k).and_then(V::num).unwrap_or(0.0);
+    let mut out: Vec<V> = Vec::new();
+    for b in &bogies {
+        if out.iter().any(|o| on(o) == on(b)) {
+            continue;
+        }
+        let mut same: Vec<&V> = bogies.iter().filter(|o| on(o) == on(b)).collect();
+        if same.len() > 2 {
+            same.sort_by(|a, b| at(b, "position").total_cmp(&at(a, "position")));
+            let rest = &same[1..];
+            let mut middle = rest[0].clone();
+            for k in ["position", "offset"] {
+                let sum: f64 = rest.iter().map(|b| at(b, k)).sum();
+                middle.set(k, V::Num(sum / rest.len() as f64));
+            }
+            out.extend([same[0].clone(), middle]);
+        } else {
+            out.extend(same.into_iter().cloned());
+        }
+    }
+    out
+}
+
+fn moved(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
+}
+
+/// The nodes that the game turns as a vehicle rolls.
+#[derive(Default)]
+struct Rolling {
+    axles: Vec<String>,
+    /// These steer too.
+    wheels: Vec<String>,
+    /// These only steer.
+    steering: Vec<String>,
+}
+
+impl Rolling {
+    fn has(&self, name: &str) -> bool {
+        [&self.axles, &self.wheels, &self.steering]
+            .iter()
+            .any(|l| l.iter().any(|n| n == name))
+    }
+}
+
 impl<'a> Porter<'a> {
-    pub fn new(m: &'a OldMod, opt: &'a Options) -> Self {
+    /// `kind` is what most of the vehicles are: it says which folder they go in.
+    pub fn new(m: &'a OldMod, opt: &'a Options, kind: Carrier) -> Self {
         Porter {
             m,
             opt,
-            folder: format!("vehicle/train/{}", opt.mod_id),
+            folder: format!("vehicle/{}/{}", kind.folder(), opt.mod_id),
             report: Report::default(),
             files: Vec::new(),
             jobs: Vec::new(),
@@ -217,6 +297,7 @@ impl<'a> Porter<'a> {
             taken: BTreeSet::new(),
             same: HashMap::new(),
             meshes: HashMap::new(),
+            bounds: HashMap::new(),
             materials: HashMap::new(),
             textures: HashMap::new(),
             clear: HashMap::new(),
@@ -378,6 +459,7 @@ impl<'a> Porter<'a> {
             self.same.insert(("msh/".into(), h), name.clone());
             name
         });
+        self.bounds.insert(name.clone(), (lo, hi));
         Some(Mesh {
             name,
             parts: raw.submeshes.len(),
@@ -492,7 +574,7 @@ impl<'a> Porter<'a> {
         let path = format!("res/models/material/{file}");
         let old = match self.use_file(&path) {
             Some(p) => self.m.run(&p),
-            None if GAME_MATERIALS.contains(&key(file).as_str()) => {
+            None if is_game_material(file) => {
                 return format!("::/{}", key(file));
             }
             None => Err("it isn't in the mod".into()),
@@ -1389,28 +1471,44 @@ impl<'a> Porter<'a> {
             .sounds
             .iter()
             .find(|u| u.name.eq_ignore_ascii_case(name))?;
-        let chosen = self.opt.sounds.get(&u.name.to_lowercase()).cloned();
-        let game = |n: &str| sounds::game_set(n);
-        let set = match (&chosen, &u.plan) {
-            (Some(n), _) => game(n),
-            (None, SoundPlan::Own) => self.sound_set(name).or_else(|| game(u.stand_in)),
-            (None, SoundPlan::Game) => game(&name.to_lowercase()),
+        let here = &self.opt.installed;
+        let chosen = self.opt.sounds.get(&u.name.to_lowercase());
+        let stand_in = here.stand_in(u).and_then(|n| here.set(&n));
+        let set = match (chosen, &u.plan) {
+            (Some(n), _) => here.set(n),
+            (None, SoundPlan::Own) => self.sound_set(name).or(stand_in),
+            (None, SoundPlan::Game) => stand_in,
             (None, _) => {
-                self.report.todo(
-                    Fix::Sounds,
-                    "Sound sets that are missing or couldn't be converted. One of the game's is used",
-                    name,
-                );
-                game(u.stand_in)
+                if stand_in.is_some() {
+                    self.report.todo(
+                        Fix::Sounds,
+                        "Sound sets that are missing or couldn't be converted. One of the game's is used",
+                        name,
+                    );
+                }
+                stand_in
             }
-        }?;
+        };
+        let Some(set) = set else {
+            self.report.todo(
+                Fix::Sounds,
+                "Vehicles without a sound: their sound set isn't in the mod, and it isn't known what TPF3 calls it. Choose one",
+                &v.name,
+            );
+            return None;
+        };
         let mut new = V::map([("soundSet", V::map([("name", V::Str(set))]))]);
-        let horn = v
-            .data
-            .at(&["metadata", "railVehicle", "soundSet", "horn"])
-            .and_then(V::text)
-            .filter(|h| !h.is_empty())
-            .map(String::from);
+        let meta = v.data.get("metadata").unwrap_or(&V::Nil);
+        let horn = [
+            body(&v.data).and_then(|b| b.at(&["soundSet", "horn"])),
+            meta.at(&["soundConfig", "soundSet", "horn"]),
+            meta.at(&["soundConfig", "effects", "horn"]),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|h| h.text().or_else(|| h.list().first()?.text()))
+        .filter(|h| !h.is_empty())
+        .map(String::from);
         if let Some(h) = horn {
             match self.wav(&h) {
                 Some(p) => {
@@ -1453,7 +1551,7 @@ impl<'a> Porter<'a> {
                 });
                 Some(name["sound/".len()..].to_string())
             }
-            None => sounds::stock_sound(file),
+            None => self.opt.installed.sound(file),
         };
         self.wavs.insert(k, made.clone());
         made
@@ -1596,6 +1694,7 @@ impl<'a> Porter<'a> {
             })
             .filter(|p| !p.is_empty())?;
         let mut seats = p.take("seats").unwrap_or(empty());
+        let says = |k: &str, what: &str| p.get(k).and_then(V::text) == Some(what);
         for s in seats.list_mut() {
             let node = s
                 .get("group")
@@ -1603,6 +1702,9 @@ impl<'a> Porter<'a> {
                 .and_then(|i| names.get(i))
                 .map_or(ROOT, String::as_str);
             s.set("group", V::s(node));
+            if s.get("transf").and_then(V::matrix).is_none() {
+                s.set("transf", V::nums(&IDENTITY));
+            }
             let standing = s.take("standing") == Some(V::Bool(true));
             if s.get("animation").is_none() {
                 s.set("animation", V::s(if standing { "idle" } else { "sitting" }));
@@ -1614,6 +1716,16 @@ impl<'a> Porter<'a> {
                 s.take("forward");
             }
         }
+        let license = match v.carrier {
+            Carrier::Rail => "RAIL",
+            Carrier::Tram => "TRAM",
+            Carrier::Bus => "BUS",
+            Carrier::Truck => "TRUCK",
+            Carrier::Ship => "WATER",
+            Carrier::Helicopter => "HELICOPTER",
+            Carrier::Plane if says("drivingLicense", "AIR_OUTDOOR") => "AIR_OUTDOOR",
+            Carrier::Plane => "AIR",
+        };
         let mut crew = Vec::new();
         for c in p.get("crewModels").map(V::list).unwrap_or_default() {
             let Some(file) = c.text() else { continue };
@@ -1633,7 +1745,7 @@ impl<'a> Porter<'a> {
         }
         Some(V::map([
             ("crewModels", V::List(crew)),
-            ("drivingLicense", V::s("RAIL")),
+            ("drivingLicense", V::s(license)),
             ("seats", seats),
         ]))
     }
@@ -1681,6 +1793,214 @@ impl<'a> Porter<'a> {
         Some(c)
     }
 
+    /// The animations that take the place of a list of parts in the old settings. `angle`
+    /// is how far a part turns at most.
+    fn events(
+        &mut self,
+        v: &Vehicle,
+        field: &str,
+        angle: f64,
+        blurred: bool,
+    ) -> Option<Vec<(String, V)>> {
+        let switch = |e: &str| {
+            Some(
+                ["on", "off"]
+                    .map(|s| format!("{e}_{s}"))
+                    .map(|e| (e.clone(), on_the_game(&e)))
+                    .to_vec(),
+            )
+        };
+        // Files of the game that show a part, and hide it.
+        let show = || on_the_game("brake_lights_on");
+        let hide = || on_the_game("brake_lights_off");
+        for end in ["front", "back", "inner"] {
+            match field.strip_prefix(end) {
+                Some("ForwardParts") => return switch(&format!("{end}_forward_parts")),
+                Some("BackwardParts") => return switch(&format!("{end}_backward_parts")),
+                _ => {}
+            }
+        }
+        let (land, air) = (
+            v.carrier.is_road() || v.carrier == Carrier::Tram,
+            v.carrier.is_air(),
+        );
+        let turn = [(0.0, -angle), (500.0, 0.0), (1000.0, angle)];
+        let watch = "Rudders, ailerons, elevators and flaps turn by themselves now. Look in the game whether each turns the right way";
+        match field {
+            "brakeLights" if land => switch("brake_lights"),
+            "blinkLightsLeft" if land => switch("blink_lights_left"),
+            "blinkLightsRight" if land => switch("blink_lights_right"),
+            "blinkingLights0" | "blinkingLights1" if v.carrier == Carrier::Tram => {
+                self.report.todo(
+                    Fix::Lights,
+                    "Indicators of trams. The old mod doesn't say which side is which, so look whether they blink on the right one",
+                    &v.name,
+                );
+                switch(if field.ends_with('0') {
+                    "blink_lights_left"
+                } else {
+                    "blink_lights_right"
+                })
+            }
+            "paddles" => Some(vec![("paddles".into(), self.spin("paddles", 1))]),
+            "props" => {
+                let mut events = vec![("props_on".into(), self.spin("props", 0))];
+                if blurred {
+                    events.push(("props_off".into(), hide()));
+                }
+                Some(events)
+            }
+            "propsBlurred" => Some(vec![
+                ("props_blurred_on".into(), self.spin("props", 0)),
+                ("props_blurred_off".into(), hide()),
+            ]),
+            "landingLight" | "landingLights" => Some(vec![
+                ("landing_light_on".into(), show()),
+                ("landing_light_off".into(), hide()),
+            ]),
+            "beaconLights" | "strobeLights" => {
+                let (event, lit): (&str, &[f64]) = if field == "beaconLights" {
+                    ("beacon_lights", &[0.0, 80.0])
+                } else {
+                    ("strobe_lights", &[0.0, 50.0, 151.0, 200.0])
+                };
+                Some(vec![(event.into(), self.flash(event, lit))])
+            }
+            "rudder" | "aileronLeft" | "aileronRight" | "elevator" | "flaps" => {
+                self.report.todo(Fix::Parts, watch, &v.name);
+                let (event, axis) = match field {
+                    "rudder" => ("rudder", 2),
+                    "aileronLeft" => ("aileron_left", 1),
+                    "aileronRight" => ("aileron_right", 1),
+                    "elevator" => ("elevator", 1),
+                    _ => ("flaps", 1),
+                };
+                let made = if field == "flaps" {
+                    // From flush with the wing to the back edge down.
+                    self.turning("flaps", axis, &[(0.0, 0.0), (1000.0, -angle)])
+                } else {
+                    self.turning(event, axis, &turn)
+                };
+                Some(vec![(event.into(), made)])
+            }
+            _ if v.carrier == Carrier::Ship || air => {
+                self.report.todo(
+                    Fix::Parts,
+                    "Moving parts that TPF3 has no movement for stay still",
+                    &format!("{} ({field})", v.name),
+                );
+                None
+            }
+            _ => {
+                self.report.todo(
+                    Fix::Lights,
+                    "Lamps listed the way TPF3 no longer reads are always lit. Set them up again",
+                    &v.name,
+                );
+                None
+            }
+        }
+    }
+
+    /// An animation of the new mod's own.
+    fn moving(&mut self, name: &str, frames: &[(f64, [f64; 16])]) -> V {
+        let file = V::map([
+            (
+                "times",
+                V::List(frames.iter().map(|(t, _)| V::Num(*t)).collect()),
+            ),
+            (
+                "transfs",
+                V::List(frames.iter().map(|(_, m)| V::nums(m)).collect()),
+            ),
+        ]);
+        let text = file.to_file().into_bytes();
+        // Every vehicle uses the same few, which isn't worth a mention.
+        let merged = self.report.merged;
+        let at = self.put("ani/", name, ".ani", text);
+        self.report.merged = merged;
+        V::map([
+            ("type", V::s("FILE_REF")),
+            ("params", V::map([("id", V::Str(at))])),
+        ])
+    }
+
+    /// Turn around an axis (x, y, z), by the given degrees at the given times.
+    fn turning(&mut self, name: &str, axis: usize, stops: &[(f64, f64)]) -> V {
+        let frames: Vec<_> = stops.iter().map(|(t, a)| (*t, turned(axis, *a))).collect();
+        self.moving(name, &frames)
+    }
+
+    /// Once round in a second.
+    fn spin(&mut self, name: &str, axis: usize) -> V {
+        let stops: Vec<_> = (0..=12)
+            .map(|i| ((i as f64 * 1000.0 / 12.0).round(), i as f64 * 30.0))
+            .collect();
+        self.turning(name, axis, &stops)
+    }
+
+    /// Lit from the first time to the second, and so on; dark for the rest of a second.
+    fn flash(&mut self, name: &str, lit: &[f64]) -> V {
+        // Too small to see, but still something that has a size.
+        let mut dark = IDENTITY.map(|x| x * 0.001);
+        dark[15] = 1.0;
+        let mut frames = Vec::new();
+        for l in lit.as_chunks::<2>().0 {
+            if l[0] > 0.0 {
+                frames.push((l[0] - 1.0, dark));
+            }
+            frames.extend([(l[0], IDENTITY), (l[1], IDENTITY), (l[1] + 1.0, dark)]);
+        }
+        frames.push((1000.0, dark));
+        self.moving(name, &frames)
+    }
+
+    /// The corners of what a node shows, in its own space.
+    fn corners(&self, n: &V) -> Option<Corners> {
+        let mut all: Option<Corners> = None;
+        let mut add = |(lo, hi): Corners| {
+            let a = all.get_or_insert((lo, hi));
+            for i in 0..3 {
+                a.0[i] = a.0[i].min(lo[i]);
+                a.1[i] = a.1[i].max(hi[i]);
+            }
+        };
+        if let Some(b) = n
+            .get("mesh")
+            .and_then(V::text)
+            .and_then(|m| self.bounds.get(m))
+        {
+            add(*b);
+        }
+        for c in n.get("children").map(V::list).unwrap_or_default() {
+            let Some(b) = self.corners(c) else { continue };
+            let at = c.get("transf").and_then(V::matrix).unwrap_or(IDENTITY);
+            for i in 0..8 {
+                let p = [0, 1, 2].map(|k| if i >> k & 1 == 0 { b.0[k] } else { b.1[k] });
+                let p = moved(&at, p);
+                add((p, p));
+            }
+        }
+        all
+    }
+
+    /// Where the wheel called `name` stands, along and above, and its radius.
+    fn wheel(&self, n: &V, parent: &[f64; 16], name: &str) -> Option<(f64, f64, f64)> {
+        let at = n.get("transf").and_then(V::matrix).unwrap_or(IDENTITY);
+        let at = mat_mul(parent, &at);
+        if n.get("name").and_then(V::text) != Some(name) {
+            return n
+                .get("children")?
+                .list()
+                .iter()
+                .find_map(|c| self.wheel(c, &at, name));
+        }
+        let (lo, hi) = self.corners(n)?;
+        let middle = moved(&at, [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0));
+        let size = at[8..11].iter().map(|x| x * x).sum::<f64>().sqrt();
+        Some((middle[0], middle[2], (hi[2] - lo[2]) / 2.0 * size))
+    }
+
     /// Convert one vehicle. `group` is the new file it is listed under.
     pub fn vehicle(&mut self, v: &Vehicle, group: Option<String>) {
         self.used.extend(
@@ -1715,7 +2035,7 @@ impl<'a> Porter<'a> {
             }
         }
         let meta = data.get("metadata").cloned().unwrap_or_default();
-        let rail = meta.get("railVehicle").cloned().unwrap_or_default();
+        let moves = body(&data).cloned().unwrap_or_default();
         let transport = meta.get("transportVehicle").cloned().unwrap_or_default();
         let mut doors = [0.0; 2];
         let mut levels = self.new_levels(&data, &mut doors);
@@ -1726,12 +2046,12 @@ impl<'a> Porter<'a> {
             .map(|l| l.1.names.clone())
             .unwrap_or_default();
 
-        let configs = rail
+        let configs = moves
             .get("configs")
             .map(V::list)
             .unwrap_or_default()
             .to_vec();
-        let mut axles: Vec<String> = Vec::new();
+        let mut rolling = Rolling::default();
         let mut bogies = Vec::new();
         for (lod, level, was) in &mut levels {
             // One configuration may stand for every level.
@@ -1739,16 +2059,32 @@ impl<'a> Porter<'a> {
                 continue;
             };
             let own = configs.len() > *was || level.names.len() == names.len();
-            let wheels: Vec<String> = config
-                .get("axles")
-                .map(V::list)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|a| a.text().map(key))
-                .collect();
-            for (name, file) in level.names.iter().zip(&level.files) {
-                if !file.is_empty() && wheels.contains(file) && !axles.contains(name) {
-                    axles.push(name.clone());
+            // Parts are listed by their mesh, or by their number.
+            let listed = |list: Option<&V>| -> Vec<String> {
+                let list = list.map(V::list).unwrap_or_default();
+                let files: Vec<String> = list.iter().filter_map(|a| a.text().map(key)).collect();
+                let numbers: Vec<usize> = list
+                    .iter()
+                    .filter_map(V::index)
+                    .filter(|i| *i > 0 && own)
+                    .collect();
+                let mut out = Vec::new();
+                for (i, (name, file)) in level.names.iter().zip(&level.files).enumerate() {
+                    if (!file.is_empty() && files.contains(file)) || numbers.contains(&i) {
+                        out.push(name.clone());
+                    }
+                }
+                out
+            };
+            for (field, list) in [
+                ("axles", &mut rolling.axles),
+                ("wheels", &mut rolling.wheels),
+                ("steeringParts", &mut rolling.steering),
+            ] {
+                for n in listed(config.get(field)) {
+                    if !list.contains(&n) {
+                        list.push(n);
+                    }
                 }
             }
             let mut fake = Vec::new();
@@ -1764,66 +2100,69 @@ impl<'a> Porter<'a> {
                 }
                 fake.push(b);
             }
-            bogies.push(V::List(fake));
+            bogies.push(V::List(two_each(fake)));
             let V::Map(fields) = config else { continue };
             for (field, list) in fields {
-                if list.is_empty() || matches!(field.as_str(), "axles" | "fakeBogies" | "axleRadii")
+                let ids = list.get("ids").unwrap_or(list);
+                if ids.is_empty()
+                    || matches!(
+                        field.as_str(),
+                        "axles"
+                            | "wheels"
+                            | "steeringParts"
+                            | "fakeBogies"
+                            | "axleRadii"
+                            | "wheelRadii"
+                            // These are always lit.
+                            | "headLights"
+                    )
                 {
                     continue;
                 }
-                let event = ["front", "back", "inner"].iter().find_map(|end| {
-                    let way = field.strip_prefix(end)?;
-                    match way {
-                        "ForwardParts" => Some(format!("{end}_forward_parts")),
-                        "BackwardParts" => Some(format!("{end}_backward_parts")),
-                        _ => None,
-                    }
-                });
-                let Some(event) = event else {
-                    self.report.todo(
-                        Fix::Lights,
-                        "Lamps listed the way TPF3 no longer reads are always lit. Set them up again",
-                        &v.name,
-                    );
+                let nodes = listed(Some(ids));
+                let angle = list.get("maxAngle").and_then(V::num).unwrap_or(0.0);
+                let blurred = config.get("propsBlurred").is_some_and(|p| !p.is_empty());
+                let Some(events) = self.events(v, field, angle, blurred) else {
                     continue;
                 };
-                for i in list
-                    .list()
-                    .iter()
-                    .filter_map(V::index)
-                    .filter(|i| *i > 0 && own)
-                {
-                    let Some(node) = level
-                        .names
-                        .get(i)
-                        .and_then(|n| find_node(lod.get_mut("node")?, n))
+                for n in nodes {
+                    let Some(node) = lod.get_mut("node").and_then(|root| find_node(root, &n))
                     else {
                         continue;
                     };
                     let mut a = node.take("animations").unwrap_or_default();
-                    for state in ["on", "off"] {
-                        let e = format!("{event}_{state}");
-                        a.set(&e, on_the_game(&e));
+                    for (event, animation) in &events {
+                        a.set(event, animation.clone());
                     }
                     node.set("animations", a);
-                    self.report.lamps += 1;
+                    if events.iter().any(|(e, _)| e.ends_with("_on")) && !field.contains("rops") {
+                        self.report.lamps += 1;
+                    }
                 }
             }
         }
+        rolling.axles.retain(|a| !rolling.wheels.contains(a));
         // From where on nothing moves any more.
-        let moves = |lod: &V| {
+        let is_moving = |lod: &V| {
             lod.get("node").is_some_and(|n| {
                 any_node(n, &|n| {
                     n.get("animations").is_some_and(|a| !a.is_empty())
                         || n.get("name")
                             .and_then(V::text)
-                            .is_some_and(|n| axles.iter().any(|a| a == n))
+                            .is_some_and(|n| rolling.has(n))
                 })
             })
         };
+        // Parts that hang on a bogie of their own swing in curves.
+        let swings = |b: &V| {
+            b.list()
+                .iter()
+                .any(|b| b.get("group").and_then(V::text) != Some(ROOT))
+        };
         let still_from = levels
             .iter()
-            .take_while(|(lod, ..)| moves(lod))
+            .enumerate()
+            .take_while(|(i, (lod, ..))| is_moving(lod) || bogies.get(*i).is_some_and(swings))
             .count()
             .max(1);
 
@@ -1885,53 +2224,153 @@ impl<'a> Porter<'a> {
             V::map([("noise", score.clone()), ("pollution", score)]),
         );
 
-        let engines: Vec<V> = rail
-            .get("engines")
-            .map(V::list)
-            .unwrap_or_default()
-            .iter()
-            .filter(|e| !e.is_empty())
-            .cloned()
-            .collect();
-        let speed = rail.get("topSpeed").and_then(V::num).unwrap_or(0.0);
-        let weight = rail.get("weight").and_then(V::num).unwrap_or(0.0);
+        let engines = engines(&moves);
+        let powered = !engines.is_empty();
         let electric = engines
             .iter()
             .all(|e| e.get("type").and_then(V::text) == Some("ELECTRIC"));
-        let powered = !engines.is_empty();
-        new.set(
-            "landVehicle",
-            V::map([
+        let names_of = |l: &[String]| V::List(l.iter().map(V::s).collect());
+        let number = |k: &str| moves.get(k).and_then(V::num).unwrap_or(0.0);
+        // Kilometres an hour in TPF1, metres a second since.
+        let speed = number("topSpeed") / if old_game { 3.6 } else { 1.0 };
+        // Tonnes on land. Ships and planes were in kilograms already, at least in TPF2.
+        let weight = number("weight");
+        let weight = match v.carrier {
+            Carrier::Ship | Carrier::Plane | Carrier::Helicopter if weight >= 1000.0 => weight,
+            _ => (weight * 1000.0).round(),
+        };
+        let small = moves.get("type").and_then(V::text) == Some("SMALL");
+        let small_or = |a: &'static str, b: &'static str| if small { vec![a] } else { vec![b] };
+        let (carrier, transformator, modes) = match v.carrier {
+            Carrier::Rail => (
+                "RAIL",
+                "train/shared/default_train",
+                vec!["TRAIN", "ELECTRIC_TRAIN"],
+            ),
+            Carrier::Tram => (
+                "TRAM",
+                "tram/shared/default_tram",
+                vec!["TRAM", "ELECTRIC_TRAM"],
+            ),
+            Carrier::Bus => ("ROAD", "shared/default_road", vec!["BUS"]),
+            Carrier::Truck => ("ROAD", "shared/default_road", vec!["TRUCK"]),
+            Carrier::Ship => (
+                "WATER",
+                "ship/shared/default_ship",
+                small_or("SMALL_SHIP", "SHIP"),
+            ),
+            Carrier::Plane => (
+                "AIR",
+                "shared/default_air",
+                small_or("SMALL_AIRCRAFT", "AIRCRAFT"),
+            ),
+            Carrier::Helicopter => ("AIR", "shared/default_air", vec!["HELICOPTER"]),
+        };
+        let on_rails = matches!(v.carrier, Carrier::Rail | Carrier::Tram);
+        if on_rails || v.carrier.is_road() {
+            let mut land = V::map([
                 ("engines", V::List(engines)),
-                // Kilometres an hour in TPF1, metres a second since.
-                (
-                    "topSpeed",
-                    V::Num(if old_game { speed / 3.6 } else { speed }),
-                ),
-                ("weightEmpty", V::Num((weight * 1000.0).round())),
+                ("topSpeed", V::Num(speed)),
+                ("weightEmpty", V::Num(weight)),
                 ("weightMaxPayload", V::Num(0.0)),
                 ("curveSpeedScale", V::Num(1.0)),
-                ("brakeDeceleration", V::Num(2.5)),
-                ("friction", V::Num(0.02)),
-            ]),
-        );
-        new.set(
-            "railVehicle",
-            V::map([(
-                "config",
-                V::map([
-                    ("axles", V::List(axles.iter().map(V::s).collect())),
-                    ("fakeBogies", V::List(bogies)),
-                ]),
-            )]),
-        );
+            ]);
+            if on_rails {
+                land.set("brakeDeceleration", V::Num(2.5));
+                land.set("friction", V::Num(0.02));
+            }
+            new.set("landVehicle", land);
+        }
+        let mut config = V::map([
+            ("axles", names_of(&rolling.axles)),
+            ("fakeBogies", V::List(bogies)),
+        ]);
+        if !on_rails {
+            config.set("wheels", names_of(&rolling.wheels));
+            config.set("steeringParts", names_of(&rolling.steering));
+        }
+        match v.carrier {
+            Carrier::Rail | Carrier::Tram => {
+                new.set("railVehicle", V::map([("config", config)]));
+            }
+            Carrier::Bus | Carrier::Truck => {
+                new.set("roadVehicle", V::map([("config", config)]));
+            }
+            Carrier::Ship => {
+                let mut w = V::map([
+                    ("topSpeed", V::Num(speed)),
+                    ("weightEmpty", V::Num(weight)),
+                    ("weightMaxPayload", V::Num(number("maxPayload"))),
+                    (
+                        "waterLine",
+                        moves.get("waterLine").cloned().unwrap_or(empty()),
+                    ),
+                ]);
+                for k in ["area", "availPower", "maxRpm"] {
+                    w.set(k, V::Num(number(k)));
+                }
+                new.set("waterVehicle", w);
+            }
+            Carrier::Plane | Carrier::Helicopter => {
+                let mut a = V::map([
+                    ("topSpeed", V::Num(speed)),
+                    ("weightEmpty", V::Num(weight)),
+                    ("weightMaxPayload", V::Num(number("maxPayload"))),
+                    (
+                        "hasFlaps",
+                        V::Bool(levels.iter().any(|(l, ..)| {
+                            l.get("node").is_some_and(|n| {
+                                any_node(n, &|n| n.at(&["animations", "flaps"]).is_some())
+                            })
+                        })),
+                    ),
+                ]);
+                for k in [
+                    "maxThrust",
+                    "idleThrust",
+                    "timeToFullThrust",
+                    "wingArea",
+                    "maxTakeOffWeight",
+                ] {
+                    if moves.get(k).and_then(V::num).is_some() {
+                        a.set(k, V::Num(number(k)));
+                    }
+                }
+                if v.carrier == Carrier::Helicopter {
+                    a.set("isHelicopter", V::Bool(true));
+                }
+                for (list, radii, nodes) in [
+                    ("axles", "axleRadii", &rolling.axles),
+                    ("wheels", "wheelRadii", &rolling.wheels),
+                ] {
+                    let round = |n: f64| V::Num((n * 1000.0).round() / 1000.0);
+                    let mut places = Vec::new();
+                    let mut sizes = Vec::new();
+                    for n in nodes {
+                        let found = levels
+                            .iter()
+                            .find_map(|(l, ..)| self.wheel(l.get("node")?, &IDENTITY, n));
+                        let (x, z, radius) = found.unwrap_or_default();
+                        places.push(V::map([
+                            ("position", V::List(vec![round(x), round(z)])),
+                            ("radius", round(radius)),
+                        ]));
+                        sizes.push(round(radius));
+                    }
+                    a.set(list, V::List(places));
+                    config.set(radii, V::List(sizes));
+                }
+                a.set("config", config);
+                new.set("airVehicle", a);
+            }
+        }
         new.set(
             "transformatorConfig",
             V::map([
                 ("skipFromLod", V::Num(still_from as f64)),
                 (
                     "transformator",
-                    V::map([("name", V::s("::/vehicle/train/shared/default_train.trf"))]),
+                    V::map([("name", V::Str(format!("::/vehicle/{transformator}.trf")))]),
                 ),
             ]),
         );
@@ -1957,20 +2396,20 @@ impl<'a> Porter<'a> {
         if let Some(i) = indicator {
             new.set("loadIndicator", i);
         }
-        let modes = |m: &[&str]| V::List(m.iter().map(|m| V::s(*m)).collect());
+        let list = |m: &[&str]| V::List(m.iter().map(|m| V::s(*m)).collect());
+        let own_power = match (on_rails, powered, electric) {
+            (false, ..) => list(&modes),
+            (true, false, _) => empty(),
+            // Only under the wire.
+            (true, true, true) => list(&modes[1..]),
+            (true, true, false) => list(&modes),
+        };
         let mut t = V::map([
-            ("carrier", V::s("RAIL")),
+            ("carrier", V::s(carrier)),
             ("compartments", compartments),
             ("entrances", empty()),
-            ("transportModes", modes(&["TRAIN", "ELECTRIC_TRAIN"])),
-            (
-                "engineTransportModes",
-                match (powered, electric) {
-                    (false, _) => empty(),
-                    (true, true) => modes(&["ELECTRIC_TRAIN"]),
-                    (true, false) => modes(&["TRAIN", "ELECTRIC_TRAIN"]),
-                },
-            ),
+            ("transportModes", list(&modes)),
+            ("engineTransportModes", own_power),
             // Without a tag it is only the heading of its group.
             (
                 "filterTags",
@@ -2009,8 +2448,8 @@ impl<'a> Porter<'a> {
             "maintenance",
             "description",
             "emission",
-            "railVehicle",
             "transportVehicle",
+            "soundConfig",
             "seatProvider",
             "cameraConfig",
             "particleSystem",
@@ -2020,7 +2459,8 @@ impl<'a> Porter<'a> {
         ];
         if let V::Map(m) = &meta {
             for (k, x) in m {
-                if !KNOWN.contains(&k.as_str()) && !x.is_empty() {
+                let known = KNOWN.contains(&k.as_str()) || BODIES.contains(&k.as_str());
+                if !known && !x.is_empty() && *x != V::Bool(false) {
                     let what = format!("{} ({k})", v.name);
                     self.report.todo(
                         Fix::Details,

@@ -7,6 +7,13 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.0.7 (2026-12-25)
+
+- **New · Port a mod · Trams, buses and trucks.** They come along like trains, with their wheels, steering, brake lights and indicators. Private cars stay behind.
+- **New · Port a mod · Planes and ships.** Rudders, ailerons, flaps, propellers, paddles and flashing lights get TPF3 animations. Check in the game that each turns the right way.
+- **New · Port a mod · The installed game's sounds.** With the game folder set in Settings, choose from all of the game's vehicle sound sets for a mod whose own is missing.
+- **Changed · Port a mod · Two fake bogies for each part.** TPF3 takes no more. For lorries with one for each axle, one in the middle of the rear axles stands for those.
+
 ## 7.0.4 (2026-12-25)
 
 - **New · Model Splicer · A wall behind a spliced cab.** The Wall tab closes the body where a piece was joined on, so the saloon no longer shows through the windscreen.

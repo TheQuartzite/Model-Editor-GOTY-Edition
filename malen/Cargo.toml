@@ -1,6 +1,6 @@
 [package]
 name = "malen"
-version = "7.0.4"
+version = "7.0.7"
 description = "Malen.org: a Paint.NET-style image editor for Linux and Windows, tuned for Transport Fever 3 textures"
 publish = false
 license = "MIT"

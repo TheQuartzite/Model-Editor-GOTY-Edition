@@ -12,6 +12,8 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Changed · Materials · Albedo scale with sliders.** Red, green and blue each have a slider and a number, and can go above 1. Before, it was a colour called Tint that stopped at 1.
 - **Changed · Materials · The game's names and order.** Settings are listed as in the game's own Materials Editor, on a tab of their own beside the textures.
 - **New · Materials · Reset arrows.** Put back one value, a whole setting or a texture. A setting that is reset is taken out of the file, so the game uses its own values.
+- **New · Materials · The game's templates.** Alpha test, dirt/rust and light receiver can be filled in with the values the game's own editor offers, such as Interior / Exterior Glass.
+- **Fixed · Materials · Overlay textures.** New overlays were written under a made-up name, op1Tex. They now use the game's own, opTex1 and opTex2.
 - **Fixed · Materials · Panel folds up after saving.** The settings you had open now stay open when you save.
 
 ## 7.0.4 (2026-12-25)

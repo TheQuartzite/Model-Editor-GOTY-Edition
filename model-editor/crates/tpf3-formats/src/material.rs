@@ -315,12 +315,15 @@ pub enum Kind {
     /// A number from 0 with a slider: where the slider ends, and the most that can
     /// be typed.
     Slider(f64, f64),
-    /// How much of red, green and blue: 1 changes nothing, and it can go above.
-    Scales,
+    /// How much of red, green and blue, and where the sliders end: 1 changes
+    /// nothing, and it can go above.
+    Scales(f64),
     /// That many numbers in a list.
     Numbers(usize),
     /// Red, green and blue from 0 to 1.
     Colour,
+    /// A list of colours, one for each mask.
+    Colours,
     /// One of these texts.
     Choice(&'static [&'static str]),
     /// `lightMask`: which lights reach it.
@@ -365,8 +368,8 @@ const fn f(
 
 const UNIT: Kind = Kind::Slider(1.0, 1.0);
 const SCALE: Kind = Kind::Slider(2.0, 1000.0);
-/// The docs' own examples go up to 8.
-const PATTERN: Kind = Kind::Slider(10.0, 1000.0);
+/// The game's own template goes up to 11.5.
+const PATTERN: Kind = Kind::Slider(20.0, 1000.0);
 const SPEED: Kind = Kind::Number(0.01, 0.0, 1000.0);
 const DISTANCE: Kind = Kind::Number(10.0, 0.0, 1e6);
 const HOUR: Kind = Kind::Number(0.1, -1.0, 24.0);
@@ -417,7 +420,7 @@ pub const SETTINGS: &[Setting] = &[
         name: "albedo_scale",
         label: "Albedo scale",
         vertex: false,
-        fields: &[f("albedoScale", "Albedo scale", Kind::Scales, "{ 1, 1, 1 }", "How much of the colour texture's red, green and blue shows. 1 changes nothing, below 1 darkens, above 1 brightens")],
+        fields: &[f("albedoScale", "Albedo scale", Kind::Scales(2.0), "{ 1, 1, 1 }", "How much of the colour texture's red, green and blue shows. 1 changes nothing, below 1 darkens, above 1 brightens")],
     },
     Setting {
         name: "alpha_scale",
@@ -443,6 +446,7 @@ pub const SETTINGS: &[Setting] = &[
         vertex: false,
         fields: &[
             f("color", "Colour", Kind::Colour, "{ 50/255, 85/255, 38/255 }", "The colour given to the masked parts, where the game doesn't choose one"),
+            f("colors", "Colours", Kind::Colours, "", "The colour given to each of the four masks, where the game doesn't choose them"),
             f("albedoScales", "Brightness", Kind::Numbers(1), "", "Match this to the brightness of the original texture, one number for each mask"),
         ],
     },
@@ -455,9 +459,11 @@ pub const SETTINGS: &[Setting] = &[
             f("dirtColor", "Dirt colour", Kind::Colour, "", "The colour of the dirt"),
             f("dirtOpacity", "Dirt opacity", UNIT, "", "How strongly dirt shows, 0 to 1"),
             f("dirtScale", "Dirt scale", PATTERN, "1", "Size of the dirt pattern"),
+            f("dirtFactor", "Dirt factor", SCALE, "", "In the game's editor, but not explained in its docs. The game's template sets it to 0"),
             f("rustColor", "Rust colour", Kind::Colour, "", "The colour of the rust"),
             f("rustOpacity", "Rust opacity", UNIT, "", "How strongly rust shows, 0 to 1"),
             f("rustScale", "Rust scale", PATTERN, "1", "Size of the rust pattern"),
+            f("rustFactor", "Rust factor", SCALE, "", "In the game's editor, but not explained in its docs. The game's template sets it to 0"),
         ],
     },
     Setting {
@@ -465,7 +471,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "Emissive scale",
         vertex: false,
         fields: &[
-            f("emissiveScale", "Strength", Kind::Scales, "{ 1, 1, 1 }", "How bright red, green and blue glow. 1 is as in the texture, and it can go above"),
+            f("emissiveScale", "Strength", Kind::Scales(250.0), "{ 1, 1, 1 }", "How bright red, green and blue glow. 1 is as in the texture, and it can go above"),
             f("fromTime", "On from", HOUR, "-1", "Hour of the day, 0 to 24. -1 follows daylight and weather"),
             f("toTime", "Off at", HOUR, "-1", "Hour of the day, 0 to 24. -1 follows daylight and weather"),
         ],
@@ -547,17 +553,103 @@ pub fn setting(name: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.name == name)
 }
 
-/// A value to start from where the game's default isn't documented: what the wiki's
-/// example has.
+/// Values that go together, as the game's own Materials Editor offers them.
+#[derive(Debug)]
+pub struct Template {
+    pub setting: &'static str,
+    pub name: &'static str,
+    /// Each key with its value as Lua.
+    pub values: &'static [(&'static str, &'static str)],
+}
+
+/// From the game's `model_editor/meta_material.lua`.
+pub const TEMPLATES: &[Template] = &[
+    Template {
+        setting: "alpha_test",
+        name: "Interior / Exterior",
+        values: &[
+            ("a2CThreshold", "0.9"),
+            ("alphaThreshold", "0.5"),
+            ("cutout", "true"),
+            ("disableDepthAndNormalWrite", "false"),
+            ("sorted", "false"),
+        ],
+    },
+    Template {
+        setting: "alpha_test",
+        name: "Interior / Exterior Glass",
+        values: &[
+            ("a2CThreshold", "0.9"),
+            ("alphaThreshold", "0.5"),
+            ("cutout", "false"),
+            ("disableDepthAndNormalWrite", "true"),
+            ("sorted", "true"),
+        ],
+    },
+    Template {
+        setting: "dirt_rust",
+        name: "Default dirt/rust",
+        values: &[
+            ("age", "0"),
+            ("dirtColor", "{ 0.4039, 0.3726, 0.3516, }"),
+            ("dirtFactor", "0"),
+            ("dirtOpacity", "0.2"),
+            ("dirtScale", "11.5"),
+            ("rustColor", "{ 0.3569, 0.2514, 0.2099, }"),
+            ("rustFactor", "0"),
+            ("rustOpacity", "0.48"),
+            ("rustScale", "6"),
+        ],
+    },
+    Template {
+        setting: "light_receiver",
+        name: "Interior",
+        values: &[("lightMask", "32")],
+    },
+    Template {
+        setting: "light_receiver",
+        name: "Exterior",
+        values: &[("lightMask", "2")],
+    },
+];
+
+impl Template {
+    pub fn of(setting: &str) -> Vec<&'static Template> {
+        TEMPLATES.iter().filter(|t| t.setting == setting).collect()
+    }
+
+    /// Whether the material has all of its values.
+    pub fn matches(&self, m: &Mtl) -> bool {
+        self.values.iter().all(|(key, want)| {
+            let Some(n) = value(m, self.setting, key) else {
+                return false;
+            };
+            match (number_list(&m.file.src, n), numbers_in(want)) {
+                (Some(a), Some(b)) => {
+                    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-3)
+                }
+                _ => m.file.text(n.span) == *want,
+            }
+        })
+    }
+
+    /// Write its values into the material. Others of the setting stay.
+    pub fn apply(&self, src: &str) -> Result<String, String> {
+        let s = setting(self.setting).ok_or("no such setting")?;
+        self.values.iter().try_fold(src.to_string(), |t, (key, v)| {
+            set_value(&t, s, key, Some(v))
+        })
+    }
+}
+
+/// A value to start from where the game's default isn't documented: the game's
+/// template, or what the wiki's example has.
 pub fn example(setting: &str, key: &str) -> Option<&'static str> {
+    if setting == "dirt_rust" {
+        let t = Template::of(setting).into_iter().next()?;
+        return t.values.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    }
     Some(match (setting, key) {
-        ("dirt_rust", "age") => "0",
-        ("dirt_rust", "dirtColor") => "{ 62/255, 58/255, 51/255 }",
-        ("dirt_rust", "dirtOpacity") => "0.05",
-        ("dirt_rust", "dirtScale") => "8",
-        ("dirt_rust", "rustColor") => "{ 89/255, 61/255, 38/255 }",
-        ("dirt_rust", "rustOpacity") => "0.5",
-        ("dirt_rust", "rustScale") => "2.876",
         ("window_light_color", "color1") => "{ 0.92, 0.81, 0.72 }",
         ("window_light_color", "color2") => "{ 0.9, 0.8, 0.7 }",
         _ => return None,
@@ -720,6 +812,9 @@ impl Default for Catalog {
                 ("map_metal_gloss_ao", "metalGlossAoTex"),
                 ("map_normal", "normalTex"),
                 ("map_id", "idTex"),
+                // Not in the docs, but in the game's own materials.
+                ("map_op_1", "opTex1"),
+                ("map_op_2", "opTex2"),
             ]
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .into(),
@@ -881,10 +976,14 @@ fn sampler_by_name(map: &str) -> String {
     s + "Tex"
 }
 
-/// The first name ending in `Tex` in a property file.
+/// The first name ending in `Tex`, or `Tex` and a number, in a property file.
 fn sampler_in(n: &Node) -> Option<String> {
-    let ok =
-        |s: &str| s.len() > 3 && s.ends_with("Tex") && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let ok = |s: &str| {
+        s.len() > 3
+            && s.trim_end_matches(|c: char| c.is_ascii_digit())
+                .ends_with("Tex")
+            && s.chars().all(|c| c.is_ascii_alphanumeric())
+    };
     if let Some(s) = n.as_str().filter(|s| ok(s)) {
         return Some(s.to_string());
     }
@@ -1075,6 +1174,15 @@ pub fn numbers(m: &Mtl, setting: &str, key: &str) -> Option<Vec<f64>> {
             numbers_in(s.fields.iter().find(|f| f.key == key)?.default)
         }
     }
+}
+
+/// The colours in a list of them, such as `color_blend`'s `colors`.
+pub fn colours(m: &Mtl, setting: &str, key: &str) -> Option<Vec<[f64; 3]>> {
+    value(m, setting, key)?
+        .as_table()?
+        .array()
+        .map(|n| number_list(&m.file.src, n)?.try_into().ok())
+        .collect()
 }
 
 /// Write a setting's value (Lua text), or with `None` take it out, and the whole

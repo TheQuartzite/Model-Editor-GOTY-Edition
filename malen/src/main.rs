@@ -16,6 +16,7 @@ mod history;
 mod icons;
 mod io;
 mod lift;
+mod mixer;
 mod mods;
 mod paint;
 mod panels;

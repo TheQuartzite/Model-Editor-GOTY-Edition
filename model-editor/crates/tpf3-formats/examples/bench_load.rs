@@ -220,6 +220,7 @@ fn main() {
 
         let t = Instant::now();
         let gpu = tpf3_formats::texture::GpuFormats {
+            rgtc: true,
             s3tc: true,
             bptc: true,
         };

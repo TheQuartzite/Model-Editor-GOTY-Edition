@@ -50,6 +50,12 @@ The first start after installing plays a short animation (any key or click skips
 then lists the folders the Mods list uses and the main shortcuts, and offers a tour of
 the window. Updates don't show it. The Help menu shows both again.
 
+## Discord
+
+*File › Settings* can show Malen on your Discord profile. It is off until you switch it on,
+and then you choose what is shown: what you're doing, the names of the file and mod (off
+until you tick it), the time, and a button to the GitHub page.
+
 ## What it does
 
 | Area | What you get |
@@ -75,13 +81,13 @@ Help > Keyboard Shortcuts lists every shortcut.
 ## Mods list
 
 The **Mods** list on the left (toolbar **Mods**, View > Mods List, Ctrl+Shift+M)
-lists every mod the model editor knows about, grouped the same way as the
+lists every mod Modular Creation Engine (MCE) knows about, grouped the same way as the
 editor's Mods list: Staging area, Mods folders, Mod Hub, Game & DLC. Click a
 mod to list its textures underneath (grouped by folder, with a filter), and
 click a texture to open it in a tab, or switch to its tab if it's already
 open. Switching tabs moves the list to that texture's mod.
 
-The folders come from the model editor's Settings, so both apps list the same
+The folders come from MCE's Settings, so both apps list the same
 mods; Refresh reads them again. Textures in the game or Mod Hub folders are
 read only: Save asks where to put a copy, starting in your staging area.
 
@@ -110,7 +116,7 @@ you paint.
 - Drag to turn, right-drag to move, scroll to zoom, double-click to frame.
 - **Flip V** reads the open image upside down (the model's other textures are never flipped), in case the image is flipped
   compared with the game.
-- Models are read with the model editor's own code, and the editor's folder
+- Models are read with MCE's own code, and MCE's folder
   settings (game install, mods folders, Mod Hub) are used to find textures
   the model borrows from the base game or other mods.
 
@@ -144,12 +150,12 @@ version between yours and the new one, before you install it.
 
 All of this comes from [CHANGELOG.md](CHANGELOG.md), which also fills in the release's page
 on GitHub. A new version needs its notes at the top of that file; a test fails without them.
-Malen and the model editor share one version number, so a new version is always made of both.
+Malen and MCE share one version number, so a new version is always made of both.
 
 ## Reporting a bug
 
 Help > Report a Bug fills in an issue on this project's GitHub page, for you to look
-over and post there. It is the same window as the model editor's; its README
+over and post there. It is the same window as MCE's; its README
 [says what goes in a report](../model-editor/README.md#reporting-a-bug).
 
 ## Not yet

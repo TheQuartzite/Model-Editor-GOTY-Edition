@@ -69,8 +69,6 @@ pub struct SceneMaterial {
     pub albedo: Option<PathBuf>,
     /// A light (`EMISSIVE…` type): drawn glowing when its lights are on.
     pub emissive: bool,
-    /// `emissive_scale.emissiveScale`, or white.
-    pub emissive_color: [f32; 3],
     /// `light_receiver.lightMask` has the interior bit (32): lit by interior lights.
     pub interior: bool,
     /// `map_metal_gloss_ao`: R metal, G gloss, B ambient occlusion.
@@ -80,6 +78,72 @@ pub struct SceneMaterial {
     /// the icon maker's masks and, when asked for, the colour blend / dirt / rust
     /// preview.
     pub cblend: Option<PathBuf>,
+    /// `map_normal`: small surface detail, in red and green.
+    pub normal: Option<PathBuf>,
+    /// No `map_metal_gloss_ao`: the gloss is the alpha of `map_albedo_gloss`.
+    pub gloss_in_alpha: bool,
+    pub look: MaterialLook,
+}
+
+/// The numbers of a material that change how its textures look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaterialLook {
+    /// `albedo_scale.albedoScale`: multiplies the base colour. Can be above 1.
+    pub albedo_scale: [f32; 3],
+    /// `alpha_scale.alphaScale`: multiplies the opacity.
+    pub alpha_scale: f32,
+    /// `normal_scale.normalScale`: how strong the normal map is.
+    pub normal_scale: f32,
+    /// `emissive_scale.emissiveScale` with its largest part made 1: only the colour
+    /// matters here, brightness is the preview's own.
+    pub emissive_color: [f32; 3],
+}
+
+impl Default for MaterialLook {
+    fn default() -> Self {
+        MaterialLook {
+            albedo_scale: [1.0; 3],
+            alpha_scale: 1.0,
+            normal_scale: 1.0,
+            emissive_color: [1.0; 3],
+        }
+    }
+}
+
+impl MaterialLook {
+    pub fn read(mtl: &Mtl) -> MaterialLook {
+        let one = |setting, key| {
+            numbers(mtl, setting, key)
+                .and_then(|v| v.first().copied())
+                .unwrap_or(1.0)
+        };
+        let three = |setting, key| match numbers(mtl, setting, key).as_deref() {
+            Some([r, g, b, ..]) => [*r, *g, *b],
+            Some([all]) => [*all; 3],
+            _ => [1.0; 3],
+        };
+        let glow = three("emissive_scale", "emissiveScale");
+        let max = glow.iter().copied().fold(1e-6, f32::max);
+        MaterialLook {
+            albedo_scale: three("albedo_scale", "albedoScale"),
+            alpha_scale: one("alpha_scale", "alphaScale"),
+            normal_scale: one("normal_scale", "normalScale"),
+            emissive_color: glow.map(|v| v / max),
+        }
+    }
+}
+
+/// The number or list of numbers at `params.<setting>…<key>`, in TPF3's layout or
+/// TPF2's flat one. None if any of them isn't a number or a fraction like `50/255`.
+fn numbers(mtl: &Mtl, setting: &str, key: &str) -> Option<Vec<f32>> {
+    let t = mtl.table().get_table("params")?.get_table(setting)?;
+    let t = t
+        .get_table("fragmentProperties")
+        .and_then(|f| f.array().next())
+        .and_then(|f| f.as_table())
+        .unwrap_or(t);
+    let v = crate::material::number_list(&mtl.file.src, t.get(key)?)?;
+    Some(v.into_iter().map(|v| v as f32).collect())
 }
 
 /// Which switch a light part belongs to in the preview.
@@ -928,7 +992,7 @@ pub fn build_for_gpu(
         if let Some(f) = &m.file {
             sc.watched.push((f.clone(), mtime(f)));
         }
-        for t in [&m.mga, &m.albedo].into_iter().flatten() {
+        for t in [&m.mga, &m.albedo, &m.normal].into_iter().flatten() {
             if !wanted.contains(t) {
                 wanted.push(t.clone());
             }
@@ -963,6 +1027,14 @@ pub fn build_for_gpu(
                 Err(e) => sc
                     .problems
                     .push(format!("material \"{}\" metal/gloss/AO: {e}", m.path)),
+            }
+        }
+        if let Some(want) = m.normal.take() {
+            match &loaded[&want] {
+                Ok(actual) => m.normal = Some(actual.clone()),
+                Err(e) => sc
+                    .problems
+                    .push(format!("material \"{}\" normal map: {e}", m.path)),
             }
         }
         if let Some(want) = m.albedo.take() {
@@ -1306,10 +1378,12 @@ pub(crate) fn load_material(
         cutout: false,
         albedo: None,
         emissive: false,
-        emissive_color: [1.0; 3],
         interior: false,
         mga: None,
         cblend: None,
+        normal: None,
+        gloss_in_alpha: false,
+        look: MaterialLook::default(),
     };
     let file = match find(ws, &model.file, at, written) {
         Ok(f) => f,
@@ -1357,19 +1431,7 @@ pub(crate) fn load_material(
             .and_then(|f| f.as_table())
     };
     m.emissive = m.kind.as_deref().is_some_and(|k| k.contains("EMISSIVE"));
-    if let Some(c) = first_props("emissive_scale")
-        .and_then(|t| t.get_table("emissiveScale"))
-        .map(|t| {
-            t.array()
-                .filter_map(|n| n.as_number())
-                .collect::<Vec<f64>>()
-        })
-        .filter(|v| v.len() >= 3)
-    {
-        let max = c.iter().take(3).cloned().fold(0.0, f64::max).max(1e-6);
-        // Only the colour matters here; brightness is the preview's own.
-        m.emissive_color = [c[0], c[1], c[2]].map(|v| (v / max) as f32);
-    }
+    m.look = MaterialLook::read(&mtl);
     m.interior = first_props("light_receiver")
         .and_then(|t| t.get_number("lightMask"))
         .is_some_and(|v| (v as i64) & 32 != 0);
@@ -1412,6 +1474,18 @@ pub(crate) fn load_material(
         match find(ws, &file, mtl_at.as_ref(), &t.path) {
             Ok(p) => m.mga = Some(p),
             Err(e) => problems.push(format!("material \"{written}\" metal/gloss/AO {e}")),
+        }
+    }
+    m.gloss_in_alpha = m.mga.is_none() && t.map == "map_albedo_gloss";
+    // A light is drawn unshaded, so its normal map would do nothing.
+    if let Some(t) = textures
+        .iter()
+        .find(|t| t.map == "map_normal")
+        .filter(|_| !m.emissive)
+    {
+        match find(ws, &file, mtl_at.as_ref(), &t.path) {
+            Ok(p) => m.normal = Some(p),
+            Err(e) => problems.push(format!("material \"{written}\" normal map {e}")),
         }
     }
     if let Some(t) = ["map_cblend_dirt_rust", "map_cblend"]

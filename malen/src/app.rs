@@ -68,6 +68,11 @@ pub struct MalenApp {
     /// The first-start animation and pages, while they show.
     pub first_start: Option<FirstStart>,
     tour: Option<Tour>,
+    pub discord: discord::Presence,
+    /// The mod folder whose name was last looked up for Discord.
+    discord_mod: Option<(PathBuf, String)>,
+    /// The Settings window is open.
+    pub settings_open: bool,
     /// The log of a crash not yet told about.
     crash_banner: Option<PathBuf>,
     /// Puts layers together on the GPU, where there is one.
@@ -86,6 +91,7 @@ fn place_of(tool: &str) -> Place {
         MODS => ("The Mods button in the toolbar", true),
         WRAPPED => ("The Wrapped View button in the toolbar", true),
         REPORT => ("Help › Report a Bug", true),
+        DISCORD => ("File › Settings", true),
         UPDATES => ("Help › Check for Updates", true),
         FIRST_START => ("Help › Tour of the Window", true),
         "Colors" => ("The panel on the right", false),
@@ -112,6 +118,7 @@ pub const MODS: &str = "Mods list";
 pub const WRAPPED: &str = "Wrapped View";
 pub const REPORT: &str = "Report a bug";
 pub const UPDATES: &str = "Updates";
+pub const DISCORD: &str = "Discord";
 pub const FIRST_START: &str = "First start";
 
 impl MalenApp {
@@ -167,6 +174,9 @@ impl MalenApp {
             mods: Default::default(),
             first_start: None,
             tour: None,
+            discord: discord::Presence::new(discord::MALEN),
+            discord_mod: None,
+            settings_open: false,
         };
         app.wrap.open = app.settings.wrap_open;
         app.wrap.flip_v = app.settings.wrap_flip_v;
@@ -1421,12 +1431,54 @@ impl MalenApp {
             Some(WRAPPED) if !self.wrap.open => self.toggle_wrap(),
             Some(REPORT) => self.open_bug_report(false),
             Some(UPDATES) => self.updates.check_now(ctx),
+            Some(DISCORD) => self.settings_open = true,
             Some(FIRST_START) => self.show_tour(),
             Some(name) => {
                 if let Some(t) = tool_named(name) {
                     self.settings.tool = t;
                 }
             }
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.settings_open;
+        let doing = self.doing();
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                theme::section_label(ui, DISCORD);
+                let options = &mut self.settings.discord;
+                self.discord.settings(ui, "Malen.org", options, &doing);
+            });
+        self.settings_open = open;
+    }
+
+    /// What you're working on, for Discord.
+    fn doing(&mut self) -> discord::Doing {
+        let Some(doc) = self.docs.get(self.current) else {
+            return discord::Doing {
+                plain: "No image open",
+                ..Default::default()
+            };
+        };
+        let root = (doc.path.as_deref())
+            .filter(|_| self.settings.discord.names)
+            .and_then(tpf3_formats::scene::mod_root_of);
+        // Its name is in a file, so it's read once for each mod.
+        self.discord_mod = root.map(|root| match self.discord_mod.take() {
+            Some((r, name)) if r == root => (r, name),
+            _ => {
+                let name = tpf3_formats::modio::display_name(&root);
+                (root, name)
+            }
+        });
+        discord::Doing {
+            plain: "Painting a texture",
+            verb: "Painting",
+            file: Some(doc.name.clone()),
+            in_mod: self.discord_mod.as_ref().map(|(_, name)| name.clone()),
         }
     }
 
@@ -1437,6 +1489,7 @@ impl MalenApp {
             (self.settings.mods_open, MODS),
             (self.wrap.open, WRAPPED),
             (self.changes.open, CHANGES),
+            (self.settings_open, DISCORD),
             (self.tour.is_some(), FIRST_START),
             (
                 self.bug_report.as_ref().is_some_and(|(_, open)| *open),
@@ -1559,6 +1612,9 @@ impl eframe::App for MalenApp {
 
         self.bug_report_window(&ctx);
         self.changes_window(&ctx);
+        self.settings_window(&ctx);
+        let doing = self.doing();
+        self.discord.show(self.settings.discord, doing);
         self.note_used();
         self.show_dialog(&ctx);
         // A question about closing comes before the tour.

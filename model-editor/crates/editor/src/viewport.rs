@@ -23,10 +23,13 @@ use eframe::egui::{self, Color32, RichText};
 use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 
-use crate::theme;
+use crate::{surroundings, theme};
 use tpf3_formats::mdl::Mdl;
+use tpf3_formats::mtl::Mtl;
 use tpf3_formats::panwell::{DrawnPart, Well};
-use tpf3_formats::scene::{self, ConsistCar, LightKind, LightShape, ModelLocation, Scene};
+use tpf3_formats::scene::{
+    self, ConsistCar, LightKind, LightShape, MaterialLook, ModelLocation, Scene,
+};
 use tpf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tpf3_formats::workspace::Workspace;
 
@@ -175,6 +178,8 @@ pub struct Viewport {
     pub hidden: std::collections::HashSet<String>,
     /// The cblend/dirt/rust maps of the loaded scene are on the GPU.
     wear_loaded: bool,
+    /// A material being edited: file, unsaved text and how that looks.
+    material: Option<(PathBuf, String, MaterialLook)>,
     /// The demo texts the labels on the GPU were drawn with (None: redraw).
     labels_drawn: Option<crate::labels::LabelTexts>,
     /// The in-game icons window.
@@ -414,6 +419,7 @@ struct AnimState {
 
 impl Viewport {
     pub fn new(gl: Option<Arc<glow::Context>>) -> Self {
+        surroundings::prepare();
         let (renderer, renderer_error) = match &gl {
             Some(gl) => match Renderer::new(gl) {
                 Ok(r) => (Some(Arc::new(Mutex::new(r))), None),
@@ -440,6 +446,7 @@ impl Viewport {
             last_poll: 0.0,
             anim_scene: None,
             wear_loaded: false,
+            material: None,
             anim: AnimState {
                 event: None,
                 time: 0.0,
@@ -974,6 +981,22 @@ impl Viewport {
         }
     }
 
+    /// Show a material as `text` has it, before it is saved to `file`. Cheap to call
+    /// every frame. None shows the saved one again.
+    pub fn preview_material(&mut self, edited: Option<(&std::path::Path, &str)>) {
+        let Some((file, text)) = edited else {
+            self.material = None;
+            return;
+        };
+        if matches!(&self.material, Some((f, t, _)) if f == file && t == text) {
+            return;
+        }
+        // Text that can't be read (yet) leaves the last look standing.
+        if let Ok(mtl) = Mtl::parse(text) {
+            self.material = Some((file.into(), text.into(), MaterialLook::read(&mtl)));
+        }
+    }
+
     /// Read every file again now, e.g. after the editor changed a material.
     pub fn refresh(&mut self) {
         self.reload();
@@ -1456,6 +1479,11 @@ if theme::button(ui, "Frame")
                     (d.verts.clone(), runs.collect())
                 }),
                 decal_solid: decal.as_ref().is_some_and(|d| d.finish.is_some()),
+                decal_gloss: decal.as_ref().map_or(0.5, |d| d.gloss),
+                material: self
+                    .material
+                    .as_ref()
+                    .map(|(f, _, look)| (f.clone(), *look)),
                 label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
@@ -1696,7 +1724,7 @@ if theme::button(ui, "Frame")
             .renderer
             .as_ref()
             .is_none_or(|r| !r.lock().unwrap().is_es);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("View");
             let before = self.view.clone();
             for m in ViewMode::ALL {
@@ -1709,6 +1737,8 @@ if theme::button(ui, "Frame")
             ui.separator();
             ui.checkbox(&mut self.view.ambient_occlusion, "AO")
                 .on_hover_text("Ambient occlusion from each material's metal/gloss/AO map");
+            ui.checkbox(&mut self.view.reflections, "Reflections")
+                .on_hover_text(crate::view::REFLECTIONS_HINT);
             ui.checkbox(&mut self.view.shadow, "Shadow");
             if theme::button(ui, "Options…").clicked() {
                 self.options_open = !self.options_open;
@@ -2073,6 +2103,8 @@ if theme::button(ui, "Frame")
         let view = ViewSettings {
             mode: ViewMode::Lit,
             ambient_occlusion: self.view.ambient_occlusion,
+            // Their light is matched to the official editor's pictures without them.
+            reflections: false,
             shadow: false,
             normals: false,
             labels: false,
@@ -2108,6 +2140,8 @@ if theme::button(ui, "Frame")
             hidden: Arc::new(self.hidden.clone()),
             decal: None,
             decal_solid: false,
+            decal_gloss: 0.5,
+            material: None,
             label_pose: None,
             see_through: true,
             mask,
@@ -2515,6 +2549,10 @@ struct Frame {
     decal: Option<DecalDraw>,
     /// It's a raised plate: a solid, not a picture laid over what's behind.
     decal_solid: bool,
+    /// How shiny it is, when it isn't a plate.
+    decal_gloss: f32,
+    /// A material being edited: its file, and how it would look saved.
+    material: Option<(PathBuf, MaterialLook)>,
     /// Icons: clear to fully see-through instead of the background colour.
     see_through: bool,
     /// Icons: draw the recolour mask instead of the model's colours.
@@ -2548,9 +2586,12 @@ struct GpuPart {
     /// Index into the scene's parts (and the pose).
     part: usize,
     light: Option<LightKind>,
-    emissive_color: [f32; 3],
     interior: bool,
     mga: Option<PathBuf>,
+    normal: Option<PathBuf>,
+    gloss_in_alpha: bool,
+    look: MaterialLook,
+    material_file: Option<PathBuf>,
     /// `map_cblend_dirt_rust` as the material names it; only uploaded when
     /// icons are made or the colour blend / dirt / rust preview is on (see
     /// [`Renderer::add_textures`]).
@@ -2590,6 +2631,8 @@ pub struct Renderer {
     extras: Vec<GpuExtra>,
     labels: Vec<GpuLabel>,
     white: glow::Texture,
+    /// What shiny surfaces reflect (see [`crate::surroundings`]).
+    surroundings: Option<glow::Texture>,
     parts: Vec<GpuPart>,
     textures: HashMap<PathBuf, glow::Texture>,
     grid: Option<(glow::VertexArray, glow::Buffer, i32)>,
@@ -2640,6 +2683,18 @@ in vec3 v_pos;
 uniform sampler2D u_tex;
 uniform sampler2D u_mga;
 uniform float u_has_mga;
+uniform sampler2D u_nrm;
+uniform float u_has_nrm;
+uniform float u_normal_scale;
+uniform vec3 u_albedo_scale;
+uniform float u_alpha_scale;
+// Metal, gloss and AO where there's no texture of them.
+uniform vec3 u_finish;
+uniform float u_gloss_a;
+uniform samplerCube u_env;
+uniform float u_env_top;
+uniform float u_real;
+uniform float u_glass;
 uniform sampler2D u_cbl;
 uniform float u_has_cbl;
 uniform vec3 u_cb_color;
@@ -2673,7 +2728,43 @@ uniform float u_edge;
 uniform vec3 u_edge_col;
 out vec4 out_color;
 
-vec3 lamps(vec3 p, vec3 n) {
+// How a point is lit: base colour in linear light, metal, gloss, AO.
+struct Surface { vec3 n; vec3 v; vec3 base; float metal; float rough; float ao; };
+
+vec3 to_linear(vec3 c) { return pow(max(c, 0.0), vec3(2.2)); }
+
+// Khronos PBR Neutral: keeps base colours as they are and rolls off highlights.
+vec3 to_screen(vec3 c) {
+    float x = min(c.r, min(c.g, c.b));
+    c -= x < 0.08 ? x - 6.25 * x * x : 0.04;
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak > 0.76) {
+        float now = 1.0 - 0.0576 / (peak + 0.24 - 0.76);
+        c *= now / peak;
+        c = mix(c, vec3(now), 1.0 - 1.0 / (0.15 * (peak - now) + 1.0));
+    }
+    return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
+// The highlight of one light in direction l (GGX), before its brightness.
+vec3 highlight(Surface s, vec3 l) {
+    float nl = max(dot(s.n, l), 0.0);
+    if (nl <= 0.0) return vec3(0.0);
+    vec3 h = normalize(l + s.v);
+    float nh = max(dot(s.n, h), 0.0);
+    float nv = max(dot(s.n, s.v), 0.001);
+    float r = max(s.rough, 0.09);
+    float a2 = r * r * r * r;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float spread = a2 / (3.14159 * d * d);
+    float shade = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2));
+    vec3 f0 = mix(vec3(0.04), s.base, s.metal);
+    vec3 f = f0 + (1.0 - f0) * pow(1.0 - max(dot(s.v, h), 0.0), 5.0);
+    return f * spread * shade * nl;
+}
+
+// The light that lands on a surface facing n; adds its highlights to `shine`.
+vec3 lamps(vec3 p, vec3 n, Surface s, inout vec3 shine) {
     vec3 sum = vec3(0.0);
     for (int i = 0; i < u_nlamps; i++) {
         if (u_lopt[i].y > 0.5 && u_interior < 0.5) continue;
@@ -2688,8 +2779,25 @@ vec3 lamps(vec3 p, vec3 n) {
         float nd = dot(n, l);
         nd = u_lopt[i].z > 0.5 ? abs(nd) : max(nd, 0.0);
         sum += u_lcol[i].rgb * f * nd;
+        if (u_real > 0.5 && f > 0.0) shine += u_lcol[i].rgb * f * highlight(s, l);
     }
     return sum;
+}
+
+// The normal map's bumps on a surface facing n. The directions the texture runs in
+// come from how it changes across the screen, so no tangents are needed.
+vec3 bumped(vec3 n) {
+    vec3 px = dFdx(v_pos), py = dFdy(v_pos);
+    vec2 tx = dFdx(v_uv), ty = dFdy(v_uv);
+    vec3 a = cross(py, n), b = cross(n, px);
+    vec3 t = a * tx.x + b * ty.x;
+    vec3 u = a * tx.y + b * ty.y;
+    float most = max(dot(t, t), dot(u, u));
+    if (most < 1e-20) return n;
+    vec2 m = (texture(u_nrm, v_uv).rg * 255.0 - 128.0) / 127.0;
+    float up = sqrt(max(1.0 - dot(m, m), 0.0));
+    m *= u_normal_scale;
+    return normalize((t * m.x + u * m.y) * inversesqrt(most) + n * max(up, 0.05));
 }
 
 void main() {
@@ -2701,18 +2809,25 @@ void main() {
     float ahead = u_clip.w - dot(u_clip.xyz, v_pos);
     if (ahead < 0.0) discard;
     if (u_ground > 0.5) {
-        vec3 g = u_tint.rgb + vec3(0.42) * lamps(v_pos, vec3(0.0, 0.0, 1.0));
+        vec3 none = vec3(0.0);
+        vec3 up = vec3(0.0, 0.0, 1.0);
+        Surface s = Surface(up, up, none, 0.0, 1.0, 1.0);
+        vec3 g = u_tint.rgb + vec3(0.42) * lamps(v_pos, up, s, none);
         out_color = vec4(g, 1.0);
         return;
     }
     vec4 c = texture(u_tex, v_uv) * u_tint;
+    float gloss_a = c.a;
+    c.rgb *= pow(max(u_albedo_scale, 0.0), vec3(1.0 / 2.2));
+    c.a = min(c.a * u_alpha_scale, 1.0);
     // Cut-outs and the two passes of see-through materials.
     if (c.a < u_alpha_min || c.a > u_alpha_max) discard;
     vec3 rgb = c.rgb;
     vec3 n = normalize(v_nrm);
     vec3 to_eye = normalize(u_eye - v_pos);
     if (dot(n, to_eye) < 0.0) n = -n;
-    vec3 mga = u_has_mga > 0.5 ? texture(u_mga, v_uv).rgb : vec3(0.0, 0.5, 1.0);
+    vec3 mga = u_has_mga > 0.5 ? texture(u_mga, v_uv).rgb : u_finish;
+    if (u_gloss_a > 0.5) mga.g = gloss_a;
     // View modes: 1 geometry, 3 flat, 4 normals, 5 metal, 6 gloss, 7 AO.
     if (u_mode == 4) { out_color = vec4(n * 0.5 + 0.5, 1.0); return; }
     if (u_mode == 5) { out_color = vec4(vec3(mga.r), 1.0); return; }
@@ -2731,16 +2846,58 @@ void main() {
         rgb = mix(rgb, rgb * u_cb_color * 1.6, m.r * u_wear.x);
         rgb = mix(rgb, vec3(0.32, 0.27, 0.21), m.g * u_wear.y);
         rgb = mix(rgb, vec3(0.42, 0.20, 0.08), m.b * u_wear.z);
+        // Dirt and rust are dull.
+        mga.rg *= 1.0 - 0.85 * max(m.g * u_wear.y, m.b * u_wear.z);
     }
-    if (u_lit > 0.5 && u_mode != 3) {
+    if (u_lit > 0.5 && u_real > 0.5 && u_mode == 0) {
+        vec3 face = n;
+        if (u_has_nrm > 0.5) n = bumped(n);
+        float ao = u_ao > 0.5 ? mga.b : 1.0;
+        Surface s = Surface(n, to_eye, to_linear(rgb), mga.r, clamp(1.0 - mga.g, 0.0, 1.0), ao);
+        // Not all the way to linear light, or night would be black.
+        float day = pow(u_sun, 1.4);
+        float d = max(dot(n, u_sun_dir), 0.0);
+        // A bump can't catch a sun that is behind the surface.
+        d *= smoothstep(-0.1, 0.1, dot(face, u_sun_dir));
+        // Nor one that has set.
+        d *= smoothstep(-0.05, 0.05, u_sun_dir.z);
+        vec3 shine = vec3(0.0);
+        vec3 light = vec3((mix(0.24, 0.42, 0.5 + 0.5 * n.z) * ao + 0.78 * d * mix(1.0, ao, 0.5)) * day)
+            + 0.7 * u_extra + 0.6 * lamps(v_pos, n, s, shine);
+        vec3 matte = s.base * (1.0 - s.metal) * light;
+        shine += 2.4 * day * smoothstep(0.0, 0.02, d) * highlight(s, u_sun_dir);
+        // The surroundings, as blurred as the surface is rough (Karis' split sum).
+        float nv = max(dot(n, to_eye), 0.0);
+        vec3 f0 = mix(vec3(0.04), s.base, s.metal);
+        vec4 r = s.rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+        float k = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+        vec2 fr = vec2(-1.04, 1.04) * k + r.zw;
+        vec3 way = reflect(-to_eye, n);
+        vec3 around = textureLod(u_env, way, s.rough * u_env_top).rgb;
+        // Creases, and the inside of a vehicle, don't see the sky.
+        float open = clamp(pow(nv + ao, exp2(-16.0 * s.rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
+        open *= clamp(1.0 + 2.0 * dot(way, face), 0.0, 1.0);
+        open *= u_interior > 0.5 ? 0.35 : 1.0;
+        shine += around * (f0 * fr.x + fr.y) * open * day;
+        rgb = to_screen(matte + shine);
+        // Glass is see-through, what it reflects isn't.
+        if (u_glass > 0.5) {
+            vec3 plain = to_screen(matte);
+            rgb = plain * c.a + (rgb - plain);
+        }
+    } else if (u_lit > 0.5 && u_mode != 3) {
         float d = max(dot(n, u_sun_dir), 0.0);
         float sky = 0.5 + 0.5 * n.z;
+        vec3 none = vec3(0.0);
         float ao = (u_ao > 0.5 && u_mode == 0) ? mga.b : 1.0;
         rgb *= (0.30 * ao + 0.15 * sky * ao + 0.70 * d * mix(1.0, ao, 0.5)) * u_sun + u_extra
-            + 0.6 * lamps(v_pos, n);
+            + 0.6 * lamps(v_pos, n, Surface(n, n, rgb, 0.0, 1.0, 1.0), none);
+    } else if (u_glass > 0.5) {
+        rgb *= c.a;
     }
-    rgb = mix(rgb, vec3(1.0, 0.55, 0.1), u_glow);
-    if (ahead < u_edge) rgb = mix(rgb, u_edge_col, 1.0 - ahead / u_edge);
+    float cover = u_glass > 0.5 ? c.a : 1.0;
+    rgb = mix(rgb, vec3(1.0, 0.55, 0.1) * cover, u_glow);
+    if (ahead < u_edge) rgb = mix(rgb, u_edge_col * cover, 1.0 - ahead / u_edge);
     out_color = vec4(rgb, u_opaque > 0.5 ? 1.0 : c.a);
 }
 "#;
@@ -2809,6 +2966,7 @@ impl Renderer {
                 extras: Vec::new(),
                 labels: Vec::new(),
                 white,
+                surroundings: None,
                 parts: Vec::new(),
                 textures: HashMap::new(),
                 grid: None,
@@ -2984,9 +3142,12 @@ impl Renderer {
                 cutout: false,
                 part: WELL_PART,
                 light: None,
-                emissive_color: [1.0; 3],
                 interior: false,
                 mga: Some(mga),
+                normal: None,
+                gloss_in_alpha: false,
+                look: MaterialLook::default(),
+                material_file: None,
                 cblend: None,
                 normal_lines: None,
                 tangent_lines: None,
@@ -3116,6 +3277,9 @@ impl Renderer {
                 gl.delete_texture(t);
             }
             gl.delete_texture(self.white);
+            if let Some(t) = self.surroundings.take() {
+                gl.delete_texture(t);
+            }
             gl.delete_program(self.program);
         }
     }
@@ -3135,6 +3299,12 @@ impl Renderer {
         prepared: Vec<Prepared>,
     ) -> Result<(), String> {
         self.clear(gl);
+        if self.surroundings.is_none() {
+            // Without them everything still shows, with the plain lighting.
+            self.surroundings = unsafe { upload_surroundings(gl) }
+                .map_err(|e| crashlog::action(format!("3D preview: surroundings: {e}")))
+                .ok();
+        }
         for (path, img) in &sc.textures {
             let t = unsafe { upload_texture(gl, img)? };
             self.textures.insert(path.clone(), t);
@@ -3179,9 +3349,12 @@ impl Renderer {
                 cutout: mat.is_some_and(|m| m.cutout),
                 part: pi,
                 light: p.light,
-                emissive_color: mat.map_or([1.0; 3], |m| m.emissive_color),
                 interior: mat.is_some_and(|m| m.interior),
                 mga: mat.and_then(|m| m.mga.clone()),
+                normal: mat.and_then(|m| m.normal.clone()),
+                gloss_in_alpha: mat.is_some_and(|m| m.gloss_in_alpha),
+                look: mat.map(|m| m.look).unwrap_or_default(),
+                material_file: mat.and_then(|m| m.file.clone()),
                 cblend: mat.and_then(|m| m.cblend.clone()),
                 normal_lines,
                 tangent_lines,
@@ -3304,6 +3477,17 @@ impl Renderer {
         }
     }
 
+    /// No material scales, normal map or finish texture: `finish` all over.
+    unsafe fn plain_material(&self, gl: &glow::Context, finish: [f32; 3]) {
+        let u = |n: &'static str| self.uniform(gl, n);
+        gl.uniform_1_f32(u("u_has_nrm").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_normal_scale").as_ref(), 1.0);
+        gl.uniform_3_f32(u("u_albedo_scale").as_ref(), 1.0, 1.0, 1.0);
+        gl.uniform_1_f32(u("u_alpha_scale").as_ref(), 1.0);
+        gl.uniform_1_f32(u("u_gloss_a").as_ref(), 0.0);
+        gl.uniform_3_f32(u("u_finish").as_ref(), finish[0], finish[1], finish[2]);
+    }
+
     fn paint(&self, gl: &glow::Context, f: &Frame) {
         unsafe {
             // Options › Environment › Background (theme::p().viewport by default).
@@ -3328,6 +3512,19 @@ impl Renderer {
             gl.uniform_1_i32(u("u_mga").as_ref(), 1);
             gl.uniform_1_i32(u("u_cbl").as_ref(), 2);
             gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
+            gl.uniform_1_i32(u("u_nrm").as_ref(), 3);
+            gl.uniform_1_i32(u("u_env").as_ref(), 4);
+            gl.uniform_1_f32(u("u_env_top").as_ref(), surroundings::LEVELS as f32 - 1.0);
+            gl.active_texture(glow::TEXTURE4);
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, self.surroundings);
+            if !self.is_es {
+                gl.enable(glow::TEXTURE_CUBE_MAP_SEAMLESS);
+            }
+            let real =
+                f.view.reflections && f.view.mode == ViewMode::Lit && self.surroundings.is_some();
+            gl.uniform_1_f32(u("u_real").as_ref(), if real { 1.0 } else { 0.0 });
+            gl.uniform_1_f32(u("u_glass").as_ref(), 0.0);
+            self.plain_material(gl, PLAIN_FINISH);
             let cb = f.view.color_blend_color.map(|c| c as f32 / 255.0);
             gl.uniform_3_f32(u("u_cb_color").as_ref(), cb[0], cb[1], cb[2]);
             gl.uniform_3_f32(
@@ -3564,6 +3761,10 @@ impl Renderer {
                     Highlight::Material(m) => p.material_path.as_ref() == Some(m),
                 };
                 let tex = tex_of(p);
+                let look = match &f.material {
+                    Some((file, look)) if p.material_file.as_ref() == Some(file) => look,
+                    _ => &p.look,
+                };
                 // No texture: plain light grey, or blue-grey for glass.
                 let mut tint = match (tex.is_some(), p.transparent) {
                     (true, _) => [1.0, 1.0, 1.0, 1.0],
@@ -3575,7 +3776,7 @@ impl Renderer {
                 if let Some(k) = p.light {
                     // A light: unshaded, full colour when on, dark glass when off.
                     lit = 0.0;
-                    let c = p.emissive_color;
+                    let c = look.emissive_color;
                     tint = if f.lights.is_on(k) {
                         let w = if tex.is_some() { 1.0 } else { 0.95 };
                         [c[0] * w, c[1] * w, c[2] * w, 1.0]
@@ -3600,6 +3801,21 @@ impl Renderer {
                 );
                 gl.active_texture(glow::TEXTURE1);
                 gl.bind_texture(glow::TEXTURE_2D, Some(mga.unwrap_or(self.white)));
+                let nrm = p.normal.as_ref().and_then(|t| self.textures.get(t));
+                gl.uniform_1_f32(
+                    u("u_has_nrm").as_ref(),
+                    if nrm.is_some() { 1.0 } else { 0.0 },
+                );
+                gl.active_texture(glow::TEXTURE3);
+                gl.bind_texture(glow::TEXTURE_2D, Some(nrm.copied().unwrap_or(self.white)));
+                gl.uniform_1_f32(u("u_normal_scale").as_ref(), look.normal_scale);
+                let a = look.albedo_scale;
+                gl.uniform_3_f32(u("u_albedo_scale").as_ref(), a[0], a[1], a[2]);
+                gl.uniform_1_f32(u("u_alpha_scale").as_ref(), look.alpha_scale);
+                gl.uniform_1_f32(
+                    u("u_gloss_a").as_ref(),
+                    if p.gloss_in_alpha { 1.0 } else { 0.0 },
+                );
                 let cbl = p
                     .cblend
                     .as_ref()
@@ -3701,6 +3917,7 @@ impl Renderer {
                 gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
                 gl.uniform_1_f32(u("u_alpha_min").as_ref(), 0.004);
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+                self.plain_material(gl, PLAIN_FINISH);
                 gl.active_texture(glow::TEXTURE1);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
                 gl.active_texture(glow::TEXTURE0);
@@ -3739,12 +3956,18 @@ impl Renderer {
             );
             gl.depth_mask(false);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+            if real {
+                // The shader has already multiplied the colour by its opacity.
+                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                gl.uniform_1_f32(u("u_glass").as_ref(), 1.0);
+            }
             glass.into_iter().for_each(|p| draw(p, (0.004, 0.98)));
             // The decal being placed: like a saved one, last so it's on top of glass.
             if let (Some((v, runs)), Some((vao, vbo)), Some((tex, _))) =
                 (&f.decal, &self.decal, &self.decal_picture)
             {
                 if f.decal_solid {
+                    gl.uniform_1_f32(u("u_glass").as_ref(), 0.0);
                     gl.disable(glow::BLEND);
                     gl.depth_mask(true);
                 } else {
@@ -3755,6 +3978,7 @@ impl Renderer {
                 let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
                 gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                self.plain_material(gl, [0.0, f.decal_gloss, 1.0]);
                 gl.uniform_1_f32(u("u_lit").as_ref(), 1.0);
                 gl.uniform_1_f32(u("u_interior").as_ref(), 0.0);
                 gl.uniform_3_f32(u("u_extra").as_ref(), 0.0, 0.0, 0.0);
@@ -3796,6 +4020,11 @@ impl Renderer {
             gl.disable(glow::BLEND);
             gl.depth_mask(true);
 
+            // Everything from here on is drawn in plain colours.
+            gl.uniform_1_f32(u("u_glass").as_ref(), 0.0);
+            gl.uniform_1_f32(u("u_real").as_ref(), 0.0);
+            self.plain_material(gl, PLAIN_FINISH);
+
             // Overlays: vertex normals (with depth), then guides on top of everything.
             clip_off(None);
             if !self.extras.is_empty() && !f.see_through {
@@ -3834,6 +4063,9 @@ impl Renderer {
 
             gl.depth_mask(true);
             gl.disable(glow::DEPTH_TEST);
+            gl.active_texture(glow::TEXTURE4);
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
+            gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }
@@ -3843,6 +4075,9 @@ impl Renderer {
 const IDENTITY_F32: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
+
+/// Metal, gloss and AO of what has no texture of them: half-shiny paint.
+const PLAIN_FINISH: [f32; 3] = [0.0, 0.5, 1.0];
 
 /// The part number of a well that isn't in the scene.
 const WELL_PART: usize = usize::MAX;
@@ -4063,6 +4298,7 @@ fn gpu_formats(gl: &glow::Context) -> GpuFormats {
         bptc: ext.contains("GL_ARB_texture_compression_bptc")
             || ext.contains("GL_EXT_texture_compression_bptc")
             || (!v.is_embedded && (v.major, v.minor) >= (4, 2)),
+        rgtc: !v.is_embedded || ext.contains("GL_EXT_texture_compression_rgtc"),
     }
 }
 
@@ -4074,6 +4310,7 @@ unsafe fn upload_compressed(gl: &glow::Context, c: &Compressed) -> Result<glow::
         BcFormat::Bc1 => 0x83F1, // COMPRESSED_RGBA_S3TC_DXT1_EXT
         BcFormat::Bc2 => 0x83F2, // COMPRESSED_RGBA_S3TC_DXT3_EXT
         BcFormat::Bc3 => 0x83F3, // COMPRESSED_RGBA_S3TC_DXT5_EXT
+        BcFormat::Bc5 => 0x8DBD, // COMPRESSED_RG_RGTC2
         BcFormat::Bc7 => 0x8E8C, // COMPRESSED_RGBA_BPTC_UNORM
     };
     // Clear any error left from before, so the check below is about this texture.
@@ -4172,6 +4409,45 @@ fn shrink_to_fit(img: &Rgba, max: u32) -> Option<Rgba> {
         };
     }
     Some(cur)
+}
+
+/// The surroundings as a cube map, each mip level blurrier than the last.
+unsafe fn upload_surroundings(gl: &glow::Context) -> Result<glow::Texture, String> {
+    let t = gl.create_texture()?;
+    gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(t));
+    gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+    for (i, level) in surroundings::levels().iter().enumerate() {
+        for (face, pixels) in level.faces.iter().enumerate() {
+            let bytes: Vec<u8> = pixels
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            gl.tex_image_2d(
+                glow::TEXTURE_CUBE_MAP_POSITIVE_X + face as u32,
+                i as i32,
+                glow::R11F_G11F_B10F as i32,
+                level.side as i32,
+                level.side as i32,
+                0,
+                glow::RGB,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(&bytes)),
+            );
+        }
+    }
+    for (name, value) in [
+        (glow::TEXTURE_MAX_LEVEL, surroundings::LEVELS as u32 - 1),
+        (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR),
+        (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        (glow::TEXTURE_WRAP_R, glow::CLAMP_TO_EDGE),
+    ] {
+        gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, name, value as i32);
+    }
+    gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
+    Ok(t)
 }
 
 unsafe fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture, String> {

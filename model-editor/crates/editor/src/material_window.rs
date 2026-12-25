@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, RichText};
 use tpf3_formats::fileops::{self, Done};
 use tpf3_formats::lua::{Node, Value};
-use tpf3_formats::material::{self, Catalog, Field, Group, Kind, Known, Setting, TypeInfo};
+use tpf3_formats::material::{
+    self, Catalog, Field, Group, Kind, Known, Setting, Template, TypeInfo,
+};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mdl_edit::{self, num};
 use tpf3_formats::mtl::{friendly_map_name, type_is_skinned, type_needs_uv1, Mtl};
@@ -23,7 +25,9 @@ use tpf3_formats::write::is_protected;
 
 use crate::tex_browser::{where_it_goes, BrowserEvent, Target, TexBrowser};
 use crate::theme;
-use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
+use crate::tool_icons::{
+    clear_of_scroll_bar, form_row, numbers, panel_title, reset_button, step, ToolIcon, RESET,
+};
 
 pub enum MaterialEvent {
     None,
@@ -71,6 +75,15 @@ enum Next {
 
 type MeshInfo = HashMap<String, Vec<String>>;
 
+/// What of a material is unfolded, kept from one save to the next.
+#[derive(Clone)]
+pub struct View {
+    /// The settings that are open.
+    open: BTreeSet<&'static str>,
+    /// Its textures are listed rather than its settings.
+    textures: bool,
+}
+
 pub struct MaterialWindow {
     pub file: PathBuf,
     at: Resolved,
@@ -89,6 +102,9 @@ pub struct MaterialWindow {
     group: Group,
     /// The texture whose choices are open.
     slot: Option<String>,
+    view: View,
+    /// The list of types is open. Always so for a new material.
+    types_open: bool,
     browser: Option<TexBrowser>,
     files: Vec<NewFile>,
     name: String,
@@ -153,6 +169,11 @@ impl MaterialWindow {
             draft: String::new(),
             group: Group::Solid,
             slot: None,
+            view: View {
+                open: ["albedo_scale"].into(),
+                textures: false,
+            },
+            types_open: false,
             browser: None,
             files: Vec::new(),
             name: String::new(),
@@ -195,6 +216,20 @@ impl MaterialWindow {
         self.draft != self.original
     }
 
+    /// The file being changed and its text with the changes so far, for the 3D view.
+    pub fn preview(&self) -> Option<(&Path, &str)> {
+        let s = self.source.as_ref()?;
+        (!self.new && !s.foreign).then_some((s.file.as_path(), self.draft.as_str()))
+    }
+
+    pub fn view(&self) -> View {
+        self.view.clone()
+    }
+
+    pub fn set_view(&mut self, v: View) {
+        self.view = v;
+    }
+
     /// The material worked on, as the model names it.
     pub fn picked(&self) -> Option<&str> {
         self.pick.as_deref()
@@ -232,6 +267,7 @@ impl MaterialWindow {
     pub fn pick(&mut self, ws: &Workspace, p: &str, protected: &[PathBuf]) {
         self.reset();
         self.new = false;
+        self.types_open = false;
         self.pick = Some(p.to_string());
         self.source = None;
         self.draft.clear();
@@ -271,6 +307,7 @@ impl MaterialWindow {
     ) {
         self.reset();
         self.new = true;
+        self.view.textures = true;
         self.source = None;
         self.pick = from;
         self.draft = material::blank("PHYSICAL_NRML_MAP");
@@ -725,9 +762,18 @@ impl MaterialWindow {
                         self.types(ui, mdl, &m, &cat);
                         let Some(m) = self.material() else { return };
                         let kind = m.material_type().and_then(|t| cat.get(t)).cloned();
-                        self.textures(ui, ws, &m, kind.as_ref(), &cat);
-                        let Some(m) = self.material() else { return };
-                        self.settings(ui, &m, kind.as_ref());
+                        step(ui, "3  Settings and textures");
+                        let tabs = ["Settings", "Textures"];
+                        let at = usize::from(self.view.textures);
+                        if let Some(i) = theme::segments(ui, "material-tab", &tabs, at) {
+                            self.view.textures = i == 1;
+                        }
+                        ui.add_space(4.0);
+                        if self.view.textures {
+                            self.textures(ui, ws, &m, kind.as_ref(), &cat);
+                        } else {
+                            self.settings(ui, &m, kind.as_ref());
+                        }
                     });
                 if save {
                     ev = self.save(ws, mdl, protected.clone(), &backup);
@@ -951,8 +997,47 @@ impl MaterialWindow {
 
     /// Step 2: the type.
     fn types(&mut self, ui: &mut egui::Ui, mdl: &Mdl, m: &Mtl, cat: &Catalog) {
-        step(ui, "2  Choose its type");
         let now = m.material_type().unwrap_or_default().to_string();
+        let mut to = None;
+        if self.new || self.types_open || cat.get(&now).is_none() {
+            step(ui, "2  Choose its type");
+            to = self.type_list(ui, &now, cat);
+        } else {
+            step(ui, "2  Its type");
+        }
+        let t = cat.get(&now);
+        ui.add_space(4.0);
+        ui.label(RichText::new(&now).strong());
+        match t {
+            Some(t) => {
+                ui.label(RichText::new(t.about()).color(theme::p().text_dim));
+                if t.is_guess() {
+                    ui.colored_label(theme::p().warn, "The docs don't say which textures this type takes. Those below are judged by its name. With the game folder set in Settings, the editor reads them from the game.");
+                }
+                for w in self.mesh_warnings(mdl, t) {
+                    ui.colored_label(theme::p().warn, w);
+                }
+            }
+            None => {
+                ui.colored_label(theme::p().warn, "The editor doesn't know this type, so it can't tell which textures it takes. Pick a type above to change it.");
+            }
+        }
+        if !self.new && !self.types_open && t.is_some() {
+            self.types_open = theme::small_button(ui, "Change type…")
+                .on_hover_text("Choose another of the game's material types")
+                .clicked();
+        }
+        if let Some(t) = to {
+            crashlog::action(format!("material type: {now} -> {}", t.name));
+            self.slot = None;
+            self.browser = None;
+            let r = material::change_type(&self.draft, &self.original, &t, cat);
+            self.change(r);
+        }
+    }
+
+    /// Every type, by group. Returns the one clicked.
+    fn type_list(&mut self, ui: &mut egui::Ui, now: &str, cat: &Catalog) -> Option<TypeInfo> {
         let names = Group::ALL.map(Group::label);
         let at = Group::ALL.iter().position(|g| *g == self.group);
         if let Some(i) = theme::segments(ui, "material-group", &names, at.unwrap_or(0)) {
@@ -974,30 +1059,7 @@ impl MaterialWindow {
                     }
                 }
             });
-        let t = cat.get(&now);
-        ui.add_space(4.0);
-        ui.label(RichText::new(&now).strong());
-        match t {
-            Some(t) => {
-                ui.label(RichText::new(t.about()).color(theme::p().text_dim));
-                if t.is_guess() {
-                    ui.colored_label(theme::p().warn, "The docs don't say which textures this type takes. Those below are judged by its name. With the game folder set in Settings, the editor reads them from the game.");
-                }
-                for w in self.mesh_warnings(mdl, t) {
-                    ui.colored_label(theme::p().warn, w);
-                }
-            }
-            None => {
-                ui.colored_label(theme::p().warn, "The editor doesn't know this type, so it can't tell which textures it takes. Pick a type above to change it.");
-            }
-        }
-        if let Some(t) = to {
-            crashlog::action(format!("material type: {now} -> {}", t.name));
-            self.slot = None;
-            self.browser = None;
-            let r = material::change_type(&self.draft, &self.original, &t, cat);
-            self.change(r);
-        }
+        to
     }
 
     /// What the type needs that the meshes using the material don't have.
@@ -1052,7 +1114,7 @@ impl MaterialWindow {
         out
     }
 
-    /// Step 3: a texture for each slot of the type.
+    /// A texture for each slot of the type.
     fn textures(
         &mut self,
         ui: &mut egui::Ui,
@@ -1061,7 +1123,6 @@ impl MaterialWindow {
         kind: Option<&TypeInfo>,
         cat: &Catalog,
     ) {
-        step(ui, "3  Textures");
         let set = m.textures();
         let mut maps: Vec<String> = kind.map(|t| t.maps.clone()).unwrap_or_default();
         for t in &set {
@@ -1070,6 +1131,7 @@ impl MaterialWindow {
             }
         }
         let c = theme::p();
+        let before = Mtl::parse(self.original.as_str()).ok();
         for map in &maps {
             let t = set.iter().find(|t| &t.map == map);
             let used = kind.is_none_or(|k| k.takes(map));
@@ -1080,12 +1142,29 @@ impl MaterialWindow {
                 None if material::is_optional(map) => "none".into(),
                 None => "needed".into(),
             };
-            let r =
-                theme::noted_row(ui, friendly_map_name(map), &side, open).on_hover_text(format!(
-                    "{map}\n{}{}",
-                    material::map_about(map),
-                    t.map(|t| format!("\n{}", t.path)).unwrap_or_default()
-                ));
+            let changed = !self.new
+                && before
+                    .as_ref()
+                    .is_some_and(|b| !material::same_param(b, m, map));
+            let (r, reset) = row_with_reset(
+                ui,
+                friendly_map_name(map),
+                &side,
+                open,
+                changed,
+                "Put back what is saved in the material",
+            );
+            if reset {
+                self.browser = None;
+                let r = material::restore_param(&self.draft, &self.original, map);
+                self.change(r);
+                return;
+            }
+            let r = r.on_hover_text(format!(
+                "{map}\n{}{}",
+                material::map_about(map),
+                t.map(|t| format!("\n{}", t.path)).unwrap_or_default()
+            ));
             if r.clicked() {
                 self.slot = (!open).then(|| map.clone());
                 self.browser = None;
@@ -1094,6 +1173,7 @@ impl MaterialWindow {
                 continue;
             }
             ui.indent(("material-slot", map), |ui| {
+                ui.label(RichText::new(map).monospace().color(c.muted));
                 ui.label(RichText::new(material::map_about(map)).color(c.text_dim));
                 if let Some(t) = t {
                     ui.label(RichText::new(&t.path).monospace());
@@ -1215,14 +1295,13 @@ impl MaterialWindow {
         }
     }
 
-    /// Step 4: everything else the type can be told.
+    /// Everything else the type can be told.
     fn settings(&mut self, ui: &mut egui::Ui, m: &Mtl, kind: Option<&TypeInfo>) {
-        step(ui, "4  Settings");
         let mut order = mdl_edit::material_order(m);
         let turned = form_row(
             ui,
             "Draw order",
-            "Materials with a higher number are drawn later, such as glass or a decal over a body",
+            "Materials of the same type with a higher number are drawn later. For example -1 for an interior, so that it is drawn before the windows",
             |ui| {
                 ui.add(egui::DragValue::new(&mut order).speed(0.1).max_decimals(0))
                     .changed()
@@ -1244,34 +1323,51 @@ impl MaterialWindow {
             if !takes && !written {
                 continue;
             }
-            let title = if written {
-                RichText::new(format!("{}  ·  set", s.label)).strong()
-            } else {
-                RichText::new(s.label)
+            let open = self.view.open.contains(s.name);
+            let side = match (takes, written) {
+                (false, _) => "not used by this type",
+                (_, true) => "set",
+                _ => "",
             };
-            egui::CollapsingHeader::new(title)
-                .id_salt(("material-setting", s.name))
-                .show(ui, |ui| {
-                    if !takes {
-                        ui.colored_label(theme::p().warn, "This type takes no notice of it.");
+            let (r, reset) = row_with_reset(
+                ui,
+                s.label,
+                side,
+                open,
+                written,
+                "Take it out of the material, so the game uses its own values",
+            );
+            if reset {
+                let r = material::remove_param(&self.draft, s.name);
+                self.change(r);
+                return;
+            }
+            if r.on_hover_text(s.name).clicked() {
+                if open {
+                    self.view.open.remove(s.name);
+                } else {
+                    self.view.open.insert(s.name);
+                }
+            }
+            if !open {
+                continue;
+            }
+            ui.indent(("material-setting", s.name), |ui| {
+                let masks = kind.map_or(1, TypeInfo::masks);
+                if let Some(r) = templates(ui, &self.draft, m, s) {
+                    self.change(r);
+                }
+                for f in s.fields {
+                    // Types with four masks take a list, `colors`, the others one `color`.
+                    let other = if masks == 4 { "color" } else { "colors" };
+                    if f.key == other && material::value(m, s.name, f.key).is_none() {
+                        continue;
                     }
-                    for f in s.fields {
-                        if let Some(r) = field(ui, &self.draft, m, s, f) {
-                            self.change(r);
-                        }
-                    }
-                    if written
-                        && theme::small_button(ui, "Take out")
-                            .on_hover_text(format!(
-                                "Remove {} from the material, so the game uses its own values",
-                                s.name
-                            ))
-                            .clicked()
-                    {
-                        let r = material::remove_param(&self.draft, s.name);
+                    if let Some(r) = field(ui, &self.draft, m, s, f, masks) {
                         self.change(r);
                     }
-                });
+                }
+            });
         }
         let other: Vec<&str> = params
             .into_iter()
@@ -1311,26 +1407,107 @@ fn parts(mdl: &Mdl) -> Vec<Part> {
     out
 }
 
-/// A number, also when written as a fraction (`50/255`).
-fn number(src: &str, n: &Node) -> Option<f64> {
-    n.as_number().or_else(|| {
-        let (a, b) = src[n.span.start..n.span.end].split_once('/')?;
-        let v = a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?;
-        v.is_finite().then_some(v)
+/// A row of a list with a reset arrow after it. Returns the row, and whether the
+/// arrow was clicked.
+fn row_with_reset(
+    ui: &mut egui::Ui,
+    text: &str,
+    side: &str,
+    open: bool,
+    can_reset: bool,
+    hint: &str,
+) -> (egui::Response, bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let r = ui
+            .scope(|ui| {
+                ui.set_max_width(ui.available_width() - RESET);
+                theme::noted_row(ui, text, side, open)
+            })
+            .inner;
+        (r, reset_button(ui, can_reset, hint))
     })
+    .inner
 }
 
-/// The numbers a value holds, one or a list of them.
-fn list(src: &str, n: &Node) -> Option<Vec<f64>> {
-    match n.as_table() {
-        Some(t) => t.array().map(|n| number(src, n)).collect(),
-        None => number(src, n).map(|v| vec![v]),
+fn colours_text(v: &[[f64; 3]]) -> String {
+    let v: Vec<String> = v.iter().map(|c| numbers_text(c)).collect();
+    format!("{{ {}, }}", v.join(", "))
+}
+
+/// A colour to click and change. True if it was changed.
+fn swatch(ui: &mut egui::Ui, c: &mut [f64; 3]) -> bool {
+    let old = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+    let mut rgb = old;
+    ui.color_edit_button_srgb(&mut rgb);
+    if rgb != old {
+        *c = rgb.map(|c| f64::from(c) / 255.0);
     }
+    rgb != old
+}
+
+/// A slider from 0 to `top`, and a box where up to `max` can be typed. True if changed.
+fn slider(ui: &mut egui::Ui, v: &mut f64, top: f64, max: f64) -> bool {
+    // A long slider still needs room for the small numbers.
+    let long = top > 50.0;
+    let bar = egui::Slider::new(v, 0.0..=top)
+        .show_value(false)
+        .step_by(0.01)
+        .logarithmic(long)
+        .smallest_positive(0.1)
+        .clamping(egui::SliderClamping::Never);
+    ui.spacing_mut().slider_width = (ui.available_width() - 74.0).max(40.0);
+    let moved = ui.add(bar).changed();
+    numbers(ui, &mut [("", v, 0.01, 0.0..=max, "")]) || moved
+}
+
+/// Red, green and blue, each with a slider, and a tick that keeps them the same.
+fn scales(ui: &mut egui::Ui, id: (&str, &str), v: &mut [f64], top: f64) -> bool {
+    let id = egui::Id::unique(("material-lock", id));
+    let mut lock = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    if ui
+        .checkbox(&mut lock, "Lock values")
+        .on_hover_text("Moving one moves all three to the same value")
+        .changed()
+    {
+        ui.data_mut(|d| d.insert_temp(id, lock));
+    }
+    let mut moved = None;
+    for (i, name) in ["R", "G", "B"].into_iter().enumerate() {
+        ui.horizontal(|ui| {
+            let size = egui::vec2(14.0, ui.spacing().interact_size.y);
+            ui.add_sized(size, egui::Label::new(name));
+            if slider(ui, &mut v[i], top, 1000.0) {
+                moved = Some(v[i]);
+            }
+        });
+    }
+    if let (true, Some(x)) = (lock, moved) {
+        v.fill(x);
+    }
+    moved.is_some()
 }
 
 fn numbers_text(v: &[f64]) -> String {
     let v: Vec<String> = v.iter().map(|v| num((v * 1e4).round() / 1e4)).collect();
     format!("{{ {}, }}", v.join(", "))
+}
+
+/// The game's templates for a setting. Returns the draft with one filled in.
+fn templates(ui: &mut egui::Ui, src: &str, m: &Mtl, s: &Setting) -> Option<Result<String, String>> {
+    let all = Template::of(s.name);
+    if all.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = all.iter().map(|t| t.name).collect();
+    let here = all.iter().position(|t| t.matches(m));
+    let hint = "Values that go together, from the game's own Materials Editor";
+    form_row(ui, "Template", hint, |ui| {
+        let w = ui.available_width() - RESET - ui.spacing().item_spacing.x;
+        let salt = ("material-template", s.name);
+        theme::dropdown(ui, salt, w, &names, here, "None")
+    })
+    .map(|i| all[i].apply(src))
 }
 
 /// One value of a setting. Returns the draft with a new value, if it was changed.
@@ -1340,6 +1517,7 @@ fn field(
     m: &Mtl,
     s: &Setting,
     f: &Field,
+    masks: usize,
 ) -> Option<Result<String, String>> {
     let now = material::value(m, s.name, f.key);
     let write = |v: Option<String>| material::set_value(src, s, f.key, v.as_deref());
@@ -1350,86 +1528,127 @@ fn field(
         ui.checkbox(&mut v, f.label).on_hover_text(hint);
         return (v != on).then(|| write(v.then(|| "true".to_string())));
     }
-    let of_default = || {
-        let t = format!("return {{ {} }}", f.default);
-        let file = tpf3_formats::lua::LuaFile::parse(t).ok()?;
-        let n = file.table().array().next()?;
-        list(&file.src, n)
-    };
-    let values = match now {
-        Some(n) => list(src, n),
-        None => of_default(),
-    };
+    let values = material::numbers(m, s.name, f.key);
+    if let (Kind::Scales(top), Some(mut v)) = (f.kind, values.clone().filter(|v| v.len() == 3)) {
+        let changed = scales(ui, (s.name, f.key), &mut v, top);
+        return changed.then(|| write(Some(numbers_text(&v))));
+    }
     form_row(ui, f.label, &hint, |ui| {
-        let mut out = None;
-        match f.kind {
-            Kind::Flag => {}
-            Kind::Choice(options) => {
-                let text = now.and_then(Node::as_str);
-                let here = options.iter().position(|o| Some(*o) == text);
-                let w = ui.available_width();
-                let salt = ("material-choice", s.name, f.key);
-                if let Some(i) =
-                    theme::dropdown(ui, salt, w, options, here, text.unwrap_or("Not set"))
-                {
-                    out = Some(write(Some(format!("\"{}\"", options[i]))));
-                }
+        let row = egui::vec2(
+            ui.available_width() - RESET - ui.spacing().item_spacing.x,
+            ui.spacing().interact_size.y,
+        );
+        let inner = ui.allocate_ui_with_layout(row, *ui.layout(), |ui| {
+            ui.set_width(row.x);
+            value_box(ui, m, s, f, masks, values, &write)
+        });
+        if reset_button(
+            ui,
+            now.is_some(),
+            "Take this value out, so the game uses its own",
+        ) {
+            return Some(write(None));
+        }
+        inner.inner
+    })
+}
+
+/// What a value is changed with.
+fn value_box(
+    ui: &mut egui::Ui,
+    m: &Mtl,
+    s: &Setting,
+    f: &Field,
+    masks: usize,
+    values: Option<Vec<f64>>,
+    write: &dyn Fn(Option<String>) -> Result<String, String>,
+) -> Option<Result<String, String>> {
+    let now = material::value(m, s.name, f.key);
+    let mut out = None;
+    match f.kind {
+        Kind::Flag => {}
+        Kind::Choice(options) => {
+            let text = now.and_then(Node::as_str);
+            let here = options.iter().position(|o| Some(*o) == text);
+            let w = ui.available_width();
+            let salt = ("material-choice", s.name, f.key);
+            if let Some(i) = theme::dropdown(ui, salt, w, options, here, text.unwrap_or("Not set"))
+            {
+                out = Some(write(Some(format!("\"{}\"", options[i]))));
             }
-            Kind::LightMask => {
-                let masks = [2.0, 32.0, 34.0];
-                let names = ["Outside light", "Inside light", "Both"];
-                let v = values.as_ref().and_then(|v| v.first().copied());
-                let here = masks.iter().position(|x| Some(*x) == v);
-                let other = v.map_or("Not set".to_string(), |v| format!("Mask {}", num(v)));
-                let w = ui.available_width();
-                if let Some(i) = theme::dropdown(ui, "material-mask", w, &names, here, &other) {
-                    out = Some(write(Some(num(masks[i]))));
-                }
+        }
+        Kind::Colours if material::colours(m, s.name, f.key).is_some_and(|c| !c.is_empty()) => {
+            let mut all = material::colours(m, s.name, f.key).unwrap_or_default();
+            let mut changed = false;
+            for c in &mut all {
+                changed |= swatch(ui, c);
             }
-            _ => {
-                let Some(mut v) = values.filter(|v| !v.is_empty()) else {
-                    let (text, start) = match now {
-                        Some(n) => (m.file.text(n.span).to_string(), "Replace"),
-                        None => ("not set".to_string(), "Set"),
-                    };
-                    if theme::small_button(ui, start).clicked() {
-                        out = Some(write(Some(match f.kind {
-                            Kind::Number(..) => "1".into(),
-                            Kind::Numbers(n) => numbers_text(&vec![1.0; n]),
-                            _ => numbers_text(&[0.5; 3]),
-                        })));
-                    }
-                    ui.label(RichText::new(text).color(theme::p().muted));
-                    return out;
+            if changed {
+                out = Some(write(Some(colours_text(&all))));
+            }
+        }
+        Kind::LightMask => {
+            let masks = [2.0, 32.0, 34.0];
+            let names = ["Exterior", "Interior", "Both, as for people"];
+            let v = values.as_ref().and_then(|v| v.first().copied());
+            let here = masks.iter().position(|x| Some(*x) == v);
+            let other = v.map_or("Not set".to_string(), |v| format!("Mask {}", num(v)));
+            let w = ui.available_width();
+            if let Some(i) = theme::dropdown(ui, "material-mask", w, &names, here, &other) {
+                out = Some(write(Some(num(masks[i]))));
+            }
+        }
+        _ => {
+            let Some(mut v) = values.filter(|v| !v.is_empty()) else {
+                let (text, start) = match now {
+                    Some(n) => (m.file.text(n.span).to_string(), "Replace"),
+                    None => ("not set".to_string(), "Set"),
                 };
-                match f.kind {
-                    Kind::Colour if v.len() == 3 => {
-                        let to8 = |v: &f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-                        let old = [to8(&v[0]), to8(&v[1]), to8(&v[2])];
-                        let mut rgb = old;
-                        ui.color_edit_button_srgb(&mut rgb);
-                        if rgb != old {
-                            let v = rgb.map(|c| f64::from(c) / 255.0);
-                            out = Some(write(Some(numbers_text(&v))));
+                if theme::small_button(ui, start).clicked() {
+                    let like = material::example(s.name, f.key);
+                    out = Some(write(Some(match f.kind {
+                        _ if f.key == "albedoScales" => numbers_text(&vec![1.0; masks]),
+                        _ if like.is_some() => like.unwrap_or_default().to_string(),
+                        Kind::Number(..) | Kind::Slider(..) => "1".into(),
+                        Kind::Scales(_) => numbers_text(&[1.0; 3]),
+                        Kind::Colours => {
+                            colours_text(&vec![[50.0 / 255.0, 85.0 / 255.0, 38.0 / 255.0]; masks])
                         }
+                        Kind::Numbers(n) => numbers_text(&vec![1.0; n]),
+                        _ => numbers_text(&[0.5; 3]),
+                    })));
+                }
+                ui.label(RichText::new(text).color(theme::p().muted));
+                return out;
+            };
+            match f.kind {
+                Kind::Colour if v.len() == 3 => {
+                    let mut c = [v[0], v[1], v[2]];
+                    if swatch(ui, &mut c) {
+                        out = Some(write(Some(numbers_text(&c))));
                     }
-                    Kind::Number(speed, lo, hi) => {
-                        if numbers(ui, &mut [("", &mut v[0], speed, lo..=hi, "")]) {
-                            out = Some(write(Some(num((v[0] * 1e4).round() / 1e4))));
-                        }
+                }
+                Kind::Number(speed, lo, hi) => {
+                    if numbers(ui, &mut [("", &mut v[0], speed, lo..=hi, "")]) {
+                        out = Some(write(Some(num((v[0] * 1e4).round() / 1e4))));
                     }
-                    _ => {
-                        let mut row: Vec<_> = v
-                            .iter_mut()
-                            .map(|v| ("", v, 0.01, -1e6..=1e6, ""))
-                            .collect();
-                        if numbers(ui, &mut row) {
-                            out = Some(write(Some(numbers_text(&v))));
-                        }
+                }
+                Kind::Slider(top, max) => {
+                    if slider(ui, &mut v[0], top, max) {
+                        out = Some(write(Some(num((v[0] * 1e4).round() / 1e4))));
+                    }
+                }
+                _ => {
+                    let mut row: Vec<_> = v
+                        .iter_mut()
+                        .map(|v| ("", v, 0.01, -1e6..=1e6, ""))
+                        .collect();
+                    if numbers(ui, &mut row) {
+                        out = Some(write(Some(numbers_text(&v))));
                     }
                 }
             }
         }
-        out
-    })
+    }
+    out
 }

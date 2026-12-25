@@ -33,6 +33,7 @@ on:
       - "packaging/windows/**"
       - "packaging/release-notes.sh"
       - "packaging/check-versions.sh"
+      - "packaging/old-names.sh"
       - ".github/workflows/appimage.yml"
   workflow_dispatch:
 
@@ -171,27 +172,23 @@ jobs:
         with:
           name: ${{ matrix.app }}-windows
           path: dist
-      # The model editor was called TF3-Model-Editor up to 0.5.36. Those copies, and
-      # Gear Lever's entry for them, look for that file name in the newest release,
-      # so every release also has the same files under it.
+      # Modular Creation Engine was called TF3-Model-Editor up to 0.5.36 and
+      # TPF3-Model-Editor up to 7.0.4. Those copies, and Gear Lever's entries for
+      # them, look for those file names in the newest release, so every release also
+      # has the same files under them.
       - name: Add the old file names, for copies that look for them
         if: matrix.app == 'model-editor'
         run: |
           sudo apt-get update && sudo apt-get install -y zsync
-          cd dist
-          new="TPF3-Model-Editor-$VERSION-x86_64.AppImage"
-          old="TF3${new#TPF3}"
-          cp "$new" "$old"
-          zsyncmake -u "$old" -o "$old.zsync" "$old"
-          cp TPF3-Model-Editor.exe TF3-Model-Editor.exe
-          ls -l
+          packaging/old-names.sh "$VERSION" dist
+          ls -l dist
         env:
           VERSION: ${{ matrix.version }}
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ matrix.tag }}
           target_commitish: ${{ github.sha }}
-          name: ${{ matrix.app == 'malen' && 'Malen.org' || 'TPF3 Model Editor' }} ${{ matrix.version }}
+          name: ${{ matrix.app == 'malen' && 'Malen.org' || 'Modular Creation Engine' }} ${{ matrix.version }}
           body: |
             ${{ steps.notes.outputs.text }}
 
@@ -202,7 +199,7 @@ jobs:
 
             Already have it (version 0.5.0 or later on Linux)? It updates itself: it fetches new versions when it starts and offers to restart (Help → Check for updates checks right away). Gear Lever's Update button works too.
 
-            ${{ matrix.app == 'model-editor' && 'The files named TF3 are the same as the TPF3 ones. Versions up to 0.5.36 look for that name to update themselves.' || '' }}
+            ${{ matrix.app == 'model-editor' && 'Modular Creation Engine (MCE) is the new name of the TPF3 Model Editor. The files named TPF3-Model-Editor and TF3-Model-Editor are the same program: versions up to 7.0.4 look for those names to update themselves.' || '' }}
 
             Built from ${{ github.sha }}.
           files: |

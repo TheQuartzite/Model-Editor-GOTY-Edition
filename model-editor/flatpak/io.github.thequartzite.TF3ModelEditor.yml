@@ -1,4 +1,4 @@
-# Flatpak build for the TPF3 model editor. Build and install for your user with:
+# Flatpak build for Modular Creation Engine. Build and install for your user with:
 #   ./flatpak/build.sh
 # The build downloads Rust crates, so it needs network access (fine for a
 # personal build; not suitable for Flathub as-is).
@@ -22,6 +22,9 @@ finish-args:
   - --talk-name=org.freedesktop.Flatpak
   # Help > Check for updates asks GitHub for the newest release.
   - --share=network
+  # Discord's local socket, for the Discord settings: the usual one and the Flatpak's.
+  - --filesystem=xdg-run/discord-ipc-0
+  - --filesystem=xdg-run/app/com.discordapp.Discord:create
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   build-args:

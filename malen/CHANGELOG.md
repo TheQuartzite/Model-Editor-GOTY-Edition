@@ -7,6 +7,11 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.0 (2026-12-25)
+
+- **Changed · Updates · The model editor has a new name.** TPF3 Model Editor is now called Modular Creation Engine, or MCE for short. Malen lists the same mods and folders as before.
+- **New · Discord · Show Malen on your profile.** Off until you switch it on in File › Settings. Shows what you are doing; file and mod names only if you tick them.
+
 ## 7.0.4 (2026-12-25)
 
 - **Changed · Updates · Same version as the editor.** Nothing else in Malen changed. The new version of the TPF3 Model Editor can put a wall behind a spliced cab.

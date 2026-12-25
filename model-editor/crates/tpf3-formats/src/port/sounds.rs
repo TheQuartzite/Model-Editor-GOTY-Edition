@@ -6,50 +6,226 @@
 //! wheel squeal, rail joints and steam chuffs have helpers of their own in both games,
 //! which `builtins.lua` recognises.
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
 use mlua::{Function, Table, Value};
 
+use super::look::{Carrier, SoundPlan, SoundUse, Vehicle};
 use super::script::Script;
 use crate::lua::quote;
 use crate::soundset::{Arg, Helper, Sound, SoundSet, HELPERS};
+use crate::workspace::Workspace;
 
-/// The game's own sets that went by a short name in TPF2.
-pub const GAME_SETS: &[(&str, &str, &str)] = &[
-    ("train_diesel", "train", "Diesel"),
-    ("train_electric_modern", "train", "Electric, modern"),
-    ("train_electric_old", "train", "Electric, old"),
-    ("train_steam_modern", "train", "Steam, modern"),
-    ("train_steam_old", "train", "Steam, old"),
-    ("cabcar_modern", "train", "Cab car"),
-    ("waggon_modern", "waggon", "Coach, modern"),
-    ("waggon_old", "waggon", "Coach, old"),
-    ("waggon_freight_modern", "waggon", "Goods wagon, modern"),
-    ("waggon_freight_old", "waggon", "Goods wagon, old"),
-];
-
-/// Where TPF3 keeps the set that TPF2 called `name`.
-pub fn game_set(name: &str) -> Option<String> {
-    GAME_SETS
-        .iter()
-        .find(|(n, ..)| *n == name)
-        .map(|(n, group, _)| format!("::/vehicle/{group}/shared/sound/{n}.snd"))
+/// A sound set of the old games.
+pub struct OldSet {
+    pub name: &'static str,
+    /// The folder of `vehicle/` that TPF3 keeps such sets in.
+    pub folder: &'static str,
+    pub label: &'static str,
+    /// It is known that TPF3 has it under the same name. The others are looked for in the
+    /// installed game.
+    pub sure: bool,
 }
 
-/// The set to use when a vehicle's own can't be: by its engine, or as a wagon.
-pub fn stand_in(engine: Option<&str>, passengers: bool, modern: bool) -> &'static str {
-    match (engine, passengers, modern) {
-        (Some("STEAM"), ..) => "train_steam_old",
-        (Some("DIESEL"), ..) => "train_diesel",
-        (Some(_), _, true) => "train_electric_modern",
-        (Some(_), _, false) => "train_electric_old",
-        (None, true, true) => "waggon_modern",
-        (None, true, false) => "waggon_old",
-        (None, false, true) => "waggon_freight_modern",
-        (None, false, false) => "waggon_freight_old",
+const fn set(name: &'static str, folder: &'static str, label: &'static str, sure: bool) -> OldSet {
+    OldSet {
+        name,
+        folder,
+        label,
+        sure,
     }
 }
 
-/// Where TPF3 has a sound of TPF2's own (`vehicle/train/brakes.wav`), if it kept it.
-pub fn stock_sound(file: &str) -> Option<String> {
+/// The game's own sets for vehicles that went by a short name in TPF2.
+pub const OLD_SETS: &[OldSet] = &[
+    set("train_diesel", "train", "Train: diesel", true),
+    set(
+        "train_electric_modern",
+        "train",
+        "Train: electric, modern",
+        true,
+    ),
+    set("train_electric_old", "train", "Train: electric, old", true),
+    set("train_steam_modern", "train", "Train: steam, modern", true),
+    set("train_steam_old", "train", "Train: steam, old", true),
+    set("cabcar_modern", "train", "Train: cab car", true),
+    set("waggon_modern", "waggon", "Coach, modern", true),
+    set("waggon_old", "waggon", "Coach, old", true),
+    set(
+        "waggon_freight_modern",
+        "waggon",
+        "Goods wagon, modern",
+        true,
+    ),
+    set("waggon_freight_old", "waggon", "Goods wagon, old", true),
+    set("tram_modern", "tram", "Tram, modern", true),
+    set("tram_old", "tram", "Tram, old", false),
+    set("tram_horse", "tram", "Tram, horse-drawn", false),
+    set("bus_electric", "bus", "Bus, electric", true),
+    set("bus_modern", "bus", "Bus, modern", false),
+    set("bus_old", "bus", "Bus, old", false),
+    set("bus_horse", "bus", "Coach and horses", true),
+    set("truck_modern", "truck", "Truck, modern", false),
+    set("truck_old", "truck", "Truck, old", true),
+    set("truck_horse", "truck", "Horse and cart", false),
+    set("ship_diesel_modern", "ship", "Ship: diesel, modern", false),
+    set("ship_diesel_old", "ship", "Ship: diesel, old", false),
+    set("ship_steamer", "ship", "Ship: steam", false),
+    set("ship_paddle_steamer", "ship", "Ship: paddle steamer", false),
+    set("ship_hovercraft", "ship", "Hovercraft", false),
+    set("ship_old", "ship", "Ship, old", false),
+    set("aircraft_jet_modern", "plane", "Plane: jet, modern", false),
+    set("aircraft_jet_old", "plane", "Plane: jet, old", false),
+    set(
+        "aircraft_prop_modern",
+        "plane",
+        "Plane: propeller, modern",
+        false,
+    ),
+    set("aircraft_prop_old", "plane", "Plane: propeller, old", false),
+];
+
+pub fn is_old_set(name: &str) -> bool {
+    OLD_SETS.iter().any(|s| s.name.eq_ignore_ascii_case(name))
+}
+
+/// The vehicle sounds of the installed game, to know what may be referred to.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Installed(BTreeSet<String>);
+
+impl Installed {
+    /// Look through the game's folder. Nothing is found if it isn't one.
+    pub fn find(game_dir: &Path) -> Installed {
+        fn walk(dir: &Path, below: &str, out: &mut BTreeSet<String>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = format!("{below}{}", e.file_name().to_string_lossy());
+                if e.path().is_dir() {
+                    walk(&e.path(), &format!("{path}/"), out);
+                } else {
+                    out.insert(path);
+                }
+            }
+        }
+        let mut out = BTreeSet::new();
+        let mut ws = Workspace::new(PathBuf::new());
+        ws.set_game_dir(game_dir);
+        if let Some(root) = &ws.base_content {
+            for g in [
+                "train",
+                "waggon",
+                "tram",
+                "bus",
+                "truck",
+                "ship",
+                "plane",
+                "helicopter",
+            ] {
+                let below = format!("vehicle/{g}/shared/sound/");
+                out.extend(crate::archive::packed_files(root, &below));
+                walk(&root.join(&below), &below, &mut out);
+            }
+        }
+        Installed(out)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Where TPF3 keeps the set `name`, if it is known to have it.
+    pub fn set(&self, name: &str) -> Option<String> {
+        let sure = |s: &&OldSet| s.sure && s.name.eq_ignore_ascii_case(name);
+        let ending = format!("/{name}.snd.lua").to_lowercase();
+        self.0
+            .iter()
+            .find(|f| f.to_lowercase().ends_with(&ending))
+            .map(|f| format!("::/{}", f.trim_end_matches(".lua")))
+            .or_else(|| {
+                OLD_SETS
+                    .iter()
+                    .find(sure)
+                    .map(|s| format!("::/vehicle/{}/shared/sound/{}.snd", s.folder, s.name))
+            })
+    }
+
+    /// The names and labels of all sets there are to choose from.
+    pub fn choices(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = OLD_SETS
+            .iter()
+            .filter(|s| self.set(s.name).is_some())
+            .map(|s| (s.name.to_string(), s.label.to_string()))
+            .collect();
+        for f in &self.0 {
+            let name = f
+                .rsplit('/')
+                .next()
+                .and_then(|n| n.strip_suffix(".snd.lua"));
+            if let Some(n) = name.filter(|n| !out.iter().any(|(o, _)| o == n)) {
+                out.push((n.to_string(), n.replace('_', " ")));
+            }
+        }
+        out
+    }
+
+    /// Where TPF3 has a sound of TPF2's own (`vehicle/train/brakes.wav`), if it kept it.
+    pub fn sound(&self, file: &str) -> Option<String> {
+        let name = file.replace('\\', "/");
+        let below = name.trim_start_matches('/').strip_prefix("vehicle/");
+        let here = below.and_then(|n| {
+            let ending = format!("/shared/sound/{n}");
+            self.0.iter().find(|f| f.ends_with(&ending))
+        });
+        here.map(|f| format!("::/{f}"))
+            .or_else(|| stock_sound(file))
+    }
+
+    /// The game's set for a vehicle whose own can't be used.
+    pub fn stand_in(&self, u: &SoundUse) -> Option<String> {
+        let same = (u.plan == SoundPlan::Game).then_some(u.name.as_str());
+        same.into_iter()
+            .chain(u.stand_ins.iter().copied())
+            .find(|n| self.set(n).is_some())
+            .map(str::to_lowercase)
+    }
+}
+
+/// The sets to use when a vehicle's own can't be, best first.
+pub fn stand_ins(v: &Vehicle) -> &'static [&'static str] {
+    let modern = v.years.0 >= 1960;
+    let engine = v.engine.as_deref();
+    match (v.carrier, engine, modern) {
+        (Carrier::Tram, Some("HORSE"), _) => &["tram_horse", "tram_old", "tram_modern"],
+        (Carrier::Tram, _, false) => &["tram_old", "tram_modern"],
+        (Carrier::Tram, _, true) => &["tram_modern"],
+        (Carrier::Truck, Some("HORSE"), _) => &["truck_horse", "bus_horse"],
+        (Carrier::Bus, Some("HORSE"), _) => &["bus_horse"],
+        (Carrier::Bus, Some("ELECTRIC"), _) => &["bus_electric"],
+        (Carrier::Bus, _, true) => &["bus_modern", "bus_old", "truck_modern", "truck_old"],
+        (Carrier::Bus, _, false) => &["bus_old", "truck_old"],
+        (Carrier::Truck, _, true) => &["truck_modern", "truck_old"],
+        (Carrier::Truck, _, false) => &["truck_old"],
+        (Carrier::Ship, Some("STEAM"), _) => &["ship_steamer", "ship_paddle_steamer", "ship_old"],
+        (Carrier::Ship, _, true) => &["ship_diesel_modern", "ship_diesel_old", "ship_old"],
+        (Carrier::Ship, _, false) => &["ship_diesel_old", "ship_old"],
+        (Carrier::Plane, _, true) => &["aircraft_jet_modern", "aircraft_jet_old"],
+        (Carrier::Plane, _, false) => &["aircraft_prop_old", "aircraft_prop_modern"],
+        (Carrier::Helicopter, ..) => &["helicopter_modern", "helicopter_old", "helicopter"],
+        (Carrier::Rail, Some("STEAM"), _) => &["train_steam_old"],
+        (Carrier::Rail, Some("DIESEL"), _) => &["train_diesel"],
+        (Carrier::Rail, Some(_), true) => &["train_electric_modern"],
+        (Carrier::Rail, Some(_), false) => &["train_electric_old"],
+        (Carrier::Rail, None, _) => match (v.passengers, modern) {
+            (true, true) => &["waggon_modern"],
+            (true, false) => &["waggon_old"],
+            (false, true) => &["waggon_freight_modern"],
+            (false, false) => &["waggon_freight_old"],
+        },
+    }
+}
+
+/// The same from a list, without the game at hand.
+fn stock_sound(file: &str) -> Option<String> {
     let name = file.replace('\\', "/");
     let name = name.trim_start_matches('/').strip_prefix("vehicle/")?;
     let (folder, file) = name.rsplit_once('/')?;
@@ -565,6 +741,22 @@ end"#)
         assert!(stock_sound("vehicle/clack/modern/part_11.wav").is_none());
         assert!(stock_sound("vehicle/train_electric_modern/horn_13.wav").is_none());
         assert!(stock_sound("vehicle/waggon_modern/_waggon_modern.wav").is_some());
-        assert!(GAME_SETS.iter().all(|(n, ..)| game_set(n).is_some()));
+        // Without the game at hand only the sets that are sure to be there are offered.
+        let none = Installed::default();
+        assert_eq!(
+            none.set("Tram_Modern").as_deref(),
+            Some("::/vehicle/tram/shared/sound/tram_modern.snd")
+        );
+        assert!(is_old_set("bus_modern") && none.set("bus_modern").is_none());
+        let some = Installed(BTreeSet::from([
+            "vehicle/bus/shared/sound/bus_modern.snd.lua".to_string(),
+            "vehicle/bus/shared/sound/bus_modern/idle.wav".to_string(),
+            "vehicle/bus/shared/sound/bus_new.snd.lua".to_string(),
+        ]));
+        assert_eq!(some.choices().len(), none.choices().len() + 2);
+        assert_eq!(
+            some.sound("vehicle/bus_modern/idle.wav").as_deref(),
+            Some("::/vehicle/bus/shared/sound/bus_modern/idle.wav")
+        );
     }
 }

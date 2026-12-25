@@ -6,14 +6,15 @@
 //! plate is moved. A plate is one piece of metal: it sits level on the surface
 //! behind it, or bends evenly with it, and its edges reach down to the surface.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::art::Art;
 use super::geom::{
-    add, cross, dot, near, scale, sub, unit, Clipped, Frame, HeightMap, Piece, Rect, Tri, V3,
+    add, cross, dot, near, scale, sub, unit, Cover, Frame, HeightMap, Piece, Tri, V3,
 };
+use super::layers::{self, Layers, NOTHING, PLATE, RAISED};
 use super::Decal;
 
 /// Which parts of the picture stand out from the plate.
@@ -88,19 +89,18 @@ impl Plate {
 
 type P2 = [f32; 2];
 
-/// An outline with its holes, and its face as triangles. Everything is in the
-/// picture's own space: 0 to 1, v downwards.
-#[derive(Debug, Clone)]
-struct Region {
-    rings: Vec<Vec<P2>>,
-    face: Vec<[P2; 3]>,
-}
+/// An outline and its holes, in the picture's own space: 0 to 1, v downwards.
+type Region = Vec<Vec<P2>>;
 
 /// The outlines of a plate at one level of detail.
 #[derive(Debug, Clone, Default)]
 pub struct Shape {
     base: Vec<Region>,
     raised: Vec<Region>,
+    /// Corners closer together than this (metres) aren't worth more triangles.
+    fine: f32,
+    /// For the LODs after the first.
+    far: bool,
     /// About a pixel of the traced picture, for taking an edge's colour from
     /// just inside it.
     pixel: P2,
@@ -128,19 +128,25 @@ pub fn shapes(art: &Art, plate: &Plate, d: &Decal) -> [Shape; 2] {
     };
     let size = [d.width, d.height];
     let pixel = [1.0 / w as f32, 1.0 / h as f32];
-    let fine = d.width.max(d.height) / TRACE_SIDE as f32 * 0.8;
+    // Less than a pixel, or a picture without soft edges leaves a staircase.
+    let fine = d.width.max(d.height) / long.min(TRACE_SIDE as f32) * 0.8;
+    let none = Vec::new();
+    let raised = raised.as_ref().unwrap_or(&none);
+    // Where the two run along each other they have to keep the same corners.
+    let on_base = places(&outline);
+    let on_raised = places(raised);
     let near = {
         let mut tolerance = fine;
         loop {
-            let base = regions(&outline, size, tolerance);
-            let raised = raised
-                .as_ref()
-                .map_or(vec![], |f| regions(f, size, tolerance));
-            let corners: usize = base.iter().chain(&raised).map(Region::corners).sum();
+            let base = regions(&outline, size, tolerance, &on_raised);
+            let raised = regions(raised, size, tolerance, &on_base);
+            let corners: usize = base.iter().chain(&raised).flatten().map(Vec::len).sum();
             if corners <= MAX_CORNERS || tolerance > fine * 40.0 {
                 break Shape {
                     base,
                     raised,
+                    fine: tolerance,
+                    far: false,
                     pixel,
                 };
             }
@@ -148,17 +154,31 @@ pub fn shapes(art: &Art, plate: &Plate, d: &Decal) -> [Shape; 2] {
         }
     };
     let far = Shape {
-        base: regions(&outline, size, fine * 5.0),
+        base: regions(&outline, size, fine * 5.0, &Places::new()),
         raised: vec![],
+        fine: fine * 5.0,
+        far: true,
         pixel,
     };
     [near, far]
 }
 
-impl Region {
-    fn corners(&self) -> usize {
-        self.rings.iter().map(Vec::len).sum()
-    }
+/// Outlines of the parts of a `w` × `h` picture where `v` is 0.5 and up, with
+/// corners left out that move them by less than `tolerance` pixels.
+pub(super) fn outlines(w: u32, h: u32, v: Vec<f32>, tolerance: f32) -> Vec<Vec<P2>> {
+    let traced = Field::new(w, h, v).trace();
+    let regions = regions(&traced, [w as f32, h as f32], tolerance, &Places::new());
+    regions.into_iter().flatten().collect()
+}
+
+type Places = HashSet<[u32; 2]>;
+
+fn places(rings: &[Vec<P2>]) -> Places {
+    rings
+        .iter()
+        .flatten()
+        .map(|p| p.map(f32::to_bits))
+        .collect()
 }
 
 /// Values at the middle of every pixel, 0 outside. 0.5 is the outline.
@@ -291,14 +311,15 @@ fn contains(ring: &[P2], p: P2) -> bool {
 }
 
 /// Sort traced outlines into regions with their holes, leaving out corners that move it
-/// by less than `tolerance` (metres, on a plate of `size`).
-fn regions(traced: &[Vec<P2>], size: P2, tolerance: f32) -> Vec<Region> {
+/// by less than `tolerance` (metres, on a plate of `size`). `other` is where the
+/// outlines they may run along go.
+fn regions(traced: &[Vec<P2>], size: P2, tolerance: f32, other: &Places) -> Vec<Region> {
     // Specks in the picture aren't worth a mesh.
     let speck = (tolerance * 4.0).powi(2) / (size[0] * size[1]);
     let mut outers: Vec<Vec<Vec<P2>>> = Vec::new();
     let mut holes = Vec::new();
     for ring in traced {
-        let ring = simplify(ring, size, tolerance);
+        let ring = simplify(ring, size, tolerance, other);
         let a = area(&ring);
         if ring.len() < 3 || a.abs() < speck {
             continue;
@@ -320,53 +341,54 @@ fn regions(traced: &[Vec<P2>], size: P2, tolerance: f32) -> Vec<Region> {
         }
     }
     outers
-        .into_iter()
-        .map(|rings| {
-            let flat: Vec<P2> = rings.iter().flatten().copied().collect();
-            let mut starts = Vec::new();
-            let mut n = rings[0].len() as u32;
-            for r in &rings[1..] {
-                starts.push(n);
-                n += r.len() as u32;
-            }
-            let mut ix: Vec<u32> = Vec::new();
-            earcut::Earcut::new().earcut(
-                flat.iter().map(|p| [p[0] * size[0], p[1] * size[1]]),
-                &starts,
-                &mut ix,
-            );
-            let face = ix
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|t| t.map(|i| flat[i as usize]))
-                .collect();
-            Region { rings, face }
-        })
-        .collect()
 }
 
 /// Leave out the corners of a closed line that are nearly on it (Douglas-Peucker).
-fn simplify(ring: &[P2], size: P2, tolerance: f32) -> Vec<P2> {
+/// The places where it starts and stops running along `other` stay.
+fn simplify(ring: &[P2], size: P2, tolerance: f32, other: &Places) -> Vec<P2> {
     let m = |p: P2| [p[0] * size[0], p[1] * size[1]];
     let far2 = |a: P2, b: P2| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
-    // Split at two corners far apart, so neither half starts out as a point.
-    let furthest = |from: P2| {
-        (0..ring.len())
-            .max_by(|a, b| far2(m(ring[*a]), from).total_cmp(&far2(m(ring[*b]), from)))
-            .unwrap_or(0)
-    };
-    let a = furthest(m(ring[0]));
-    let b = furthest(m(ring[a]));
-    let (a, b) = (a.min(b), a.max(b));
-    if a == b {
-        return Vec::new();
-    }
     let n = ring.len();
+    let shared: Vec<bool> = ring
+        .iter()
+        .map(|p| other.contains(&p.map(f32::to_bits)))
+        .collect();
+    let mut ends: Vec<usize> = (0..n)
+        .filter(|i| shared[*i] && !(shared[(i + 1) % n] && shared[(i + n - 1) % n]))
+        .collect();
+    if ends.len() < 2 {
+        // Two corners far apart, so neither half starts out as a point. The same
+        // two wherever the line starts.
+        let place = |i: &usize| m(ring[*i]);
+        let least = |a: &usize, b: &usize| {
+            let (a, b) = (place(a), place(b));
+            a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
+        };
+        let furthest = |from: P2| {
+            (0..n)
+                .max_by(|a, b| {
+                    let by = far2(place(a), from).total_cmp(&far2(place(b), from));
+                    by.then(least(a, b))
+                })
+                .unwrap_or(0)
+        };
+        let first = (0..n).min_by(least).unwrap_or(0);
+        let a = furthest(m(ring[first]));
+        let b = furthest(m(ring[a]));
+        if a == b {
+            return Vec::new();
+        }
+        ends = vec![a.min(b), a.max(b)];
+    }
     let mut keep = vec![false; n];
-    keep[a] = true;
-    keep[b] = true;
-    let mut todo = vec![(a, b), (b, a + n)];
+    let mut todo = Vec::new();
+    for (k, i) in ends.iter().enumerate() {
+        keep[*i] = true;
+        todo.push(match ends.get(k + 1) {
+            Some(j) => (*i, *j),
+            None => (*i, ends[0] + n),
+        });
+    }
     while let Some((i, j)) = todo.pop() {
         let (p, q) = (m(ring[i % n]), m(ring[j % n]));
         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
@@ -385,7 +407,126 @@ fn simplify(ring: &[P2], size: P2, tolerance: f32) -> Vec<P2> {
             todo.extend([(i, k), (k, j)]);
         }
     }
-    (0..n).filter(|i| keep[*i]).map(|i| ring[i]).collect()
+    if ends.iter().any(|i| shared[*i]) {
+        let mut out = Vec::new();
+        for (k, i) in ends.iter().enumerate() {
+            let to = ends.get(k + 1).copied().unwrap_or(ends[0] + n);
+            let traced: Vec<P2> = (*i..=to).map(|j| ring[j % n]).collect();
+            let kept = (*i..=to).filter(|j| keep[j % n]).map(|j| ring[j % n]);
+            let mut stretch = sharpen(kept.collect(), size, tolerance, false);
+            level(&mut stretch, &traced, size, tolerance, false);
+            stretch.pop();
+            out.extend(stretch);
+        }
+        out
+    } else {
+        let line = (ends[0]..ends[0] + n).filter(|j| keep[j % n]);
+        let mut line = sharpen(line.map(|j| ring[j % n]).collect(), size, tolerance, true);
+        level(&mut line, ring, size, tolerance, true);
+        line
+    }
+}
+
+/// Lay sides that are all but level or upright exactly so, where most of the `traced`
+/// line is.
+fn level(line: &mut [P2], traced: &[P2], size: P2, tolerance: f32, closed: bool) {
+    let n = line.len();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        for (across, run) in [(0, 1), (1, 0)] {
+            let (a, b) = (line[i], line[j]);
+            let long = (b[run] - a[run]).abs() * size[run];
+            let slack = tolerance * 2.0 / size[across];
+            if long < tolerance * 12.0 || (b[across] - a[across]).abs() > slack {
+                continue;
+            }
+            let (lo, hi) = (a[run].min(b[run]), a[run].max(b[run]));
+            let inset = (hi - lo) * 0.1;
+            let mut at: Vec<f32> = traced
+                .iter()
+                .filter(|p| {
+                    (lo + inset..hi - inset).contains(&p[run])
+                        && (p[across] - a[across]).abs() < slack * 1.5
+                })
+                .map(|p| p[across])
+                .collect();
+            if at.is_empty() {
+                continue;
+            }
+            at.sort_by(f32::total_cmp);
+            let to = at[at.len() / 2];
+            for k in [i, j] {
+                if closed || (k > 0 && k + 1 < n) {
+                    line[k][across] = to;
+                }
+            }
+        }
+    }
+}
+
+/// Tracing cuts a corner of the picture off with a short side, and starts lines in
+/// the middle of nowhere. Put the corner back, and drop corners that do nothing. The
+/// ends of a line stay, unless it's `closed`.
+fn sharpen(mut line: Vec<P2>, size: P2, tolerance: f32, closed: bool) -> Vec<P2> {
+    let m = |p: P2| [p[0] * size[0], p[1] * size[1]];
+    let to = |a: P2, b: P2| [b[0] - a[0], b[1] - a[1]];
+    let turn = |a: P2, b: P2| a[0] * b[1] - a[1] * b[0];
+    // The least a line keeps, so it's still an outline.
+    while line.len() > 4 {
+        let n = line.len();
+        let at = |i: usize| m(line[i % n]);
+        // Whether the side after corner `i` has another on each end that can move.
+        let free = |i: usize| closed || (i > 0 && i + 2 < n);
+        let mut change = None;
+        for i in 0..n {
+            if closed || (i > 0 && i + 1 < n) {
+                let (p, v, q) = (at(i + n - 1), at(i), at(i + 1));
+                let d = to(p, q);
+                if turn(d, to(p, v)).abs() < tolerance * 0.7 * d[0].hypot(d[1]) {
+                    change = Some((i, None));
+                    break;
+                }
+            }
+            if !free(i) || (!closed && i + 1 >= n) {
+                continue;
+            }
+            let (p, a, b, q) = (at(i + n - 1), at(i), at(i + 1), at(i + 2));
+            let side = to(a, b);
+            if side[0].hypot(side[1]) > tolerance * 5.0 {
+                continue;
+            }
+            // Where its neighbours would meet, if that's close by.
+            let (u, w) = (to(p, a), to(q, b));
+            let middle = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            let cross = turn(u, w);
+            let meet = (cross.abs() > 1e-12).then(|| {
+                let t = turn(to(a, b), w) / cross;
+                [a[0] + u[0] * t, a[1] + u[1] * t]
+            });
+            let near = |c: &P2| {
+                let d = to(middle, *c);
+                d[0].hypot(d[1]) < tolerance * 4.0
+            };
+            let c = meet.filter(near).unwrap_or(middle);
+            let c = [
+                (c[0] / size[0]).clamp(0.0, 1.0),
+                (c[1] / size[1]).clamp(0.0, 1.0),
+            ];
+            change = Some((i, Some(c)));
+            break;
+        }
+        match change {
+            None => break,
+            Some((i, Some(c))) => {
+                line[i] = c;
+                line.remove((i + 1) % n);
+            }
+            Some((i, None)) => {
+                line.remove(i);
+            }
+        }
+    }
+    line
 }
 
 /// Points along each side of the grid that feels for the surface.
@@ -397,7 +538,7 @@ const LIFT: f32 = 0.02;
 const SINK: f32 = 0.002;
 /// Edges reach down at most this far.
 const DEEPEST: f32 = 0.08;
-/// A bent plate is made of flat strips that miss the curve by at most this.
+/// A bent plate is made of flat triangles that miss the curve by about this.
 const BEND_ERROR: f32 = 0.0004;
 
 /// The even surface the back of a plate lies on: the height above the frame as
@@ -410,13 +551,14 @@ struct Bed {
 
 impl Bed {
     /// `None` when hardly any surface lies behind the plate.
-    fn new(map: HeightMap, cover: &[Rect], bend: bool) -> Option<Bed> {
+    fn new(map: HeightMap, cover: &Cover, bend: bool) -> Option<Bed> {
         let mut points = Vec::new();
         let mut wanted = 0;
         for y in 0..=FEEL {
             for x in 0..=FEEL {
                 let (u, v) = (x as f32 / FEEL as f32, y as f32 / FEEL as f32);
                 if !cover
+                    .rects
                     .iter()
                     .any(|r| u >= r[0] && u <= r[2] && v >= r[1] && v <= r[3])
                 {
@@ -480,11 +622,41 @@ impl Bed {
         low.max(-DEEPEST) - SINK
     }
 
-    /// Where to cut faces along u and v so they can bend.
-    fn strips(&self) -> [usize; 2] {
-        let n = |c: f32| (((c.abs() / BEND_ERROR).sqrt()).ceil() as usize).clamp(1, 24);
+    /// The outline `ring` with more corners where the surface under a side curves away
+    /// further than its wall reaches.
+    fn follow(&self, ring: &[P2]) -> Vec<P2> {
+        let mut out = Vec::with_capacity(ring.len());
+        for (i, a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            let between = |t: f32| [0, 1].map(|k| a[k] + (b[k] - a[k]) * t);
+            let mut todo = vec![(0.0, 1.0)];
+            while let Some((t0, t1)) = todo.pop() {
+                let (f0, f1) = (self.floor(between(t0)), self.floor(between(t1)));
+                let gap = [0.25, 0.5, 0.75].iter().any(|s| {
+                    let floor = self.floor(between(t0 + (t1 - t0) * s));
+                    floor < f0 + (f1 - f0) * s - SINK * 0.8
+                });
+                let long = (b[0] - a[0]).abs().max((b[1] - a[1]).abs()) * (t1 - t0);
+                if gap && long > 1.5 / FEEL as f32 {
+                    let mid = (t0 + t1) * 0.5;
+                    todo.extend([(mid, t1), (t0, mid)]);
+                } else {
+                    out.push(between(t0));
+                }
+            }
+        }
+        out
+    }
+
+    /// The longest a triangle's side may be (metres) and still follow the bend.
+    fn span(&self, f: &Frame) -> Option<f64> {
         let k = &self.k;
-        [n(k[3].abs() + k[4].abs()), n(k[5].abs() + k[4].abs())]
+        [(k[3], f.width), (k[5], f.height)]
+            .map(|(c, side)| (c.abs() + k[4].abs(), side))
+            .into_iter()
+            .filter(|(c, _)| *c > BEND_ERROR)
+            .map(|(c, side)| (side * (BEND_ERROR / c).sqrt().max(1.0 / 24.0)) as f64)
+            .min_by(f64::total_cmp)
     }
 }
 
@@ -539,46 +711,52 @@ pub fn press(
     plate: &Plate,
     frame: &Frame,
     shape: &Shape,
-    cover: &[Rect],
+    cover: &Cover,
 ) -> Option<Piece> {
     let near = near(tris, d, frame);
     let map = HeightMap::new(&near, frame, d.reach, FEEL, FEEL);
     let node = map.main_node()?;
     let bed = Bed::new(map, cover, plate.bend)?;
-    let strips = bed.strips();
+    // In metres along right and up from the picture's top left corner.
+    let size = [frame.width as f64, -(frame.height as f64)];
+    let flat = |p: P2| [p[0] as f64 * size[0], p[1] as f64 * size[1]];
+    let rings = |regions: &[Region]| -> Vec<Vec<layers::D2>> {
+        (regions.iter().flatten())
+            .map(|r| r.iter().map(|p| flat(*p)).collect())
+            .collect()
+    };
+    let base: Vec<Vec<layers::D2>> = (shape.base.iter().flatten())
+        .map(|r| bed.follow(r).into_iter().map(flat).collect())
+        .collect();
+    let fine = shape.fine as f64 * 2.0;
+    let net = layers::cut(
+        &base,
+        &rings(&shape.raised),
+        fine,
+        bed.span(frame),
+        shape.far,
+    )?;
     let mut out = Piece {
         node,
         ..Default::default()
     };
-    let face = plate.thickness;
-    for (regions, bottom, top) in [
-        (&shape.base, None, face),
-        (&shape.raised, Some(face), face + plate.height),
-    ] {
-        for r in regions {
-            for t in &r.face {
-                for t in split_face(*t, strips) {
-                    let c = t.map(|p| {
-                        let (at, n) = bed.point(frame, p, top);
-                        (at, n, p)
-                    });
-                    triangle(&mut out, c);
-                }
-            }
-            for ring in &r.rings {
-                edge(
-                    &mut out,
-                    &bed,
-                    frame,
-                    ring,
-                    strips,
-                    bottom,
-                    top,
-                    shape.pixel,
-                );
-            }
-        }
+    let place = Place {
+        bed: &bed,
+        frame,
+        points: (net.points.iter())
+            .map(|p| [0, 1].map(|k| (p[k] / size[k]).clamp(0.0, 1.0) as f32))
+            .collect(),
+        tops: [plate.thickness, plate.thickness + plate.height],
+        pixel: shape.pixel,
+    };
+    for (t, kind) in &net.triangles {
+        let c = t.map(|i| {
+            let (at, n) = place.up_to(i, place.tops[(*kind == RAISED) as usize]);
+            (at, n, place.points[i])
+        });
+        triangle(&mut out, c);
     }
+    walls(&mut out, &net, &place);
     (!out.positions.is_empty()).then_some(out)
 }
 
@@ -596,100 +774,113 @@ fn triangle(out: &mut Piece, [a, mut b, mut c]: [(V3, V3, P2); 3]) {
     }
 }
 
-/// A flat triangle cut along the bending lines.
-fn split_face(t: [P2; 3], strips: [usize; 2]) -> Vec<[P2; 3]> {
-    if strips == [1, 1] {
-        return vec![t];
+/// Where the corners of a plate's net go.
+struct Place<'a> {
+    bed: &'a Bed,
+    frame: &'a Frame,
+    /// In the picture.
+    points: Vec<P2>,
+    /// How far the plate and its raised parts stand off the bed.
+    tops: [f32; 2],
+    pixel: P2,
+}
+
+impl Place<'_> {
+    fn up_to(&self, i: usize, up: f32) -> (V3, V3) {
+        self.bed.point(self.frame, self.points[i], up)
     }
-    let mut polys: Vec<Clipped> = vec![t.map(|p| ([p[0], p[1], 0.0], [0.0; 3])).to_vec()];
-    for (axis, n) in strips.into_iter().enumerate() {
-        for k in 1..n {
-            let at = k as f32 / n as f32;
-            let mut cut = Vec::with_capacity(polys.len() + 1);
-            for p in polys {
-                if p.iter().all(|c| c.0[axis] <= at) || p.iter().all(|c| c.0[axis] >= at) {
-                    cut.push(p);
-                    continue;
-                }
-                for sign in [1.0, -1.0] {
-                    let half = super::geom::clip(&p, axis, sign, at);
-                    if half.len() >= 3 {
-                        cut.push(half);
-                    }
-                }
-            }
-            polys = cut;
-        }
-    }
-    let flat = |c: &(V3, V3)| [c.0[0], c.0[1]];
-    polys
-        .iter()
-        .flat_map(|p| (1..p.len() - 1).map(move |k| [flat(&p[0]), flat(&p[k]), flat(&p[k + 1])]))
-        .collect()
 }
 
 /// Corners sharper than this (cosine) get a hard edge.
 const SMOOTH: f32 = 0.8;
 
-/// The wall along an outline, up to `top` from `bottom`, or from the surface.
-#[allow(clippy::too_many_arguments)]
-fn edge(
-    out: &mut Piece,
-    bed: &Bed,
-    frame: &Frame,
-    ring: &[P2],
-    strips: [usize; 2],
-    bottom: Option<f32>,
-    top: f32,
-    pixel: P2,
-) {
-    let n = ring.len();
-    // The way out of each side, in the plate's plane (along right and up). The
-    // inside is always on the same side of the outline.
-    let outward: Vec<P2> = (0..n)
-        .map(|i| {
-            let (a, b) = (ring[i], ring[(i + 1) % n]);
-            let (x, y) = ((b[0] - a[0]) * frame.width, (a[1] - b[1]) * frame.height);
-            let l = x.hypot(y).max(1e-12);
-            [-y / l, x / l]
-        })
-        .collect();
-    let blend = |a: P2, b: P2| {
+/// Which stretch of a wall: from the surface to the plate's face, from there to the
+/// top of the raised parts, or all the way where there's no face beside it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Rise {
+    Plate,
+    Raised,
+    Both,
+}
+
+/// The walls where the net goes down a step: always four corners to a side.
+fn walls(out: &mut Piece, net: &Layers, place: &Place) {
+    let mut sides: HashMap<(usize, usize), u8> = HashMap::new();
+    let mut on_face = vec![false; net.points.len()];
+    for (t, kind) in &net.triangles {
+        for k in 0..3 {
+            sides.insert((t[k], t[(k + 1) % 3]), *kind);
+            on_face[t[k]] |= *kind == PLATE;
+        }
+    }
+    let mut steps: Vec<(usize, usize, Rise)> = Vec::new();
+    let mut cliffs = Vec::new();
+    for ((a, b), kind) in &sides {
+        match (*kind, sides.get(&(*b, *a)).copied().unwrap_or(NOTHING)) {
+            (PLATE, NOTHING) => steps.push((*a, *b, Rise::Plate)),
+            (RAISED, PLATE) => steps.push((*a, *b, Rise::Raised)),
+            (RAISED, NOTHING) => cliffs.push((*a, *b)),
+            _ => {}
+        }
+    }
+    // A wall that meets the plate's face somewhere has a line of corners at its
+    // height all along.
+    loop {
+        let before = cliffs.len();
+        cliffs.retain(|(a, b)| {
+            let meets = on_face[*a] || on_face[*b];
+            if meets {
+                steps.extend([(*a, *b, Rise::Plate), (*a, *b, Rise::Raised)]);
+                (on_face[*a], on_face[*b]) = (true, true);
+            }
+            !meets
+        });
+        if cliffs.len() == before {
+            break;
+        }
+    }
+    steps.extend(cliffs.into_iter().map(|(a, b)| (a, b, Rise::Both)));
+    steps.sort_unstable_by_key(|(a, b, rise)| (*a, *b, *rise as u8));
+
+    // The way out of each side, in the plate's plane (along right and up).
+    let outward = |a: usize, b: usize| -> P2 {
+        let (a, b) = (net.points[a], net.points[b]);
+        let (x, y) = (b[0] - a[0], b[1] - a[1]);
+        let l = x.hypot(y).max(1e-12);
+        [(y / l) as f32, (-x / l) as f32]
+    };
+    let mut meeting: HashMap<(usize, Rise), Vec<P2>> = HashMap::new();
+    for (a, b, rise) in &steps {
+        for v in [a, b] {
+            let at = meeting.entry((*v, *rise)).or_default();
+            at.push(outward(*a, *b));
+        }
+    }
+    // Two sides that nearly carry on along each other are shaded as one.
+    let smooth = |v: usize, rise: Rise, own: P2| -> P2 {
+        let [a, b] = meeting[&(v, rise)][..] else {
+            return own;
+        };
         if a[0] * b[0] + a[1] * b[1] < SMOOTH {
-            return a;
+            return own;
         }
         let (x, y) = (a[0] + b[0], a[1] + b[1]);
         let l = x.hypot(y);
         [x / l, y / l]
     };
-    for i in 0..n {
-        let (a, b) = (ring[i], ring[(i + 1) % n]);
-        let own = outward[i];
-        let na = blend(own, outward[(i + n - 1) % n]);
-        let nb = blend(own, outward[(i + 1) % n]);
-        // Cut where the face is, and where the surface underneath may change.
-        let mut cuts = vec![0.0, 1.0];
-        for (axis, strips) in strips.into_iter().enumerate() {
-            let lines = if bottom.is_none() {
-                strips.max(1) * 4
-            } else {
-                strips
+    let (frame, pixel) = (place.frame, place.pixel);
+    for (a, b, rise) in steps {
+        let own = outward(a, b);
+        let column = |i: usize| {
+            let p = place.points[i];
+            let side = smooth(i, rise, own);
+            let (bottom, top) = match rise {
+                Rise::Plate => (place.bed.floor(p), place.tops[0]),
+                Rise::Raised => (place.tops[0], place.tops[1]),
+                Rise::Both => (place.bed.floor(p), place.tops[1]),
             };
-            let run = b[axis] - a[axis];
-            if run.abs() < 1e-6 {
-                continue;
-            }
-            let cut = (1..lines).map(|k| (k as f32 / lines as f32 - a[axis]) / run);
-            cuts.extend(cut.filter(|t| *t > 1e-4 && *t < 1.0 - 1e-4));
-        }
-        cuts.sort_by(f32::total_cmp);
-        let column = |t: f32| {
-            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-            let side = [na[0] + (nb[0] - na[0]) * t, na[1] + (nb[1] - na[1]) * t];
-            let (high, up) = bed.point(frame, p, top);
-            let low = bed
-                .point(frame, p, bottom.unwrap_or_else(|| bed.floor(p)))
-                .0;
+            let (high, up) = place.up_to(i, top);
+            let (low, _) = place.up_to(i, bottom);
             let w = add(scale(frame.right, side[0]), scale(frame.up, side[1]));
             let normal = unit(sub(w, scale(up, dot(w, up))));
             // Its colour comes from a little inside the outline.
@@ -699,16 +890,15 @@ fn edge(
             ];
             [(low, normal, uv), (high, normal, uv)]
         };
-        for pair in cuts.windows(2) {
-            let ([al, ah], [bl, bh]) = (column(pair[0]), column(pair[1]));
-            triangle(out, [al, bl, bh]);
-            triangle(out, [al, bh, ah]);
-        }
+        let ([al, ah], [bl, bh]) = (column(a), column(b));
+        triangle(out, [al, bl, bh]);
+        triangle(out, [al, bh, ah]);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::check;
     use super::*;
     use image::{Rgba, RgbaImage};
 
@@ -775,15 +965,7 @@ mod tests {
     fn put(tris: &[Tri], d: &Decal) -> Piece {
         let plate = d.plate.as_ref().unwrap();
         let [near, _] = shapes(&art(), plate, d);
-        press(
-            tris,
-            d,
-            plate,
-            &d.frames()[0],
-            &near,
-            super::super::geom::WHOLE,
-        )
-        .unwrap()
+        press(tris, d, plate, &d.frames()[0], &near, &Cover::whole()).unwrap()
     }
 
     fn span(p: &Piece, k: usize) -> (f32, f32) {
@@ -801,20 +983,14 @@ mod tests {
         assert_eq!(plate.raised, Raised::Light);
         let [near, far] = shapes(&art(), &plate, &d);
         assert_eq!((near.base.len(), near.raised.len()), (1, 2));
-        let mut rings: Vec<usize> = near.raised.iter().map(|r| r.rings.len()).collect();
+        let mut rings: Vec<usize> = near.raised.iter().map(Vec::len).collect();
         rings.sort_unstable();
         assert_eq!(rings, [1, 2], "the bar, and the ring with its hole");
         assert!(far.raised.is_empty());
-        assert!(far.base[0].corners() < near.base[0].corners());
-        // The faces cover exactly what's inside the outlines.
-        for r in near.base.iter().chain(&near.raised) {
-            let want: f32 = r.rings.iter().map(|r| area(r)).sum();
-            let got: f32 = r.face.iter().map(|t| area(t).abs()).sum();
-            assert!((want - got).abs() < 1e-4, "{want} {got}");
-        }
+        assert!(far.base[0][0].len() < near.base[0][0].len());
         // A disc's area comes out right: the rounded plate.
         let full = (400.0 * 198.0 + std::f32::consts::PI * 99.0 * 99.0) / (598.0 * 198.0);
-        let got = area(&near.base[0].rings[0]);
+        let got = area(&near.base[0][0]);
         assert!((got - full).abs() < 0.01, "{got} {full}");
     }
 
@@ -972,8 +1148,70 @@ mod tests {
         };
         let plate = d.plate.clone().unwrap();
         let [near, _] = shapes(&art(), &plate, &d);
-        let whole = super::super::geom::WHOLE;
-        assert!(press(&side(|_| -1.5), &d, &plate, &d.frames()[0], &near, whole).is_none());
+        let whole = Cover::whole();
+        assert!(press(&side(|_| -1.5), &d, &plate, &d.frames()[0], &near, &whole).is_none());
+    }
+
+    #[test]
+    fn meshes_are_clean() {
+        let curve = |z: f32| -1.5 + 0.5 * (z - 1.5) * (z - 1.5);
+        let step = |z: f32| if z < 1.45 { -1.5 } else { -1.46 };
+        for (name, bend, tris, most) in [
+            ("flat", false, side(|_| -1.5), 360),
+            ("on a curve", false, side(curve), 360),
+            ("bent", true, side(curve), 600),
+            ("over a step", false, side(step), 400),
+        ] {
+            let p = put(&tris, &decal(bend));
+            let r = check::report(&p);
+            assert_eq!((r.loose, r.crowded), (0, 0), "{name}: {r:?}");
+            assert!(r.triangles <= most, "{name}: {r:?}");
+            let mut faces = Piece::default();
+            for (t, n) in p.positions.chunks(3).zip(p.normals.chunks(3)) {
+                if n[0][1] < -0.9 {
+                    faces.positions.extend(t);
+                }
+            }
+            let r = check::report(&faces);
+            assert_eq!(r.thin, 0, "{name}: {r:?}");
+            if bend {
+                // Its long sides and faces bend as well: no side cuts through the curve.
+                let off = (faces.positions.chunks(3))
+                    .flat_map(|t| [0, 1, 2].map(|k| (t[k], t[(k + 1) % 3])))
+                    .map(|(a, b)| (curve(a[2]) + curve(b[2])) * 0.5 - curve((a[2] + b[2]) * 0.5))
+                    .fold(0.0, |m: f32, d| m.max(d.abs()));
+                assert!(off < 0.001, "{name}: {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn raised_parts_can_run_along_the_edge() {
+        // A gold rim 20 pixels wide, all round but for a gap at the bottom.
+        let img = RgbaImage::from_fn(600, 200, |x, y| {
+            let edge = x.min(599 - x).min(y).min(199 - y);
+            let gap = y > 100 && (250..350).contains(&x);
+            Rgba(if edge < 20 && !gap {
+                [230, 190, 90, 255]
+            } else {
+                [120, 10, 10, 255]
+            })
+        });
+        let d = decal(false);
+        let plate = d.plate.clone().unwrap();
+        let [near, _] = shapes(&Art::new(img).unwrap(), &plate, &d);
+        let corners = |r: &[Region]| r.iter().flatten().map(Vec::len).sum::<usize>();
+        assert_eq!((corners(&near.base), corners(&near.raised)), (6, 12));
+        let tris = side(|_| -1.5);
+        let p = press(&tris, &d, &plate, &d.frames()[0], &near, &Cover::whole()).unwrap();
+        let r = check::report(&p);
+        assert_eq!((r.loose, r.crowded), (0, 0), "{r:?}");
+        // Only the back is open: a loop as long as the plate's outline.
+        let back = |v: &V3| v[1] > -1.499;
+        let open = (p.positions.chunks(3))
+            .flat_map(|t| [0, 1, 2].map(|k| (t[k], t[(k + 1) % 3])))
+            .filter(|(a, b)| back(a) && back(b));
+        assert_eq!(open.count(), r.open);
     }
 
     #[test]
@@ -986,7 +1224,7 @@ mod tests {
         });
         let d = decal(false);
         let [near, _] = shapes(&Art::new(img).unwrap(), &d.plate.clone().unwrap(), &d);
-        let n: usize = near.raised.iter().map(Region::corners).sum();
+        let n: usize = near.raised.iter().flatten().map(Vec::len).sum();
         assert!(n <= MAX_CORNERS, "{n}");
     }
 }

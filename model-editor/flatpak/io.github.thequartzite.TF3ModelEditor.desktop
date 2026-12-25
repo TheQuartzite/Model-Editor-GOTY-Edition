@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=TPF3 Model Editor
-GenericName=Model Editor
+Name=Modular Creation Engine
+GenericName=Model Editor (MCE)
 Comment=Repaint and check Transport Fever 3 mods
 Exec=tpf3-model-editor %f
 Icon=io.github.thequartzite.TF3ModelEditor
 Terminal=false
 Categories=Graphics;3DGraphics;Game;
-Keywords=Transport Fever;TPF3;mod;livery;repaint;model;
+Keywords=MCE;Transport Fever;TPF3;mod;livery;repaint;model;
 StartupNotify=true
 StartupWMClass=io.github.thequartzite.TF3ModelEditor
 SingleMainWindow=true

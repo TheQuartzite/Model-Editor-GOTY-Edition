@@ -1,4 +1,4 @@
-//! TPF3 model editor window.
+//! Modular Creation Engine (MCE) window.
 //!
 //! `tpf3-model-editor [--wizard | --hub] [path/to/model.mdl | path/to/mod]`
 
@@ -34,6 +34,7 @@ mod port_window;
 mod sound_sets;
 mod splice_window;
 mod staging_window;
+mod surroundings;
 mod tex_browser;
 mod theme;
 mod tilt_window;
@@ -50,7 +51,7 @@ fn main() -> eframe::Result {
     desktop::refresh();
     let view = view::ViewSettings::load();
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("TPF3 Model Editor")
+        .with_title("Modular Creation Engine")
         .with_app_id(desktop::APP_ID)
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([800.0, 500.0]);
@@ -69,7 +70,7 @@ fn main() -> eframe::Result {
     let msaa = options.multisampling;
     let mut fallback = options.clone();
     let r = eframe::run_native(
-        "TPF3 model editor",
+        "Modular Creation Engine",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
     );
@@ -81,7 +82,7 @@ fn main() -> eframe::Result {
         ));
         fallback.multisampling = 0;
         eframe::run_native(
-            "TPF3 model editor",
+            "Modular Creation Engine",
             fallback,
             Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
         )
@@ -95,7 +96,7 @@ fn main() -> eframe::Result {
     if let Err(e) = &r {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("TPF3 Model Editor couldn't start")
+            .set_title("Modular Creation Engine couldn't start")
             .set_description(format!("{e}\n\nUpdating the graphics driver often helps."))
             .show();
     }

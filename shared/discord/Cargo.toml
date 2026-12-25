@@ -1,0 +1,16 @@
+[package]
+name = "discord"
+version = "0.1.0"
+description = "Shows what you're doing in either app on your Discord profile (Rich Presence)"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+blueprint = { path = "../blueprint" }
+egui = { version = "0.37", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = "3"

@@ -14,11 +14,15 @@
 //! With [`Decal::plate`] set it's a [`plate`] with depth instead: a nameplate or badge.
 
 pub mod art;
+#[cfg(test)]
+mod check;
 pub mod files;
 pub mod geom;
+mod layers;
 pub mod plate;
 pub mod sheet;
 pub mod test_sheet;
+mod tidy;
 
 use serde::{Deserialize, Serialize};
 

@@ -1,4 +1,4 @@
-//! Ports rail vehicles of mods for TPF1 and TPF2 to TPF3.
+//! Ports the vehicles of mods for TPF1 and TPF2 to TPF3.
 //!
 //! [`OldMod::read`] lists what is in a folder or ZIP, [`port`] writes the chosen
 //! vehicles as a new mod. The old mod is only read.
@@ -34,6 +34,8 @@ pub struct Options {
     pub flip_gloss: bool,
     /// A game sound set (its old name) for a sound set, by its name in lower case.
     pub sounds: BTreeMap<String, String>,
+    /// The sounds of the game itself.
+    pub installed: sounds::Installed,
 }
 
 impl Options {
@@ -46,7 +48,7 @@ impl Options {
         }
         Options {
             mod_id: if id.is_empty() {
-                "ported_train".into()
+                "ported_mod".into()
             } else {
                 id.into()
             },
@@ -61,6 +63,7 @@ impl Options {
             game_dirt: true,
             flip_gloss: false,
             sounds: BTreeMap::new(),
+            installed: Default::default(),
         }
     }
 
@@ -185,7 +188,13 @@ pub fn port(
             .filter(|v| v.heading && !v.empty && groups.contains(&key(&v.file))),
     );
 
-    let mut p = Porter::new(m, opt);
+    let mut kinds: BTreeMap<look::Carrier, usize> = BTreeMap::new();
+    for v in &vehicles {
+        *kinds.entry(v.carrier).or_default() += 1;
+    }
+    let most = kinds.iter().max_by_key(|(_, n)| **n);
+    let kind = most.map_or(look::Carrier::Rail, |(k, _)| *k);
+    let mut p = Porter::new(m, opt, kind);
     for v in &vehicles {
         let name = p.name("", &v.file, ".mdl");
         p.names.insert(key(&v.file), name);

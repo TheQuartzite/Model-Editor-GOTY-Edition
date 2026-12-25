@@ -216,6 +216,12 @@ impl MaterialWindow {
         self.draft != self.original
     }
 
+    /// The file being changed and its text with the changes so far, for the 3D view.
+    pub fn preview(&self) -> Option<(&Path, &str)> {
+        let s = self.source.as_ref()?;
+        (!self.new && !s.foreign).then_some((s.file.as_path(), self.draft.as_str()))
+    }
+
     pub fn view(&self) -> View {
         self.view.clone()
     }

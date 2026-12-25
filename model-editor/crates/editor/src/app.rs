@@ -4542,6 +4542,8 @@ impl eframe::App for App {
             self.materials_panel(ui);
             self.details_panel(ui);
         }
+        let edited = self.materials.as_ref().and_then(|w| w.preview());
+        self.viewport.preview_material(edited);
         self.preview_panel(ui);
 
         if let Some(c) = self.palette_window(&ctx) {

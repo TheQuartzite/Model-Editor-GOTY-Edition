@@ -983,8 +983,6 @@ impl Viewport {
 
     /// Show a material as `text` has it, before it is saved to `file`. Cheap to call
     /// every frame. None shows the saved one again.
-    // For the Materials panel's sliders, which don't call it yet.
-    #[allow(dead_code)]
     pub fn preview_material(&mut self, edited: Option<(&std::path::Path, &str)>) {
         let Some((file, text)) = edited else {
             self.material = None;

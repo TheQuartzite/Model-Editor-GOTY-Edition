@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::anim::{self, AnimSource, Track};
-use crate::lua::Node;
 use crate::mdl::{mat_mul, Mdl, IDENTITY};
 use crate::msh::{self, MeshGeom};
 use crate::mtl::Mtl;
@@ -143,21 +142,8 @@ fn numbers(mtl: &Mtl, setting: &str, key: &str) -> Option<Vec<f32>> {
         .and_then(|f| f.array().next())
         .and_then(|f| f.as_table())
         .unwrap_or(t);
-    let node = t.get(key)?;
-    let number = |n: &Node| -> Option<f32> {
-        let v = match n.as_number() {
-            Some(v) => v,
-            None => {
-                let (a, b) = mtl.file.text(n.span).split_once('/')?;
-                a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?
-            }
-        };
-        v.is_finite().then_some(v as f32)
-    };
-    match node.as_table() {
-        Some(list) => list.array().map(number).collect(),
-        None => number(node).map(|v| vec![v]),
-    }
+    let v = crate::material::number_list(&mtl.file.src, t.get(key)?)?;
+    Some(v.into_iter().map(|v| v as f32).collect())
 }
 
 /// Which switch a light part belongs to in the preview.

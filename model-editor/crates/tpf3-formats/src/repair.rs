@@ -1,0 +1,222 @@
+//! Problems that Validate finds and the editor can put right by itself.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::modjson::{ModJson, SEVERITIES, SEVERITY_KEYS};
+use crate::texture;
+use crate::workspace::ModFolder;
+use crate::write::WritePlan;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Repair {
+    /// `severityAdd` and `severityRemove` in mod.json, in the spelling the game reads,
+    /// and the fields that the game's own mods have besides.
+    Severity,
+    /// The mip levels that textures lack.
+    Mipmaps,
+}
+
+impl Repair {
+    pub fn about(self) -> &'static str {
+        match self {
+            Repair::Severity => "Correct the spelling in mod.json and add the fields it lacks beside the game's own mods",
+            Repair::Mipmaps => {
+                "Add the smaller sizes to every texture of the mod that lacks them. The full size stays as it is"
+            }
+        }
+    }
+
+    /// The files it changes in this mod.
+    pub fn plan(self, folder: &ModFolder) -> Result<WritePlan, String> {
+        let mut plan = WritePlan::new();
+        match self {
+            Repair::Severity => {
+                let path = folder.mod_json_path();
+                let text = fs::read_to_string(&path)
+                    .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+                plan.add(path, complete(&severities(&text)));
+            }
+            Repair::Mipmaps => {
+                let short: Vec<PathBuf> = folder
+                    .content_files()
+                    .into_iter()
+                    .map(|rel| folder.content_dir().join(rel))
+                    .filter(|p| short_of_levels(p).is_some())
+                    .collect();
+                // A few at a time: large ones take a while each, and much memory.
+                let at_once = std::thread::available_parallelism().map_or(2, |n| n.get().min(8));
+                for some in short.chunks(at_once) {
+                    let done: Vec<_> = std::thread::scope(|s| {
+                        let jobs: Vec<_> = some.iter().map(|p| s.spawn(|| whole(p))).collect();
+                        jobs.into_iter()
+                            .map(|j| j.join().unwrap_or_else(|_| Err("it can't be read".into())))
+                            .collect()
+                    });
+                    for (path, done) in some.iter().zip(done) {
+                        let done = done.map_err(|e| format!("{}: {e}", path.display()))?;
+                        if let Some(b) = done {
+                            plan.add(path, b);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(plan)
+    }
+}
+
+fn whole(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    texture::with_all_levels(&fs::read(path).map_err(|e| e.to_string())?)
+}
+
+/// The size of a `.dds` and its number of mip levels, if some are missing.
+pub fn short_of_levels(path: &Path) -> Option<(u32, u32, u32)> {
+    if !path.extension()?.eq_ignore_ascii_case("dds") {
+        return None;
+    }
+    let mut head = [0; 128];
+    File::open(path).ok()?.read_exact(&mut head).ok()?;
+    texture::dds_levels(&head).filter(|(w, h, n)| *n < texture::levels_for(*w, *h))
+}
+
+/// `mod.json` with the fields a new one has and this one lacks. As it was if it has all.
+fn complete(text: &str) -> String {
+    let Ok(mut m) = serde_json::from_str::<ModJson>(text) else {
+        return text.to_string();
+    };
+    let had = m.extra.len();
+    for (k, v) in ModJson::new("").extra {
+        m.extra.entry(k).or_insert(v);
+    }
+    if m.extra.len() == had {
+        return text.to_string();
+    }
+    m.to_json()
+}
+
+/// `mod.json` with both severities spelt right, and otherwise as it was.
+fn severities(text: &str) -> String {
+    let mut text = text.to_string();
+    // Port a mod wrote both like this up to 0.7.0, and meant what a new mod has.
+    let ours = serde_json::from_str::<Value>(&text)
+        .is_ok_and(|v| SEVERITY_KEYS.iter().all(|k| v[*k] == "WARNING"));
+    for key in SEVERITY_KEYS {
+        let quoted = format!("\"{key}\"");
+        let Some(from) = text.find(&quoted).map(|i| i + quoted.len()) else {
+            continue;
+        };
+        let Some(from) = text[from..].find(':').map(|i| from + i + 1) else {
+            continue;
+        };
+        let from = from + text[from..].len() - text[from..].trim_start().len();
+        let len = text[from..].find([',', '}', '\n']).unwrap_or(0);
+        let old = text[from..from + len].trim_end();
+        let to = from + old.len();
+        let word = serde_json::from_str::<Value>(old)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_lowercase));
+        let new = SEVERITIES
+            .iter()
+            .find(|s| word.as_deref() == Some(&s.to_lowercase()))
+            .filter(|_| !(ours && key == "severityAdd"))
+            .unwrap_or(if key == "severityAdd" {
+                &"None"
+            } else {
+                &"Warning"
+            });
+        text.replace_range(from..to, &format!("\"{new}\""));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::validate::validate;
+    use crate::workspace::Workspace;
+
+    #[test]
+    fn only_the_severities_change() {
+        let old = "{\n  \"modId\": \"a\",\n  \"severityAdd\": \"WARNING\",\n  \"severityRemove\" : \"none\"\n}\n";
+        let new = "{\n  \"modId\": \"a\",\n  \"severityAdd\": \"Warning\",\n  \"severityRemove\" : \"None\"\n}\n";
+        assert_eq!(severities(old), new);
+        assert_eq!(severities(new), new);
+        assert_eq!(
+            severities("{\"severityAdd\":3}"),
+            "{\"severityAdd\":\"None\"}"
+        );
+    }
+
+    #[test]
+    fn what_port_a_mod_wrote_before() {
+        let old = r#"{"severityAdd":"WARNING","severityRemove":"WARNING"}"#;
+        let new = r#"{"severityAdd":"None","severityRemove":"Warning"}"#;
+        assert_eq!(severities(old), new);
+    }
+
+    /// What we write ourselves has the fields of the game's own mods and nothing to repair.
+    #[test]
+    fn a_new_mod_json_is_complete() {
+        let text = crate::modjson::ModJson::new("a").to_json();
+        assert_eq!(complete(&severities(&text)), text);
+        let short = r#"{ "modId": "a", "revision": 1, "severityAdd": "NONE" }"#;
+        let whole = complete(&severities(short));
+        let read = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+        assert_eq!(read(&whole), read(&text));
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            serde_json::json!({
+                "dependencies": null, "incompatibilities": null, "modId": "a", "options": null,
+                "params": [], "postRunScript": { "fileName": "" }, "preRunScript": { "fileName": "" },
+                "revision": 1, "runScript": { "fileName": "" },
+                "severityAdd": "None", "severityRemove": "Warning"
+            })
+        );
+    }
+
+    #[test]
+    fn found_and_put_right() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tex = tmp.path().join("content/x/tex");
+        fs::create_dir_all(&tex).unwrap();
+        let picture = image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 20, 20, 255]));
+        let lone = texture::encode_dds(&[picture], texture::DdsKind::Bc1);
+        fs::write(tex.join("a.dds"), &lone).unwrap();
+        fs::write(
+            tmp.path().join("content/x/a.mtl"),
+            "function data() return { type = \"PHYSICAL\", params = { map_albedo = { fragmentSamplers = { albedoTex = { fileName = \"tex/a.dds\" } } } } } end",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("mod.json"),
+            r#"{ "modId": "a", "revision": 1, "severityAdd": "WARNING" }"#,
+        )
+        .unwrap();
+        let ws = Workspace::new(tmp.path());
+        let found = || -> Vec<Repair> {
+            let r = validate(&ws);
+            r.issues.iter().filter_map(|i| i.repair).collect()
+        };
+        assert_eq!(found(), [Repair::Mipmaps, Repair::Severity]);
+        for r in found() {
+            for c in r.plan(&ws.current).unwrap().preview() {
+                assert!(c.path.starts_with(tmp.path()));
+            }
+            let opts = crate::write::CommitOptions {
+                allow_overwrite: true,
+                backup_dir: None,
+                protected: Vec::new(),
+            };
+            r.plan(&ws.current).unwrap().commit(&opts).unwrap();
+        }
+        assert_eq!(found(), []);
+        let new = fs::read(tex.join("a.dds")).unwrap();
+        // Untouched where it was, and 7 levels from 64x32 down.
+        assert_eq!(new[128..lone.len()], lone[128..]);
+        assert_eq!(texture::dds_levels(&new), Some((64, 32, 7)));
+    }
+}

@@ -362,6 +362,7 @@ pub fn options_window(
                         ui.end_row();
                     }
                 });
+                ui.weak("A label can show only the letters or only the number of a line's name. A line called N12 has both.");
                 if theme::button(ui, "Reset demo texts").clicked() {
                     v.label_texts = Default::default();
                 }

@@ -1,8 +1,10 @@
 //! Pressing a square onto a surface.
 
+use super::tidy::{tidy, Patch};
 use super::{Decal, Fit};
 use crate::msh::{RawAttr, RawMesh, RawSubMesh};
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -243,21 +245,47 @@ impl Piece {
     }
 }
 
-/// A part of the image worth covering: u0, v0, u1, v1.
+/// A part of the image: u0, v0, u1, v1.
 pub type Rect = [f32; 4];
-pub const WHOLE: &[Rect] = &[[0.0, 0.0, 1.0, 1.0]];
+
+/// The parts of the image worth covering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cover {
+    /// In rectangles.
+    pub rects: Vec<Rect>,
+    /// Closer to its outline, in triangles. They may stick out of the image.
+    pub parts: Vec<[[f32; 2]; 3]>,
+}
+
+impl Cover {
+    /// These rectangles and nothing else.
+    pub fn rects(rects: &[Rect]) -> Cover {
+        let half = |r: &Rect, x: f32, y: f32| [[r[0], r[1]], [r[2], r[3]], [x, y]];
+        Cover {
+            rects: rects.to_vec(),
+            parts: rects
+                .iter()
+                .flat_map(|r| [half(r, r[2], r[1]), half(r, r[0], r[3])])
+                .collect(),
+        }
+    }
+
+    pub fn whole() -> Cover {
+        Cover::rects(&[[0.0, 0.0, 1.0, 1.0]])
+    }
+}
 
 /// Surfaces turned further away than this (cosine) don't take the decal: they'd
 /// smear it.
 const MIN_FACING: f32 = 0.26;
 
-/// Press the decal onto `tris`: a piece for every node it lands on. `cover` lists
-/// the parts of the image to keep. Empty when there's no surface within reach.
-pub fn press(tris: &[Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piece> {
+/// Press the decal onto `tris`: a piece for every node it lands on. `cover` is
+/// what to keep of the image. Empty when there's no surface within reach.
+pub fn press(tris: &[Tri], d: &Decal, frame: &Frame, cover: &Cover) -> Vec<Piece> {
     let near = near(tris, d, frame);
     match d.fit {
-        Fit::Surface => press_surface(&near, d, frame, cover),
-        Fit::Sheet => press_sheet(&near, d, frame, cover),
+        Fit::Surface => press_surface(&near, d, frame, &cover.parts),
+        Fit::Sheet => press_sheet(&near, d, frame, &cover.rects),
     }
 }
 
@@ -277,14 +305,32 @@ pub(super) fn near<'a>(tris: &'a [Tri], d: &Decal, frame: &Frame) -> Vec<&'a Tri
         .collect()
 }
 
-/// A corner while clipping: (u, v, height) and the surface normal.
-type Corner = (V3, V3);
-/// A polygon while clipping.
-pub(super) type Clipped = Vec<Corner>;
+/// A corner while clipping: (u, v, height) and the surface normal. Finer than the
+/// model's own numbers, so that two pieces cut along one line still meet after.
+type Corner = ([f64; 3], [f64; 3]);
 
 /// Keep the side of a polygon where `sign * corner[axis] >= sign * at`.
-pub(super) fn clip(poly: &[Corner], axis: usize, sign: f32, at: f32) -> Vec<Corner> {
-    let side = |c: &Corner| sign * (c.0[axis] - at);
+fn clip(poly: &[Corner], axis: usize, sign: f64, at: f64) -> Vec<Corner> {
+    clip_by(poly, |c| sign * (c.0[axis] - at))
+}
+
+/// Keep what lies in a triangle of the image.
+fn clip_to(poly: &[Corner], t: &[[f32; 2]; 3]) -> Vec<Corner> {
+    let mut poly = poly.to_vec();
+    for k in 0..3 {
+        let [a, b, c] = [k, k + 1, k + 2].map(|k| t[k % 3].map(f64::from));
+        let off = |p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        let sign = off(c).signum();
+        poly = clip_by(&poly, |c| sign * off([c.0[0], c.0[1]]));
+        if poly.len() < 3 {
+            return Vec::new();
+        }
+    }
+    poly
+}
+
+/// Keep the part of a polygon where `side` is 0 or more.
+fn clip_by(poly: &[Corner], side: impl Fn(&Corner) -> f64) -> Vec<Corner> {
     let mut out = Vec::with_capacity(poly.len() + 1);
     for (i, a) in poly.iter().enumerate() {
         let b = &poly[(i + 1) % poly.len()];
@@ -294,7 +340,7 @@ pub(super) fn clip(poly: &[Corner], axis: usize, sign: f32, at: f32) -> Vec<Corn
         }
         if (sa >= 0.0) != (sb >= 0.0) {
             let t = sa / (sa - sb);
-            let mix = |x: V3, y: V3| add(x, scale(sub(y, x), t));
+            let mix = |x: [f64; 3], y: [f64; 3]| [0, 1, 2].map(|k| x[k] + (y[k] - x[k]) * t);
             out.push((mix(a.0, b.0), mix(a.1, b.1)));
         }
     }
@@ -316,58 +362,79 @@ fn piece_of(pieces: &mut Vec<Piece>, node: usize) -> &mut Piece {
     &mut pieces[i]
 }
 
-fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[Rect]) -> Vec<Piece> {
+/// Above 0 for corners that run anticlockwise, seen from the front.
+fn turn(corners: &[([f64; 3], [f64; 3])]) -> f64 {
+    let next = corners.iter().cycle().skip(1);
+    corners
+        .iter()
+        .zip(next)
+        .map(|((a, _), (b, _))| a[0] * b[1] - b[0] * a[1])
+        .sum()
+}
+
+fn press_surface(near: &[&Tri], d: &Decal, frame: &Frame, cover: &[[[f32; 2]; 3]]) -> Vec<Piece> {
     let front = HeightMap::new(near, frame, d.reach, FRONT_CELLS, FRONT_CELLS);
-    let mut pieces: Vec<Piece> = Vec::new();
+    // What each node takes, in metres along the square's right, up and out of it.
+    let mut found: BTreeMap<usize, Vec<Patch>> = BTreeMap::new();
+    let square = |v: V3| [dot(v, frame.right), dot(v, frame.up), dot(v, frame.normal)];
     for (i, t) in near.iter().enumerate() {
-        let start: Vec<Corner> = (0..3).map(|i| (frame.local(t.p[i]), t.n[i])).collect();
-        for r in cover {
-            let mut poly = start.clone();
-            for (axis, sign, at) in [
-                (0, 1.0, r[0]),
-                (0, -1.0, r[2]),
-                (1, 1.0, r[1]),
-                (1, -1.0, r[3]),
-                (2, 1.0, -d.reach),
-                (2, -1.0, d.reach),
-            ] {
-                poly = clip(&poly, axis, sign, at);
-                if poly.len() < 3 {
-                    break;
-                }
-            }
+        let mut start: Vec<Corner> = (0..3)
+            .map(|i| (frame.local(t.p[i]).map(f64::from), t.n[i].map(f64::from)))
+            .collect();
+        for (axis, sign, at) in [
+            (0, 1.0, 0.0),
+            (0, -1.0, 1.0),
+            (1, 1.0, 0.0),
+            (1, -1.0, 1.0),
+            (2, 1.0, -d.reach as f64),
+            (2, -1.0, d.reach as f64),
+        ] {
+            start = clip(&start, axis, sign, at);
+        }
+        for part in cover {
+            let poly = clip_to(&start, part);
             if poly.len() < 3 {
                 continue;
             }
             for poly in front.trim(poly, i, t) {
-                let corners: Vec<(V3, V3, [f32; 2])> = poly
+                let mut corners: Vec<([f64; 3], [f64; 3])> = poly
                     .iter()
                     .map(|(l, n)| {
-                        let n = unit(*n);
-                        (
-                            add(frame.world(*l), scale(n, d.offset)),
-                            n,
-                            [l[0].clamp(0.0, 1.0), l[1].clamp(0.0, 1.0)],
-                        )
+                        let at = [l[0] * frame.width as f64, -l[1] * frame.height as f64, l[2]];
+                        (at, square(unit(n.map(|v| v as f32))).map(f64::from))
                     })
                     .collect();
-                let piece = piece_of(&mut pieces, t.node);
-                for k in 1..corners.len() - 1 {
-                    let (a, mut b, mut c) = (corners[0], corners[k], corners[k + 1]);
-                    let area = cross(sub(b.0, a.0), sub(c.0, a.0));
-                    // Slivers from clipping along an edge.
-                    if dot(area, area) < 1e-16 {
-                        continue;
-                    }
-                    if dot(area, t.face) < 0.0 {
-                        std::mem::swap(&mut b, &mut c);
-                    }
-                    for v in [a, b, c] {
-                        piece.corner(v.0, v.1, v.2);
-                    }
+                if turn(&corners) < 0.0 {
+                    corners.reverse();
                 }
+                found.entry(t.node).or_default().push(Patch {
+                    corners,
+                    from: i,
+                    face: square(t.face).map(f64::from),
+                });
             }
         }
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (node, patches) in found {
+        let mut piece = Piece {
+            node,
+            ..Default::default()
+        };
+        for (p, n) in tidy(&patches).into_iter().flatten() {
+            let uv = [
+                (p[0] / frame.width as f64).clamp(0.0, 1.0) as f32,
+                (-p[1] / frame.height as f64).clamp(0.0, 1.0) as f32,
+            ];
+            let n = n.map(|v| v as f32);
+            let n = unit(add(
+                add(scale(frame.right, n[0]), scale(frame.up, n[1])),
+                scale(frame.normal, n[2]),
+            ));
+            let at = frame.world([uv[0], uv[1], p[2] as f32]);
+            piece.corner(add(at, scale(n, d.offset)), n, uv);
+        }
+        pieces.push(piece);
     }
     pieces.retain(|p| !p.positions.is_empty());
     pieces
@@ -554,7 +621,10 @@ impl HeightMap {
         let Some(f) = &self.flat[tri] else {
             return vec![poly];
         };
-        let grid = |p: V3| [p[0] * self.nx as f32, p[1] * self.ny as f32, p[2]];
+        let grid = |p: [f64; 3]| {
+            let p = p.map(|v| v as f32);
+            [p[0] * self.nx as f32, p[1] * self.ny as f32, p[2]]
+        };
         let mut out = Vec::new();
         let mut todo = vec![poly];
         while let Some(poly) = todo.pop() {
@@ -579,17 +649,18 @@ impl HeightMap {
             let size = |k: usize| {
                 let v = poly.iter().map(|c| c.0[k]);
                 let (lo, hi) = (
-                    v.clone().fold(f32::MAX, f32::min),
-                    v.fold(f32::MIN, f32::max),
+                    v.clone().fold(f64::MAX, f64::min),
+                    v.fold(f64::MIN, f64::max),
                 );
                 (hi - lo, (hi + lo) * 0.5)
             };
             let (w, h) = (size(0), size(1));
-            let (gw, gh) = (w.0 * self.nx as f32, h.0 * self.ny as f32);
+            let (gw, gh) = (w.0 * self.nx as f64, h.0 * self.ny as f64);
             if takes + hidden + lost == 0 {
                 // Smaller than the grid: it goes when all four points around do.
                 let mid = scale(
-                    poly.iter().fold([0.0; 3], |a, c| add(a, c.0)),
+                    poly.iter()
+                        .fold([0.0; 3], |a, c| add(a, c.0.map(|v| v as f32))),
                     1.0 / poly.len() as f32,
                 );
                 let cell = |v: f32, n: usize| ((v * n as f32).max(0.0) as usize).min(n - 1);
@@ -811,6 +882,7 @@ fn right_of(right: V3, n: V3) -> V3 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::check;
     use super::*;
 
     fn quad(p: [V3; 4], node: usize) -> Vec<Tri> {
@@ -893,7 +965,7 @@ mod tests {
     #[test]
     fn follows_the_lean_and_splits_by_node() {
         let d = decal(Fit::Surface);
-        let p = press(&side(), &d, &d.frames()[0], WHOLE);
+        let p = press(&side(), &d, &d.frames()[0], &Cover::whole());
         assert_eq!(p.iter().map(|p| p.node).collect::<Vec<_>>(), [1, 2]);
         assert!((area(&p[0]) - 1.0).abs() < 1e-3);
         // Half a metre up the lean is longer than half a metre.
@@ -920,7 +992,12 @@ mod tests {
     #[test]
     fn only_covers_the_parts_asked_for() {
         let d = decal(Fit::Surface);
-        let p = press(&side(), &d, &d.frames()[0], &[[0.0, 0.5, 0.25, 1.0]]);
+        let p = press(
+            &side(),
+            &d,
+            &d.frames()[0],
+            &Cover::rects(&[[0.0, 0.5, 0.25, 1.0]]),
+        );
         assert_eq!(p.len(), 1);
         assert!((area(&p[0]) - 0.25).abs() < 1e-3);
     }
@@ -958,7 +1035,7 @@ mod tests {
         let mut d = decal(Fit::Sheet);
         d.center = [0.0, -1.5, 1.5];
         d.width = 1.0;
-        let p = press(&t, &d, &d.frames()[0], WHOLE);
+        let p = press(&t, &d, &d.frames()[0], &Cover::whole());
         assert_eq!(p.len(), 1);
         assert!((area(&p[0]) - 1.0).abs() < 1e-3);
         assert!(p[0].positions.iter().all(|v| (v[1] + 1.505).abs() < 1e-4));
@@ -985,7 +1062,7 @@ mod tests {
             let mut d = decal(fit);
             d.center = [0.0, -1.5, 1.5];
             (d.width, d.height) = (0.8, 0.4);
-            let p = press(&door_over_walls(), &d, &d.frames()[0], WHOLE);
+            let p = press(&door_over_walls(), &d, &d.frames()[0], &Cover::whole());
             let nodes: Vec<_> = p.iter().map(|p| p.node).collect();
             assert_eq!(nodes, [2], "{fit:?}");
             assert!((area(&p[0]) - 0.32).abs() < 1e-3);
@@ -1025,13 +1102,13 @@ mod tests {
                 d.center = [0.0, -1.5, 1.5];
                 (d.width, d.height) = (0.8, 0.4);
                 let t = painted_doorway(gap);
-                let p = press(&t, &d, &d.frames()[0], WHOLE);
+                let p = press(&t, &d, &d.frames()[0], &Cover::whole());
                 let nodes: Vec<_> = p.iter().map(|p| p.node).collect();
                 assert_eq!(nodes, [2], "{fit:?} {gap}");
                 assert!((area(&p[0]) - 0.32).abs() < 1e-3);
                 // Half over the bodyside's painted part: each takes its own half.
                 d.center[0] = 1.0;
-                let p = press(&t, &d, &d.frames()[0], WHOLE);
+                let p = press(&t, &d, &d.frames()[0], &Cover::whole());
                 assert_eq!(p.len(), 2, "{fit:?} {gap}");
                 for q in &p {
                     assert!((area(q) - 0.16).abs() < 0.02, "{fit:?} {gap} {}", area(q));
@@ -1060,7 +1137,7 @@ mod tests {
         let mut d = decal(Fit::Surface);
         d.center = [0.0, -1.5, 1.5];
         (d.width, d.height) = (0.8, 0.4);
-        let p = press(&t, &d, &d.frames()[0], WHOLE);
+        let p = press(&t, &d, &d.frames()[0], &Cover::whole());
         assert_eq!(p.iter().map(|p| p.node).collect::<Vec<_>>(), [2]);
     }
 
@@ -1069,7 +1146,7 @@ mod tests {
         let mut d = decal(Fit::Sheet);
         d.center = [0.5, -1.5, 1.5];
         d.width = 1.0;
-        let p = press(&door_over_walls(), &d, &d.frames()[0], WHOLE);
+        let p = press(&door_over_walls(), &d, &d.frames()[0], &Cover::whole());
         assert_eq!(p.len(), 2);
         for q in &p {
             // The step itself takes one row of squares, about 2 cm.
@@ -1081,7 +1158,7 @@ mod tests {
     fn mesh_is_valid_and_in_the_nodes_space() {
         let d = decal(Fit::Surface);
         let f = d.frames()[0];
-        let p = press(&side(), &d, &f, WHOLE);
+        let p = press(&side(), &d, &f, &Cover::whole());
         // The node sits 3 m along x, so its space starts there.
         let mut inv = crate::mdl::IDENTITY;
         inv[12] = -3.0;
@@ -1101,6 +1178,71 @@ mod tests {
             m.attr("tangent").unwrap().get(0).unwrap(),
             [1.0, 0.0, 0.0, -1.0]
         );
+    }
+
+    /// A bodyside in 20 x 12 panels that curves in above z = 1.8.
+    fn body() -> Vec<Tri> {
+        let y = |z: f32| -1.5 + 0.4 * (z - 1.8).max(0.0).powi(2);
+        let n = |z: f32| unit([0.0, -1.0, 0.8 * (z - 1.8).max(0.0)]);
+        let mut out = Vec::new();
+        for i in 0..20 {
+            for j in 0..12 {
+                let (x0, x1) = (i as f32 * 0.37 - 3.0, (i + 1) as f32 * 0.37 - 3.0);
+                let (z0, z1) = (j as f32 * 0.23, (j + 1) as f32 * 0.23);
+                let p = [
+                    [x0, y(z0), z0],
+                    [x1, y(z0), z0],
+                    [x1, y(z1), z1],
+                    [x0, y(z1), z1],
+                ];
+                for t in [[0, 1, 2], [0, 2, 3]] {
+                    let p = t.map(|i| p[i]);
+                    out.extend(Tri::new(p, Some(p.map(|p| n(p[2]))), 1));
+                }
+            }
+        }
+        out
+    }
+
+    /// Covers a disc, as the squares of a round logo do.
+    fn disc() -> Cover {
+        let img = image::RgbaImage::from_fn(480, 480, |x, y| {
+            let r = (x as f32 - 240.0).hypot(y as f32 - 240.0);
+            image::Rgba([9, 9, 9, if r < 230.0 { 255 } else { 0 }])
+        });
+        crate::decal::art::Art::new(img).unwrap().cover_for(false)
+    }
+
+    #[test]
+    fn meshes_are_clean() {
+        // What the pieces have to be: triangles at most, and their area.
+        for (fit, z, cover, most) in [
+            // The panels underneath don't matter where they lie in one plane.
+            (Fit::Surface, 1.0, Cover::whole(), 2),
+            (Fit::Surface, 1.0, disc(), 40),
+            (Fit::Surface, 2.0, Cover::whole(), 60),
+            (Fit::Surface, 2.0, disc(), 75),
+            (Fit::Sheet, 2.0, disc(), 4100),
+        ] {
+            let mut d = decal(fit);
+            d.center = [0.3, -1.5, z];
+            (d.width, d.height) = (1.1, 1.1);
+            let p = press(&body(), &d, &d.frames()[0], &cover);
+            let r = check::report(&p[0]);
+            assert!(r.triangles <= most, "{z} {r:?}");
+            assert_eq!((r.loose, r.crowded), (0, 0), "{z} {r:?}");
+            assert!(r.narrow * 3 <= r.triangles, "{z} {r:?}");
+            // Nothing is missing: seen from the front it's the image's own area.
+            let seen: f32 = (p[0].positions.chunks(3))
+                .map(|t| cross(sub(t[1], t[0]), sub(t[2], t[0]))[1].abs() * 0.5)
+                .sum();
+            let want = if cover == Cover::whole() {
+                1.21
+            } else {
+                seen.clamp(0.95, 1.21)
+            };
+            assert!((seen - want).abs() < 0.012, "{z} {seen}");
+        }
     }
 
     #[test]

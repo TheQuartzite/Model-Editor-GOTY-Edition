@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, RichText};
 use tpf3_formats::fileops::Done;
 use tpf3_formats::mdl::Mdl;
+use tpf3_formats::rise::level::{self, Pantograph};
 use tpf3_formats::rise::{self, script, Wire};
 use tpf3_formats::scene::ModelLocation;
 use tpf3_formats::tilt::{self, Candidate, Now, Settings, Upright};
@@ -34,6 +35,8 @@ pub struct TiltWindow {
     /// The pantographs' names, and whether they lean in the model as saved.
     pantographs: Vec<String>,
     pantographs_lean: bool,
+    /// Those of them whose heads alone can stay level.
+    heads: Vec<Pantograph>,
     /// One is still partly in the body's mesh.
     pantograph_in_body: bool,
     /// It has none the editor can tell, though it runs on electricity.
@@ -75,6 +78,7 @@ impl TiltWindow {
             },
             pantographs: Vec::new(),
             pantographs_lean: false,
+            heads: Vec::new(),
             pantograph_in_body: false,
             pantograph_hidden: false,
             wire: rise::wire(ws),
@@ -124,6 +128,11 @@ impl TiltWindow {
         };
         self.pantographs = tilt::pantographs(mdl);
         self.pantographs_lean = tilt::pantographs_lean(mdl);
+        // Their heads are turned back by the game's own animation.
+        self.heads = match &self.upright {
+            Some(u) if self.game_angle.is_some() => level::find(ws, &loc, &u.mdl),
+            _ => Vec::new(),
+        };
         self.pantograph_in_body = tilt::pantograph_in_body(mdl);
         self.pantograph_hidden = !self.pantograph_in_body
             && self.pantographs.is_empty()
@@ -158,7 +167,7 @@ impl TiltWindow {
     }
 
     /// Lean the model in the 3D view the way it is set here.
-    fn preview(&mut self, ctx: &egui::Context, view: &mut Viewport) {
+    fn preview(&mut self, ctx: &egui::Context, mdl: &Mdl, view: &mut Viewport) {
         let (Some(u), Some(lod)) = (&self.upright, view.shown_lod()) else {
             return;
         };
@@ -171,15 +180,16 @@ impl TiltWindow {
             self.shown = (t * std::f64::consts::TAU / 6.0).sin();
             ctx.request_repaint();
         }
-        let up = tilt::leaning(&u.mdl, lod, &self.settings);
         // The view shows the model as saved, which may have our nodes in it.
-        let was = u.was.get(lod).map(Vec::as_slice).unwrap_or_default();
-        let mut nodes = vec![false; was.iter().max().map_or(0, |m| m + 1)];
-        for (i, on) in up.into_iter().enumerate() {
-            if let Some(k) = was.get(i) {
-                nodes[*k] = on;
-            }
+        let nodes = tilt::Preview {
+            upright: u,
+            shown: mdl,
+            settings: &self.settings,
+            pantographs: &self.heads,
+            furthest: self.angle,
+            degrees: self.angle * self.shown,
         }
+        .nodes(lod);
         if !std::mem::replace(&mut self.turned, true) {
             view.look_at_front();
         }
@@ -188,9 +198,7 @@ impl TiltWindow {
             self.wire_drawn = Some(view.loads);
         }
         view.lean = Some(LeanPreview {
-            nodes,
-            matrix: tilt::lean_matrix(self.settings.height, self.angle * self.shown)
-                .map(|v| v as f32),
+            nodes: nodes.iter().map(|m| m.map(|v| v as f32)).collect(),
         });
     }
 
@@ -262,7 +270,7 @@ impl TiltWindow {
                         self.body(ui);
                     });
             });
-        self.preview(ui.ctx(), view);
+        self.preview(ui.ctx(), mdl, view);
         if save || take_out {
             return self.write(ws, mdl, protected, backup, take_out);
         }
@@ -369,7 +377,7 @@ impl TiltWindow {
         }
     }
 
-    /// Whether the pantographs stay under the wire or go with the roof.
+    /// Whether the pantographs stay on the wire or go with the roof.
     fn pantograph_choice(&mut self, ui: &mut egui::Ui) {
         let level = &mut self.settings.level_pantographs;
         let ways = ["Stay on the wire", "Lean with the body"];
@@ -388,8 +396,35 @@ impl TiltWindow {
                 theme::p().warn,
                 "In the saved model they lean with the body. Save the changes to keep them on the wire.",
             );
-        } else {
-            ui.colored_label(dim, "They stay upright under the wire, drawn in yellow, and the roof moves under them, as on a Pendolino.");
+        }
+        if !level {
+            return;
+        }
+        if !self.heads.is_empty() {
+            let saved = self.heads.iter().all(|p| {
+                self.mdl_src
+                    .contains(&format!("\"pantograph{}_level\"", p.number))
+            });
+            if matches!(self.now, Now::Ours { .. }) && !self.pantographs_lean && !saved {
+                ui.colored_label(theme::p().warn, "In the saved model the whole pantograph stays upright. Save the changes for its base and arms to lean with the roof.");
+            }
+            ui.colored_label(dim, "The base and the arms lean with the roof. The head stays level on the wire, drawn in yellow, and the arms reach a little further for it.");
+        }
+        if self.heads.len() < self.pantographs.len() {
+            let which = if self.heads.is_empty() {
+                "They stay"
+            } else {
+                "The others stay"
+            };
+            let why = if self.game_angle.is_some() {
+                "Set each one up with Tools › Pantographs, which splits it into parts, and then only its head stays level."
+            } else {
+                "For only the heads to stay level, set the game folder in Settings."
+            };
+            ui.colored_label(
+                theme::p().warn,
+                format!("{which} upright as a whole, so the base moves across the roof. {why}"),
+            );
         }
     }
 

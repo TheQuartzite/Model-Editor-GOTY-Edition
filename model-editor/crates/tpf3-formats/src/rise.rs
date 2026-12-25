@@ -28,9 +28,10 @@ use crate::panto;
 use crate::panwell::{drawn, CutModel, DrawnPart, NodeMesh};
 use crate::parts::{apply, geometry, leaf, loose_pieces, subtree, twin, Change, SourceModel};
 use crate::path::Resolved;
-use crate::scene::{find_ref, invert};
+use crate::scene::{find_ref, invert, ModelLocation};
 use crate::workspace::Workspace;
 
+pub mod level;
 pub mod linkage;
 pub mod script;
 
@@ -855,6 +856,20 @@ fn matrix(m: &[f64; 16]) -> String {
     format!("{{ {}, }}", v.join(", "))
 }
 
+/// The text of an `.ani` with these matrices at these times.
+fn ani_text(frames: &[(f64, [f64; 16])]) -> String {
+    let times: Vec<String> = frames.iter().map(|(t, _)| num(*t)).collect();
+    let rows: Vec<String> = frames
+        .iter()
+        .map(|(_, m)| format!("\t\t{},\n", matrix(m)))
+        .collect();
+    format!(
+        "function data()\nreturn {{\n\ttimes = {{ {}, }},\n\ttransfs = {{\n{}\t}},\n}}\nend\n",
+        times.join(", "),
+        rows.concat()
+    )
+}
+
 /// Files to write beside the model, each text once.
 struct Files<'a> {
     dir: &'a Path,
@@ -1035,10 +1050,11 @@ pub fn plan(
 
     if spec.moves {
         let was = script::current(mdl);
-        let name = if script::is_ours(&was) && script::is_there(dir, &was) {
+        let name = if script::is_newest(&was) && script::is_there(dir, &was) {
             was
         } else {
-            let s = script::over(ws, at, &was)?;
+            let before = script::runs(dir, &was).unwrap_or(was);
+            let s = script::over(ws, at, &before)?;
             change.files.extend(s.new_files(dir)?);
             s.name
         };
@@ -1056,7 +1072,7 @@ pub fn plan(
         panto::config(mdl).and_then(|c| c.as_table()?.get("params")),
         spec.rig.is_some_and(|r| r.moves),
     ) {
-        for k in SETTINGS {
+        for k in SETTINGS.into_iter().chain(level::SETTINGS) {
             remove_field(&mut e, src, p, &format!("pantograph{number}{k}"));
         }
     }
@@ -1084,8 +1100,16 @@ pub fn plan(
                 .push("The bounding box was enlarged to hold it raised.".into());
         }
     }
-    // Under a body that leans, it has to stay upright to stay on the wire.
-    if let Some(t) = crate::tilt::keep_level(&Mdl::parse(text.clone()).map_err(broken)?)? {
+    // Under a body that leans, its head has to stay level on the wire.
+    let loc = ModelLocation {
+        file: file.to_path_buf(),
+        at: Some(at.clone()),
+    };
+    let m = Mdl::parse(text.clone()).map_err(broken)?;
+    let new = posed(model, mdl, spec, &sorted(model, mdl, spec, 0), 0, spec.high)
+        .and_then(|(_, by_bone)| level::planned(spec, number, by_bone.get(&Bone::Head)?))
+        .filter(|_| !animated);
+    if let Some(t) = crate::tilt::keep_on_wire(ws, &loc, &m, new, &mut change)? {
         text = t;
     }
     change.text = text;
@@ -1215,21 +1239,14 @@ fn split_lod(
             // From the raised shape, as the top node's space has it.
             let from = invert(&mat_mul(&back, &mat_mul(&pose(spec.high, bone)?, &world)))
                 .ok_or("a part is scaled to nothing")?;
-            let mut times = Vec::new();
-            let mut transfs = Vec::new();
+            let mut frames = Vec::new();
             for f in 0..=FRAMES {
                 let share = f as f64 / FRAMES as f64;
-                times.push(num(share * TIME));
                 let z = spec.low + (spec.high - spec.low) * share;
                 let to = mat_mul(&back, &mat_mul(&pose(z, bone)?, &world));
-                transfs.push(format!("\t\t{},\n", matrix(&mat_mul(&to, &from))));
+                frames.push((share * TIME, mat_mul(&to, &from)));
             }
-            let ani = format!(
-                "function data()\nreturn {{\n\ttimes = {{ {}, }},\n\ttransfs = {{\n{}\t}},\n}}\nend\n",
-                times.join(", "),
-                transfs.concat()
-            );
-            let ani = files.add("ani", &what, vec![ani.into_bytes()]);
+            let ani = files.add("ani", &what, vec![ani_text(&frames).into_bytes()]);
             format!(
                 ", animations = {{ {event} = {{ params = {{ id = {}, }}, type = \"FILE_REF\", }}, }}",
                 quote(&ani)
@@ -1287,7 +1304,7 @@ fn split_lod(
     } else {
         for i in sorted.keys() {
             let n = model.lods[lod][*i].node;
-            if n != top && part_number(leaf(&nodes[n].node_path)).is_none() {
+            if n != top && !level::is_part(leaf(&nodes[n].node_path)) {
                 for f in ["mesh", "materials"] {
                     remove_field(e, src, tables[n], f);
                 }

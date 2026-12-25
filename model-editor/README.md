@@ -421,8 +421,7 @@ shows the result before anything is written, and Undo in the status bar takes it
 - **Importing again** over a model gives it the new shape, and keeps its details and
   materials. *Overwrite materials that are there already* writes those anew.
 
-Not covered: bones and skinned meshes, shape keys, and draft animals. Models imported this
-way have not been tried in the game yet.
+Not covered: bones and skinned meshes, shape keys, and draft animals.
 
 ## Porting TPF1 and TPF2 mods
 
@@ -451,8 +450,7 @@ staging area. It reads the mod's folder or a ZIP of it, and never changes the ol
 
 Not covered: road vehicles, trams, ships, aircraft, constructions and scripts. Parts that a
 mod borrowed from the old game or from another mod are left out and listed. The menu
-pictures have to be made anew with the Icon Maker. Ported trains have not been tried in the
-game yet.
+pictures have to be made anew with the Icon Maker.
 
 The creators of the old mod are credited in the new one. Ask them before you share a port.
 
@@ -529,7 +527,7 @@ The cut meshes are new files (`msh/<model>_cut1_0.msh`, `msh/<model>_piece1_0.ms
 the originals stay as they are, and **Undo** in the status bar takes it all back.
 Materials are pointed at, not copied: with a piece from another mod, yours needs that mod.
 Not moved with a piece: labels, seats, particles and the axles in the vehicle's details.
-Skinned meshes can't be cut. Not yet tried in the game.
+Skinned meshes can't be cut.
 
 ## Recess Cutter (pan wells)
 
@@ -602,7 +600,7 @@ needs its own tilt.
 In the `.mdl`, the ticked parts go into two new nodes (`tilt_pivot` and `tilt_body`) that
 carry an animation called `tilt`, and the model's script becomes the game's
 `tilting_train.trf`, which plays it by speed and curve. Seats, lights, labels and
-particles that sat on the root node move to `tilt_body`. Not yet tried in the game.
+particles that sat on the root node move to `tilt_body`.
 
 ## Adding a pantograph
 
@@ -676,8 +674,7 @@ raised at the wire when nothing moves it. Open the panel again to play it, chang
 correct it. **Undo** in the status bar takes it all back. A pantograph that has its own
 animation isn't split: it only gets the script.
 
-The movement hasn't been tried in the game yet. *Stays up* uses nothing but meshes, as the
-Recess Cutter does.
+*Stays up* uses nothing but meshes, as the Recess Cutter does.
 
 ## The window
 
@@ -793,7 +790,7 @@ light parts stand out. **Stands out** switches that to the dark parts or to noth
 - LODs after the first get a simpler plate without raised parts; its texture still shows
   them. Everything else works as for flat decals, **Change…** included.
 
-Plates are real geometry in a solid `PHYSICAL` material. They are not yet tried in the game.
+Plates are real geometry in a solid `PHYSICAL` material.
 
 ![A nameplate with raised letters](docs/screenshots/nameplate.png)
 
@@ -1047,8 +1044,6 @@ An entry is a `.con.lua` file and a `.script.lua` file that places the picked mo
 written by hand can be edited too. If their models are chosen by code, only the name,
 picture, tabs and filters can be changed here. Trees, rocks and other models that carry
 `menuCategory` in their own `.mdl` are listed as well.
-
-Neither the entries nor the tabs have been tried in the game yet.
 
 ![The Asset menus window](docs/screenshots/asset-menus.png)
 

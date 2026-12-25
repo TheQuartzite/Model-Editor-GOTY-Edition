@@ -37,7 +37,7 @@ characters. The version at the top must be the app's own: a test checks it.
 
 - **New · Decals · Nameplates with depth.** Make a nameplate turns text into a solid plate with raised letters and a rim. Choose the font, outline, colours, depth, metal and shine.
 - **New · Decals · Plaques and badges from an image.** Raised plate gives an image a thickness along its outline, and its light or dark parts stand out from the face.
-- **New · Decals · Plates fit the bodyside.** A plate stays flat with edges that reach back to the side, or bends evenly with it. Plates are not yet tried in the game.
+- **New · Decals · Plates fit the bodyside.** A plate stays flat with edges that reach back to the side, or bends evenly with it.
 - **Changed · Decals · Save stays in view.** Save to the model and Cancel are at the foot of the panel, however long the settings get.
 
 ## 0.5.49 (2026-12-24)
@@ -66,19 +66,19 @@ characters. The version at the top must be the app's own: a test checks it.
 
 - **New · Port a mod · Turn TPF1 and TPF2 trains into a TPF3 mod.** File › Port a mod reads a folder or ZIP and writes the vehicles you tick, with their train sets, into your staging area.
 - **New · Port a mod · Leaves out what isn't needed.** Unused files, extra copies of identical files and copies of the game's dirt textures stay behind. The old mod isn't changed.
-- **New · Port a mod · A list of what's left to do.** Names each missing part, texture or sound and opens the tool for it. Ported trains are not yet tried in the game.
+- **New · Port a mod · A list of what's left to do.** Names each missing part, texture or sound and opens the tool for it.
 
 ## 0.5.45 (2026-12-24)
 
 - **New · Import FBX · Turn an .fbx into a new model.** File › Import FBX makes the meshes, LODs, materials, textures, animations, lights and seats from a file exported by Blender.
 - **New · Import FBX · Add an .fbx to the open model.** Attach its parts to any part of the model, or give parts of the same name a new shape. Both are shown in the 3D view first.
-- **New · Import FBX · Import again after a change.** Importing over a model replaces its shape and keeps its details, lights and materials. Imported models are not yet tried in the game.
+- **New · Import FBX · Import again after a change.** Importing over a model replaces its shape and keeps its details, lights and materials.
 
 ## 0.5.44 (2026-12-24)
 
 - **New · Asset menus · Put vehicles and other models in the asset menus.** Make and change the entries of tabs such as Landscaping › Vehicles, with a button for each livery.
 - **New · Asset menus · Variants with other lights.** Lights… adds a copy of a vehicle with only its tail lights lit, or its head and bodyside indicator lights (BIL).
-- **New · Asset menus · Tabs and filters of your own.** New tab… makes a tab or a filter for the asset menus. Not yet tried in the game.
+- **New · Asset menus · Tabs and filters of your own.** New tab… makes a tab or a filter for the asset menus.
 - **New · Tilt · Make a train lean into curves.** Tools › Tilt puts the parts you tick on a leaning node, played by the game's tilting script. Set the angle and height, and try it in the 3D view.
 - **New · Pantographs · Pantographs that rise and lower.** Makes a stiff pantograph rise to the overhead wire and fold where there is none, or sets it to the wire's height for good.
 - **New · Add or remove parts · Headlights and taillights.** The Add parts tab shows a light cluster head on and finds its lenses. Drag headlights, marker lights and taillights into place, and they go onto the model with it.

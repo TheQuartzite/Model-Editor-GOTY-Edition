@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, RichText, Ui};
 
+use crate::flare::Outcome;
 use crate::theme::{self, Motion};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,6 +13,8 @@ pub struct Embellishments {
     pub wireframe: bool,
     /// Play the open model's arrival again.
     pub replay: bool,
+    /// Play the validation effect with this ending.
+    pub flare: Option<Outcome>,
 }
 
 impl Embellishments {
@@ -121,7 +124,31 @@ impl Embellishments {
                 "Ring",
                 "A ring passes behind the model once it has loaded.",
             );
+            row(
+                ui,
+                &mut m.flare,
+                "Validation effect",
+                "Validate plays rings of light in the colour of its result.",
+            );
         });
+        ui.horizontal(|ui| {
+            ui.label("Play the validation effect:");
+            theme::button_group(ui, |ui| {
+                for (name, outcome) in [
+                    ("Clean", Outcome::Clean),
+                    ("Warnings", Outcome::Warnings),
+                    ("Errors", Outcome::Errors),
+                ] {
+                    if theme::button(ui, name)
+                        .on_hover_text("Play it on the open model, without validating")
+                        .clicked()
+                    {
+                        self.flare = Some(outcome);
+                    }
+                }
+            });
+        });
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             if theme::button(ui, "Play model loading")
                 .on_hover_text("Show the open model loading again with these settings")

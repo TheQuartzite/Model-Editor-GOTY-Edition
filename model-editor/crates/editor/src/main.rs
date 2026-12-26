@@ -17,6 +17,7 @@ mod desktop;
 mod embellish;
 mod fbx_window;
 mod file_ops;
+mod flare;
 mod hub;
 mod icons;
 mod label_marks;

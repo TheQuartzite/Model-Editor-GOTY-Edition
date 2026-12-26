@@ -9,7 +9,7 @@ characters. The version at the top must be the app's own: a test checks it.
 
 ## 7.1.1 (2026-12-26)
 
-- **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. The new version of Modular Creation Engine keeps spliced pieces on the body.
+- **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. What is new in Modular Creation Engine is listed in its own Help menu.
 
 ## 7.1.0 (2026-12-25)
 

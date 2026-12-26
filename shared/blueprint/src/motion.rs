@@ -37,6 +37,8 @@ pub struct Motion {
     pub name_plate: bool,
     /// A ring passes behind a model once it has loaded.
     pub ring: bool,
+    /// Rings of light round the model when Validate is pressed.
+    pub flare: bool,
 }
 
 impl Default for Motion {
@@ -54,6 +56,7 @@ impl Default for Motion {
             stamp: true,
             name_plate: true,
             ring: false,
+            flare: true,
         }
     }
 }
@@ -73,6 +76,7 @@ impl Motion {
         stamp: false,
         name_plate: false,
         ring: false,
+        flare: false,
     };
 }
 

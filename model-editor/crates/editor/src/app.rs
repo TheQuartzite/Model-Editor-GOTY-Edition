@@ -24,6 +24,7 @@ use crate::desktop;
 use crate::embellish::Embellishments;
 use crate::fbx_window::{Around, FbxEvent, FbxWindow, Host};
 use crate::file_ops::{FileOpEvent, FileOpWindow};
+use crate::flare::Outcome;
 use crate::hub::{HubEvent, HubWindow};
 use crate::material_window::{MaterialEvent, MaterialWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
@@ -800,6 +801,9 @@ impl App {
         self.validating = Some((rx, announce));
         if announce {
             self.status = "Validating…".into();
+            if self.cfg.embellishments.flare {
+                self.viewport.play_flare(None);
+            }
         }
     }
 
@@ -810,6 +814,13 @@ impl App {
         let announce = *announce;
         match rx.try_recv() {
             Ok(r) => {
+                self.viewport.flare_result(Some(if r.has_errors() {
+                    Outcome::Errors
+                } else if r.count(Severity::Warning) > 0 {
+                    Outcome::Warnings
+                } else {
+                    Outcome::Clean
+                }));
                 if announce {
                     self.status = format!(
                         "Validated: {} error(s), {} warning(s), {} note(s)",
@@ -827,6 +838,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.viewport.flare_result(None);
                 if announce {
                     self.status = "Validation stopped unexpectedly (see the crash logs).".into();
                 }
@@ -4322,6 +4334,7 @@ if theme::button(ui, "Rename…")
             motion: self.cfg.embellishments,
             wireframe: self.viewport.load_animation(),
             replay: false,
+            flare: None,
         };
         let before = fx;
         let presence = &self.discord;
@@ -4494,6 +4507,9 @@ if theme::button(ui, "Rename…")
         }
         if fx.replay {
             self.viewport.replay();
+        }
+        if let Some(outcome) = fx.flare {
+            self.viewport.play_flare(Some(outcome));
         }
         if save {
             let f = self.settings_text.clone().unwrap();

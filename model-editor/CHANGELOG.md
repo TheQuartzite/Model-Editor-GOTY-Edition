@@ -16,6 +16,7 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · Validate · Parts that aren't attached to the body.** A warning names them, and Fix attaches them all, keeping a backup.
 - **Changed · Add or remove parts · Attach to starts at the body.** Added parts go along with it on slopes and in curves, unless you choose another part.
 - **New · Decals · Fidelity for raised plates.** A slider that takes triangles out of a nameplate or plaque: curves get coarser, letters stay readable. The count shows under it.
+- **New · 3D preview · Validation effect.** Validate plays rings of light round the model: gold if the mod is clean, violet for warnings, red for errors. Settings › Embellishments.
 
 ## 7.1.0 (2026-12-25)
 

@@ -45,6 +45,7 @@ and keep their settings.
 | Tilt | Makes a train's body lean into curves. |
 | Pantographs | Makes a pantograph rise to the overhead wire and fold away without one. |
 | Labels and seats | Places labels, passenger and driver seats, and the entry points at the doors, by clicking and dragging in the 3D view. |
+| Lights | Adds headlights, marker lights and taillights with a halogen or LED matrix lamp, changes the ones a model has, and lights its inside. |
 | Model details | Edits the values in the `.mdl` file: name, years, price, speed, weight, engines, particle emitters and the rest. |
 | Multiple units | Shows a fixed train set as a whole, and changes its cars and their order. |
 | Asset menus | Puts vehicles and other models in the game's asset menus, to be placed by hand, with liveries and light variants to pick from. |

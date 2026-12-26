@@ -28,6 +28,7 @@ pub enum Cmd {
     Tilt,
     Pantographs,
     Places,
+    Lights,
     Decals,
     Parts,
     Splice,
@@ -68,6 +69,7 @@ impl Cmd {
         Cmd::Tilt,
         Cmd::Pantographs,
         Cmd::Places,
+        Cmd::Lights,
         Cmd::ModelDetails,
         Cmd::SoundSets,
         Cmd::AssetMenus,
@@ -109,6 +111,7 @@ impl Cmd {
             Cmd::Tilt => "tilt",
             Cmd::Pantographs => "pantographs",
             Cmd::Places => "places",
+            Cmd::Lights => "lights",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::Splice => "splice",
@@ -150,6 +153,7 @@ impl Cmd {
             Cmd::Tilt => "Tilt…",
             Cmd::Pantographs => "Pantographs…",
             Cmd::Places => "Labels and seats…",
+            Cmd::Lights => "Lights…",
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
             Cmd::Splice => "Model Splicer…",
@@ -184,6 +188,7 @@ impl Cmd {
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
             Cmd::Tilt => "tilting train lean into curves",
+            Cmd::Lights => "headlight taillight marker lamp beam halogen led matrix interior saloon cab brightness emissive",
             Cmd::Pantographs => "raise lower fold overhead wire catenary animation",
             Cmd::Places => "line number destination text driver crew passengers entry points entrances doors rows",
             Cmd::MakeIcons => "in-game store list icons screenshot",
@@ -255,6 +260,7 @@ impl Cmd {
             Cmd::Places => {
                 "Place text, drivers, passengers and the ways in and out in the 3D view."
             }
+            Cmd::Lights => "Add lights, change the ones it has, and light the cab and saloon.",
             Cmd::Decals => {
                 "Put an image on the model's surface, or a nameplate or badge with depth."
             }
@@ -295,6 +301,7 @@ impl Cmd {
             Cmd::Tilt => ToolIcon::Tilt,
             Cmd::Pantographs => ToolIcon::Pantograph,
             Cmd::Places => ToolIcon::Seat,
+            Cmd::Lights => ToolIcon::Lamp,
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
             Cmd::SoundSets => ToolIcon::Speaker,
@@ -381,6 +388,7 @@ impl Cmd {
             Cmd::Tilt,
             Cmd::Pantographs,
             Cmd::Places,
+            Cmd::Lights,
         ],
         &[
             Cmd::ModDetails,
@@ -414,6 +422,7 @@ impl Cmd {
             Cmd::Tilt => "Ctrl+Shift+K",
             Cmd::Pantographs => "Ctrl+Shift+U",
             Cmd::Places => "Ctrl+Shift+N",
+            Cmd::Lights => "Ctrl+Shift+H",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::Splice => "Ctrl+Shift+X",

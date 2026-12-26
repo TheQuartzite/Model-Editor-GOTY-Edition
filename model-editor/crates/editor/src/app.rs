@@ -26,6 +26,7 @@ use crate::fbx_window::{Around, FbxEvent, FbxWindow, Host};
 use crate::file_ops::{FileOpEvent, FileOpWindow};
 use crate::flare::Outcome;
 use crate::hub::{HubEvent, HubWindow};
+use crate::lights_window::{LightEvent, LightsWindow};
 use crate::material_window::{MaterialEvent, MaterialWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
@@ -127,6 +128,7 @@ pub struct App {
     /// The Port a mod window.
     port: Option<PortWindow>,
     pantographs: Option<PantographWindow>,
+    lights: Option<LightsWindow>,
     materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
@@ -371,6 +373,7 @@ impl App {
             fbx: None,
             port: None,
             pantographs: None,
+            lights: None,
             materials: None,
             parts: None,
             splice: None,
@@ -462,6 +465,8 @@ impl App {
                 app.open_port(&cc.egui_ctx, f.as_deref());
             } else if arg == "--pantographs" {
                 app.run(Cmd::Pantographs, &cc.egui_ctx);
+            } else if arg == "--lights" {
+                app.open_lights();
             } else if arg == "--materials" {
                 app.open_materials(None);
             } else if arg == "--parts" {
@@ -692,6 +697,7 @@ impl App {
             Cmd::ImportFbx => self.open_fbx(ctx, None),
             Cmd::PortMod => self.open_port(ctx, None),
             Cmd::Pantographs => self.open_pantographs(Vec::new()),
+            Cmd::Lights => self.open_lights(),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
                     self.viewport.decal_tool = None;
@@ -2612,6 +2618,7 @@ if theme::button(ui, "Report it…").clicked() {
             || self.splice.is_some()
             || self.pan_well.is_some()
             || self.pantographs.is_some()
+            || self.lights.is_some()
             || self.materials.is_some()
             || self.tilt.is_some()
             || self.places.is_some()
@@ -3183,6 +3190,7 @@ if theme::button(ui, "Report it…").clicked() {
             (self.fbx.is_some(), Cmd::ImportFbx),
             (self.port.is_some(), Cmd::PortMod),
             (self.pantographs.is_some(), Cmd::Pantographs),
+            (self.lights.is_some(), Cmd::Lights),
             (self.viewport.decal_tool.is_some(), Cmd::Decals),
             (self.model_edit.is_some(), Cmd::ModelDetails),
             (self.mod_details.is_some(), Cmd::ModDetails),
@@ -3484,6 +3492,7 @@ if theme::button(ui, "Report it…").clicked() {
             || self.materials.is_some()
             || self.tilt.is_some()
             || self.places.is_some()
+            || self.lights.is_some()
             || self.fbx.is_some()
             || self.viewport.decal_tool.is_some()
     }
@@ -3803,6 +3812,7 @@ if theme::button(ui, "Report it…").clicked() {
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_lights();
         self.close_places();
         self.close_fbx();
         self.materials = None;
@@ -3810,7 +3820,89 @@ if theme::button(ui, "Report it…").clicked() {
         self.pantographs = Some(w);
     }
 
+    /// Open the Lights panel.
+    fn open_lights(&mut self) {
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then change its lights.".into()
+            } else {
+                "Open a model first, then change its lights.".into()
+            };
+            return;
+        };
+        let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) else {
+            self.status =
+                "This model can't be read, or isn't in a mod, so its lights can't be changed."
+                    .into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Copy to edit), then change the copy.".into();
+            return;
+        }
+        crashlog::action(format!("lights panel: {}", m.file.display()));
+        let w = LightsWindow::new(&self.ws, m.file.clone(), at.clone(), mdl);
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.close_places();
+        self.close_fbx();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        self.lights = Some(w);
+    }
+
+    fn close_lights(&mut self) {
+        if self.lights.take().is_some() {
+            self.viewport.set_lights(None);
+            self.viewport.set_extras(&[]);
+            self.viewport.splice = None;
+            self.viewport.splice_input = None;
+            self.viewport.picking = false;
+            self.viewport.picked = None;
+        }
+    }
+
+    fn lights_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.lights.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_lights();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            LightEvent::None => {}
+            LightEvent::Close => self.close_lights(),
+            LightEvent::Saved(done) => {
+                crashlog::action(format!("lights: {}", done.message));
+                self.viewport.set_lights(None);
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                // Its node numbers are out of date.
+                self.model_edit = None;
+                self.validate();
+            }
+        }
+    }
+
     fn close_pantographs(&mut self) {
+        // Whatever closes that panel is about to take this one's place too.
+        self.close_lights();
         if self.pantographs.take().is_some() {
             self.viewport.set_well_preview(None);
             self.viewport.set_extras(&[]);
@@ -4831,6 +4923,7 @@ impl eframe::App for App {
             self.places_panel(ui);
             self.fbx_panel(ui);
             self.pantograph_panel(ui);
+            self.lights_panel(ui);
             self.parts_panel(ui);
             self.splice_panel(ui);
             self.materials_panel(ui);

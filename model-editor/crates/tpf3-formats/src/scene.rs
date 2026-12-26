@@ -264,8 +264,11 @@ pub enum LightShape {
     /// A cone along the light's local +X.
     Spot,
     Point,
-    /// `CYLINDRICAL`, `CHEAP_CYLINDRICAL` and `PARALLEL`: drawn as a point with
-    /// the same reach, which is close enough for judging brightness.
+    /// `CYLINDRICAL` and `CHEAP_CYLINDRICAL`: out from a line along the light's local
+    /// X, `length` long. The docs don't name the axis; a cone goes along X too.
+    Tube,
+    /// `PARALLEL`: drawn as a point with the same reach, which is close enough for
+    /// judging brightness.
     Other,
 }
 
@@ -282,6 +285,8 @@ pub struct LightSource {
     pub strength: f32,
     /// Reach in metres (`radius`, or `length` for cylinders).
     pub radius: f32,
+    /// Of a tube, in metres.
+    pub length: f32,
     /// Spot cone half-angles in degrees: full strength inside `angle_min`,
     /// fading to nothing at `angle_max`.
     pub angle_min: f32,
@@ -608,6 +613,7 @@ fn read_lights_labels(mdl: &Mdl, nodes: &[SceneNode]) -> (Vec<LightSource>, Vec<
             let shape = match l.get_str("type").unwrap_or("POINT") {
                 "SPOT" => LightShape::Spot,
                 "POINT" => LightShape::Point,
+                "CYLINDRICAL" | "CHEAP_CYLINDRICAL" => LightShape::Tube,
                 _ => LightShape::Other,
             };
             let color = rgb(l.get_table("color"), [1.0; 3]);
@@ -642,6 +648,7 @@ fn read_lights_labels(mdl: &Mdl, nodes: &[SceneNode]) -> (Vec<LightSource>, Vec<
                 color,
                 strength: l.get_number("strength").unwrap_or(1.0) as f32,
                 radius: radius.max(0.1),
+                length: l.get_number("length").unwrap_or(0.0) as f32,
                 angle_min: (l.get_number("angleMin").unwrap_or(0.0) as f32).min(amax),
                 angle_max: amax.clamp(1.0, 89.0),
                 interior_only,

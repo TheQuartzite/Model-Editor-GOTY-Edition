@@ -32,6 +32,11 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · Labels and seats · Place them in the 3D view.** Add, move, turn, copy and remove labels, passenger and driver seats and entry points. Tools menu, Ctrl+Shift+N.
 - **New · Labels and seats · Rows of seats, doors.** Fills a coach with rows of seats at once, and puts an entry point at each door.
 - **Changed · 3D preview · Label numbers.** Click a label's number to change that label in Labels and seats. It used to open All values.
+- **New · Lights · Add a light on its own.** Headlight, marker light or taillight, placed by a click on the model, with copies for the other side and the other end.
+- **New · Lights · Halogen, LED matrix or plain.** Choose the lamp's look, shape, size, colour and number of LEDs, with or without a lens and housing.
+- **New · Lights · Change the ones it has.** Click a light to move it, turn it, give it another look, or set its beam, colour, and when it's lit.
+- **New · Lights · Light the inside.** Saloon and cab lights that stay inside, and a list to set which materials of the mod they reach.
+- **New · Lights · See them before you save.** The 3D view shows lamps, beams and what they shine on, by day or at night.
 
 ## 7.1.0 (2026-12-25)
 

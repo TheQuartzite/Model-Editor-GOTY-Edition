@@ -22,6 +22,7 @@ mod hub;
 mod icons;
 mod label_marks;
 mod labels;
+mod lights_window;
 mod material_window;
 mod mod_details;
 mod model_details;

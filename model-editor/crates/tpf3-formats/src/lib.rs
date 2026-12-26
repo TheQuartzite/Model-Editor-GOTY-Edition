@@ -32,6 +32,7 @@
 //! - [`material`]: the material types, changing a material's type, and new materials.
 //! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
+//! - [`lights`]: the lights of a model: new ones, the ones it has, and its inside.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
 //! - [`places`]: labels, seats and entrances: reading, moving, adding and saving them.
 //! - [`rise`]: making a pantograph fold and rise to the overhead wire.
@@ -54,6 +55,7 @@ pub mod export;
 pub mod fbx;
 pub mod fileops;
 pub mod lamps;
+pub mod lights;
 pub mod livery;
 pub mod lua;
 pub mod material;

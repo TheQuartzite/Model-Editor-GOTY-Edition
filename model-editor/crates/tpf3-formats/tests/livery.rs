@@ -263,6 +263,23 @@ fn repaint_from_another_mod_writes_a_valid_mod() {
     );
     assert!(!kinds.iter().any(|(n, _)| n == "modinfo.json"));
     assert!(out2.notes.iter().any(|n| n.contains(".tga")));
+    assert_eq!(out2.textures.len(), 1);
+    assert!(out2.textures[0]
+        .1
+        .ends_with("mat/tex/city_blue_body_alb.tga"));
+
+    // With no texture, only the model is copied, and it uses the original's materials.
+    let spec3 = LiverySpec {
+        file_stem: "city_plain".into(),
+        textures: vec![],
+        ..spec2
+    };
+    let out3 = plan_livery(&ws, &src, &spec3).unwrap();
+    let new: Vec<_> = (out3.plan.preview().into_iter())
+        .filter(|c| c.kind == ChangeKind::New)
+        .collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].path.ends_with("vehicle/bus/city/city_plain.mdl"));
 }
 
 #[test]

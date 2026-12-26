@@ -170,7 +170,7 @@ impl Cmd {
     /// names are short.
     fn also(self) -> &'static str {
         match self {
-            Cmd::LiveryWizard => "repaint a vehicle",
+            Cmd::LiveryWizard => "repaint copy a vehicle from the base game new livery",
             Cmd::Decals => {
                 "put images on the model nameplate plaque badge insignia raised letters text"
             }
@@ -234,7 +234,9 @@ impl Cmd {
             Cmd::StagingAreas => {
                 "Compare your staging area with the game's, and update either one."
             }
-            Cmd::LiveryWizard => "Repaint a vehicle, step by step, as a new mod.",
+            Cmd::LiveryWizard => {
+                "Copy a vehicle into a mod of yours, with its textures ready to repaint."
+            }
             Cmd::Dependencies => "List the other mods this mod needs.",
             Cmd::ExportMod => "Save a copy of the mod without other mods' files.",
             Cmd::Validate => "Check the mod for problems.",

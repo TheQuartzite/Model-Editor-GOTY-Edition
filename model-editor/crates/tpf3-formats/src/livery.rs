@@ -64,6 +64,7 @@ pub struct LiverySpec {
     pub file_stem: String,
     pub year_from: Option<u32>,
     pub year_to: Option<u32>,
+    /// With none, only the model is copied, and it looks like the original.
     pub textures: Vec<TextureChoice>,
 }
 
@@ -72,7 +73,9 @@ pub struct LiveryPlan {
     pub plan: WritePlan,
     /// Content path of the new model inside the repaint mod.
     pub new_model: String,
-    /// Plain-language notes for the user (what was done, what's left).
+    /// Each choice, and the texture file in the repaint mod made for it.
+    pub textures: Vec<(TextureChoice, PathBuf)>,
+    /// Plain-language notes on what didn't go as asked, or may not work.
     pub notes: Vec<String>,
 }
 
@@ -80,7 +83,6 @@ pub struct LiveryPlan {
 pub enum LiveryError {
     BadStem(String),
     BadModId(String),
-    NothingToChange,
     NotFound(String),
     Unreadable(String, String),
     TextureType(PathBuf),
@@ -93,7 +95,6 @@ impl fmt::Display for LiveryError {
         match self {
             LiveryError::BadStem(s) => write!(f, "file name '{s}' may only use a-z, 0-9 and _"),
             LiveryError::BadModId(s) => write!(f, "mod id '{s}' may only use a-z, 0-9 and _"),
-            LiveryError::NothingToChange => write!(f, "pick at least one new texture"),
             LiveryError::NotFound(s) => write!(f, "can't find {s}"),
             LiveryError::Unreadable(s, why) => write!(f, "can't read {s}: {why}"),
             LiveryError::TextureType(p) => {
@@ -205,9 +206,6 @@ pub fn plan_livery(
     if !is_stem(&spec.file_stem) {
         return Err(LiveryError::BadStem(spec.file_stem.clone()));
     }
-    if spec.textures.is_empty() {
-        return Err(LiveryError::NothingToChange);
-    }
     for t in &spec.textures {
         let ext = t
             .file
@@ -266,7 +264,6 @@ pub fn plan_livery(
 
     // Rewrite the model.
     let mut edits = Edits::new();
-    let mut rebased = 0;
     for (s, span) in mdl.file.all_strings() {
         if !MODEL_RELATIVE_EXTS.iter().any(|e| s.ends_with(e)) {
             continue;
@@ -285,7 +282,6 @@ pub fn plan_livery(
                 .unwrap_or_else(|_| s.to_string());
             if new != s {
                 edits.replace_string(span, &new);
-                rebased += 1;
             }
         }
     }
@@ -353,7 +349,9 @@ pub fn plan_livery(
                 let bytes = fs::read(&c.file).map_err(|e| {
                     LiveryError::Unreadable(c.file.display().to_string(), e.to_string())
                 })?;
-                result.plan.add(content_out.join(&tex_content), bytes);
+                let out = content_out.join(&tex_content);
+                result.textures.push(((*c).clone(), out.clone()));
+                result.plan.add(out, bytes);
                 edits.replace_string(t.span, &tex_rel);
                 if ext == "tga" {
                     result.notes.push(format!(
@@ -471,16 +469,6 @@ pub fn plan_livery(
         }
     }
 
-    result.notes.insert(
-        0,
-        format!(
-            "New model {new_model}: {} material(s) repainted, {rebased} path(s) pointed back at the original.",
-            new_mtl_for.len()
-        ),
-    );
-    result.notes.push(
-        "The icons aren't made here. Once the files are written, press Screenshot to make them in the Icon Maker.".into(),
-    );
     result.new_model = new_model;
     Ok(result)
 }

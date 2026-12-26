@@ -66,7 +66,7 @@ To run without Flatpak: `cargo run --release -p tpf3-model-editor`.
 Download `Modular-Creation-Engine.exe` from the Releases page and run it; see the
 [main README](../README.md#download) for the first start. Differences from Linux:
 
-- Settings are in `%APPDATA%\tpf3-model-editor`; crash logs, backups, autosaves and
+- Settings are in `%APPDATA%\tpf3-model-editor`; crash logs, backups and
   unpacked game archives in `%LOCALAPPDATA%\tpf3-model-editor`.
 - The game is found in every Steam library, and where GOG and Epic install by default.
 - For **Art app command** in Settings, **Browse…** picks the program, e.g. `Malen.org.exe`.
@@ -135,17 +135,22 @@ error.
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
 
-1. **Vehicle.** Pick a vehicle from the base game or any installed mod, with search,
-   or browse for a `.mdl`.
-2. **Name.** The in-game name, file name (filled in for you), optional years, your
-   name, and the repaint mod's folder. A new mod gets a mod id and name. Picking an
-   existing repaint mod adds the livery to it.
-3. **Textures.** Every material the vehicle uses, with each texture in plain words
-   (Base colour, Normal, Metal / gloss / AO, Recolour mask). Pick new `.dds`/`.tga`
-   files for the maps you want to change. Everything else keeps using the original.
-4. **Review.** Every file that will be written, marked new / replace / same, with
-   notes. Nothing is written until you press **Write files**. Replacing an existing
-   file needs a tick, and the old copy goes to the backups folder.
+A panel beside the 3D view makes a new livery of the open vehicle. It's also the way to
+get a vehicle from the base game into a mod of your own, for decals or new parts.
+
+1. **Vehicle.** The one that's open. **Change…** finds another in the base game or any
+   installed mod, with search, or opens an `.mdl` file.
+2. **Tick what to repaint.** A ticked material gets a copy of its base colour in your mod,
+   ready to paint over. If you have a painted `.dds` or `.tga` already, choose **Use a
+   file…** instead. *Other textures* has the rest, such as the normal map. Everything
+   else keeps using the original. With nothing ticked, only the model is copied.
+3. **Name it.** Type the livery's name. The mod's name, its id and the file names follow
+   from it until you change them (*More* has those and the years). It goes in a new mod in
+   your staging area, or in a mod you choose at **Add to**.
+
+**Create livery** writes the files, opens the new model, validates the mod, and opens the
+copied textures in your art app if that box is ticked. A file that exists already is only
+replaced once you tick it, and the old one goes to the backups folder.
 
 It writes:
 
@@ -154,19 +159,16 @@ It writes:
   the new name; and any new years;
 - a copy of each repainted `.mtl`, with untouched maps pointing at the original and
   the new ones at your textures (`tex/<file>_<material>_alb.dds` and so on);
-- your textures, copied into the mod;
+- those textures;
 - `mod.json` with a dependency on the original mod (merged if the mod exists);
 - `_metadata/modinfo.json` crediting you as creator and the original author as
   `BASED_ON` (only for a new mod).
 
-Afterwards the new model opens and the mod is validated. Press **Screenshot** to make
-its in-game icons (see [Icon Maker](#icon-maker-in-game-icons)).
+Press **Screenshot** to make the vehicle's in-game icons (see
+[Icon Maker](#icon-maker-in-game-icons)). `tpf3-model-editor --wizard` opens the panel
+directly.
 
-The wizard's form is autosaved every few seconds. If the editor closes or crashes,
-the next start offers to resume it. `tpf3-model-editor --wizard` opens it directly.
-
-![Livery Wizard, textures step](docs/screenshots/livery-wizard-textures.png)
-![Livery Wizard, review step](docs/screenshots/livery-wizard-review.png)
+![Livery Wizard](docs/screenshots/livery-wizard.png)
 
 ## Mods from the Mod Hub (mod.io)
 

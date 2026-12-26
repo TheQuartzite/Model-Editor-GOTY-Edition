@@ -9,7 +9,7 @@ use tpf3_formats::anim::{parse_ani, AnimSource, Track};
 use tpf3_formats::fileops;
 use tpf3_formats::mdl::{mat_mul, Mdl, IDENTITY};
 use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
-use tpf3_formats::parts::leaf;
+use tpf3_formats::parts::{apply, leaf};
 use tpf3_formats::path::{Resolved, Scope};
 use tpf3_formats::rise::{self, script, Bone, Kind, Spec, State, Survey, When};
 use tpf3_formats::scene::{self, ModelLocation};
@@ -756,16 +756,18 @@ fn only_the_head_stays_level_when_the_body_leans() {
             assert!(!tilt::pantographs_lean(m));
             assert!(matches!(tilt::now(m), tilt::Now::Ours { .. }));
             let f = found[0].follow(how.height, most);
-            // As far as the wire is from the middle of the head, and still on it.
-            assert!(f.lift > 0.03 && f.across(most).abs() < 0.76, "{f:?}");
-            assert!(f.across(most) * most < 0.0);
+            assert!(f.lift > 0.03 && f.lift < 0.12, "{f:?}");
             let up = tilt::upright(m).unwrap();
             for lod in 0..3 {
                 let rest = playing(&s, m, lod, &[]);
-                for (a, b) in playing(&s, &rigged, lod, &[]).iter().zip(
-                    rest.iter()
-                        .filter(|n| !n.0.starts_with("tilt") && !n.0.ends_with("_level")),
-                ) {
+                for (a, b) in playing(&s, &rigged, lod, &[])
+                    .iter()
+                    .zip(rest.iter().filter(|n| {
+                        !n.0.starts_with("tilt")
+                            && !n.0.ends_with("_level")
+                            && !n.0.ends_with("_swing")
+                    }))
+                {
                     assert_eq!(a.0, b.0);
                     alike(&a.1, &b.1, 1e-5, &a.0);
                 }
@@ -794,16 +796,37 @@ fn only_the_head_stays_level_when_the_body_leans() {
                         let moved = change(&was.1, &now.1);
                         let what = format!("{} at {t} in LOD {lod}, moves: {moves}", now.0);
                         if now.0.ends_with("_level") && scripted {
-                            // Level, at the same height, and only moved to the side.
-                            let mut want = IDENTITY;
-                            want[13] = f.across(part);
-                            alike(&moved, &want, 2e-3, &what);
+                            // It doesn't move at all, however the body leans.
+                            alike(&moved, &IDENTITY, 2e-3, &what);
+                        } else if now.0.ends_with("_upper") && scripted {
+                            // The arms still meet the head over the middle of the track.
+                            let l = spec.linkage.moved_to(spec.high).unwrap();
+                            let end = [l.head[0], 0.0, l.head[1]];
+                            let at = apply(&moved, end);
+                            let off = (0..3).map(|k| (at[k] - end[k]).abs());
+                            assert!(
+                                off.fold(0.0, f64::max) < 0.01,
+                                "{what}: {at:?} isn't {end:?}"
+                            );
+                        } else if now.0.ends_with("_lower") && scripted {
+                            // And they stay on the foot they stand on.
+                            let foot = [spec.linkage.hinge[0], 0.0, spec.linkage.hinge[1]];
+                            let (at, want) = (apply(&moved, foot), apply(&body, foot));
+                            let off = (0..3).map(|k| (at[k] - want[k]).abs());
+                            assert!(
+                                off.fold(0.0, f64::max) < 5e-3,
+                                "{what}: {at:?} isn't {want:?}"
+                            );
                         } else if now.0 == "body"
                             || now.0.starts_with("panto") && !now.0.contains('_')
                         {
                             alike(&moved, &body, 1e-4, &what);
                         }
-                        if now.0.starts_with("panto") && !now.0.ends_with("_head") && scripted {
+                        if now.0.starts_with("panto")
+                            && !now.0.ends_with("_head")
+                            && !now.0.ends_with("_swing")
+                            && scripted
+                        {
                             alike(&moved, &shown[i], 2e-3, &format!("{what} in the preview"));
                         }
                     }
@@ -827,7 +850,7 @@ fn only_the_head_stays_level_when_the_body_leans() {
         check(&again, &how, 6.5);
         let gone = write(tilt::remove(&s.ws, &loc, &again).unwrap(), &again);
         assert_eq!(tilt::now(&gone), tilt::Now::Upright);
-        for word in ["_level", "Lift", "tilt"] {
+        for word in ["_level", "_swing", "Lift", "tilt"] {
             assert!(!gone.file.src.contains(word), "{word}: {}", gone.file.src);
         }
         assert!((top(&s, &gone, 0, None, "head") - spec.high).abs() < 0.003);

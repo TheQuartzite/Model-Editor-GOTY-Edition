@@ -319,13 +319,16 @@ impl Cmd {
         &[Cmd::PortMod, Cmd::ImportFbx, Cmd::CopyFile, Cmd::RenameFile],
     ];
 
-    /// The Help menu's commands, before what belongs to the desktop.
-    pub const HELP: &'static [Cmd] = &[
-        Cmd::Changes,
-        Cmd::Tour,
-        Cmd::Welcome,
-        Cmd::ReportBug,
-        Cmd::OpenCrashLogs,
+    /// The Help menu's commands, group by group, before what belongs to the desktop.
+    pub const HELP: &'static [&'static [Cmd]] = &[
+        &[Cmd::Settings],
+        &[
+            Cmd::Changes,
+            Cmd::Tour,
+            Cmd::Welcome,
+            Cmd::ReportBug,
+            Cmd::OpenCrashLogs,
+        ],
     ];
 
     /// The name CHANGELOG.md lists it under.
@@ -346,7 +349,7 @@ impl Cmd {
             "File"
         } else if within(Self::TOOLS) {
             "Tools"
-        } else if Self::HELP.contains(&self) {
+        } else if within(Self::HELP) {
             "Help"
         } else {
             "View"
@@ -354,8 +357,7 @@ impl Cmd {
         format!("{menu} › {}", self.label().trim_end_matches('…'))
     }
 
-    /// The Tools menu: painting, changing the model, finishing the mod, and the
-    /// editor itself.
+    /// The Tools menu: painting, changing the model and finishing the mod.
     pub const TOOLS: &'static [&'static [Cmd]] = &[
         &[Cmd::LiveryWizard, Cmd::Decals, Cmd::OpenInArtApp],
         &[
@@ -377,7 +379,6 @@ impl Cmd {
             Cmd::StagingAreas,
             Cmd::ExportMod,
         ],
-        &[Cmd::Settings],
     ];
 
     pub fn default_shortcut(self) -> &'static str {

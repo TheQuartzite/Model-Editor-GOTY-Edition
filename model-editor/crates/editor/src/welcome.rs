@@ -74,7 +74,7 @@ pub const TOUR: &[Stop] = &[
     Stop {
         part: "menus",
         title: "Menus",
-        text: "File: open, copy and rename models, and copy mods from the Mod Hub. Tools: repaint a vehicle, change its parts, and name, check and export the mod. Help: this tour.",
+        text: "File: open, copy and rename models, and copy mods from the Mod Hub. Tools: repaint a vehicle, change its parts, and name, check and export the mod. Help: Settings, what changed in each version, and this tour.",
     },
     Stop {
         part: "find",

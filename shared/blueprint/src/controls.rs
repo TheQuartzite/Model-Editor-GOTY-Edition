@@ -11,7 +11,8 @@ use egui::{
 };
 
 use crate::{
-    button, button_ex, ease_out, motion, motion::LIT, p, parallelogram, semibold, Kind, Motion,
+    button, button_ex, ease_out, motion, motion::LIT, p, parallelogram, semibold, slant_button,
+    Kind, Motion,
 };
 
 const STRIP: Color32 = Color32::from_rgb(0x19, 0x2B, 0x47);
@@ -44,6 +45,8 @@ enum Size {
     Small,
     /// As wide as the space it is in.
     Wide,
+    /// Of a width set by the row it is in.
+    Cell(f32),
 }
 
 /// The buttons drawn so far in the strip being laid out.
@@ -52,6 +55,108 @@ struct Strip(Vec<(Rect, Kind, bool)>);
 
 fn strip_id() -> Id {
     Id::unique("blueprint-button-strip")
+}
+
+/// Buttons of one size in `per_row` columns that fill the width, or in fewer
+/// columns where the names wouldn't fit. Each is its name and what it says when
+/// pointed at. Returns the one that was clicked.
+pub fn button_grid(ui: &mut Ui, per_row: usize, buttons: &[(&str, &str)]) -> Option<usize> {
+    let font = TextStyle::Button.resolve(ui.style());
+    let widest = buttons
+        .iter()
+        .map(|(name, _)| text_width(ui, name, &font))
+        .fold(0.0, f32::max);
+    let width = ui.available_width();
+    let fit = (width / (widest + 16.0)).floor() as usize;
+    let columns = fit.clamp(1, per_row.max(1));
+    let cell = (width / columns as f32).floor();
+    let mut clicked = None;
+    let gap = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for (row, chunk) in buttons.chunks(columns).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            button_group(ui, |ui| {
+                for (i, (name, about)) in chunk.iter().enumerate() {
+                    let text = RichText::new(*name);
+                    let r = match motion(ui.ctx()) {
+                        Some(m) if !m.button_slant => {
+                            strip_button(ui, text, Kind::Normal, true, Size::Cell(cell))
+                        }
+                        _ => slant_button(ui, text, Kind::Normal, true, Some(cell)),
+                    };
+                    if r.on_hover_text(*about).clicked() {
+                        clicked = Some(row * columns + i);
+                    }
+                }
+            });
+        });
+    }
+    ui.spacing_mut().item_spacing = gap;
+    clicked
+}
+
+/// How wide `text` is on one line.
+pub fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+}
+
+/// `text` with its middle left out, so that it fits in `width`. Names of files
+/// often differ only at the end, which a cut there would hide.
+pub fn shorten(ui: &Ui, text: &str, font: &egui::FontId, width: f32) -> String {
+    shorten_by(text, |t| text_width(ui, t, font) <= width)
+}
+
+fn shorten_by(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if text.is_empty() || fits(text) {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |keep: usize| -> String {
+        let end = keep / 2;
+        let start = keep - end;
+        chars[..start]
+            .iter()
+            .chain(std::iter::once(&'…'))
+            .chain(&chars[chars.len() - end..])
+            .collect()
+    };
+    // The most characters that still fit.
+    let (mut fit, mut over) = (0, chars.len());
+    while over - fit > 1 {
+        let mid = (fit + over) / 2;
+        if fits(&cut(mid)) {
+            fit = mid;
+        } else {
+            over = mid;
+        }
+    }
+    cut(fit)
+}
+
+/// A line of text shortened in the middle if it is too long for the space. When
+/// pointed at it says the `full` text, if that isn't what the line shows.
+pub fn short_label(
+    ui: &mut Ui,
+    text: &str,
+    full: &str,
+    font: egui::FontId,
+    colour: Color32,
+) -> Response {
+    let shown = shorten(ui, text, &font, ui.available_width());
+    let cut = shown != full;
+    let r = ui.add(
+        egui::Label::new(RichText::new(shown).font(font).color(colour))
+            .wrap_mode(TextWrapMode::Extend),
+    );
+    if cut {
+        r.on_hover_text(full)
+    } else {
+        r
+    }
 }
 
 /// Joins the buttons that `add` draws into one strip.
@@ -154,6 +259,10 @@ fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Si
         Size::Wide => vec2(
             ui.available_width().max(galley.size().x + 28.0),
             (galley.size().y + 8.0).max(ui.spacing().interact_size.y + 8.0),
+        ),
+        Size::Cell(w) => vec2(
+            w,
+            (galley.size().y + 8.0).max(ui.spacing().interact_size.y + 2.0),
         ),
     };
     let sense = if enabled {
@@ -1180,6 +1289,17 @@ fn paint_box(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_text_loses_its_middle() {
+        let fits = |n: usize| move |t: &str| t.chars().count() <= n;
+        assert_eq!(shorten_by("short.mdl", fits(9)), "short.mdl");
+        assert_eq!(shorten_by("abcdefghij", fits(7)), "abc…hij");
+        assert_eq!(shorten_by("ééééèèèè", fits(4)), "éé…è");
+        // Never less than the dots, however little room there is.
+        assert_eq!(shorten_by("abc", |_| false), "…");
+        assert_eq!(shorten_by("", |_| false), "");
+    }
 
     /// Heights of the lift over `secs`, 60 times a second.
     fn ride(mut l: Lift, to: f32, secs: f32) -> Vec<Lift> {

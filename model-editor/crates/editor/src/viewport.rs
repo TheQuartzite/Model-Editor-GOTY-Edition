@@ -1143,8 +1143,8 @@ impl Viewport {
         self.auto_lod();
 
         // Toolbar.
-        ui.horizontal(|ui| {
-            ui.strong("3D preview");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "3D preview", true);
             if let Some(l) = &self.loaded {
                 let mut lod = self.lod;
                 let auto = self.view.auto_lod;
@@ -1725,7 +1725,7 @@ if theme::button(ui, "Frame")
             .as_ref()
             .is_none_or(|r| !r.lock().unwrap().is_es);
         ui.horizontal_wrapped(|ui| {
-            ui.label("View");
+            row_name(ui, "View", false);
             let before = self.view.clone();
             for m in ViewMode::ALL {
                 if m == ViewMode::Wire && !wire_ok {
@@ -1780,8 +1780,8 @@ if theme::button(ui, "Frame")
             .keys()
             .map(|k| (k.clone(), sc.animation_length(k)))
             .collect();
-        ui.horizontal(|ui| {
-            ui.label("Animation");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "Animation", false);
             let mut pick = self.anim.event.clone();
             let labels: Vec<String> = std::iter::once("None (at rest)".to_string())
                 .chain(
@@ -1804,26 +1804,24 @@ if theme::button(ui, "Frame")
                 self.anim.time = 0.0;
                 self.anim.playing = self.anim.event.is_some();
             }
-            ui.add_enabled_ui(self.anim.event.is_some(), |ui| {
-                let label = if self.anim.playing { "Pause" } else { "Play" };
-                if theme::button(ui, label).clicked() {
-                    if !self.anim.playing && self.anim.time >= len {
-                        self.anim.time = 0.0;
-                    }
-                    self.anim.playing = !self.anim.playing;
+            let picked = self.anim.event.is_some();
+            let label = if self.anim.playing { "Pause" } else { "Play" };
+            // Play, the slider and Loop stay on one line.
+            let slider = ui.spacing().slider_width + ui.spacing().interact_size.x;
+            keep_together(ui, slider + 150.0);
+            if theme::button_ex(ui, label, theme::Kind::Normal, picked).clicked() {
+                if !self.anim.playing && self.anim.time >= len {
+                    self.anim.time = 0.0;
                 }
-                if ui
-                    .add(
-                        egui::Slider::new(&mut self.anim.time, 0.0..=len.max(1.0))
-                            .suffix(" ms")
-                            .fixed_decimals(0),
-                    )
-                    .dragged()
-                {
-                    self.anim.playing = false;
-                }
-                ui.checkbox(&mut self.anim.looping, "Loop");
-            });
+                self.anim.playing = !self.anim.playing;
+            }
+            let slider = egui::Slider::new(&mut self.anim.time, 0.0..=len.max(1.0))
+                .suffix(" ms")
+                .fixed_decimals(0);
+            if ui.add_enabled(picked, slider).dragged() {
+                self.anim.playing = false;
+            }
+            ui.add_enabled(picked, egui::Checkbox::new(&mut self.anim.looping, "Loop"));
         });
     }
 
@@ -1865,8 +1863,8 @@ if theme::button(ui, "Frame")
         let kinds: Vec<String> = sc.labels.iter().map(|l| l.kind.clone()).collect();
         let count = sc.labels.len();
         let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.label("Labels");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "Labels", false);
             if let Some(n) = &self.labels_news {
                 theme::new_tag(ui).on_hover_ui(|ui| {
                     ui.set_max_width(320.0);
@@ -1884,17 +1882,19 @@ if theme::button(ui, "Frame")
                 .checkbox(&mut self.view.label_numbers, "Numbers")
                 .on_hover_text(NUMBERS_HINT)
                 .changed();
-            ui.add_enabled_ui(self.view.labels, |ui| {
-                for (kind, name, text) in self.view.label_texts.fields() {
-                    if kinds.iter().any(|k| k == kind) {
-                        ui.label(name).on_hover_text(kind);
-                        let r = ui.add(egui::TextEdit::singleline(text).desired_width(
-                            if kind == "LINE_NAME" { 50.0 } else { 120.0 },
-                        ));
-                        changed |= r.lost_focus();
-                    }
+            let shown = self.view.labels;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            for (kind, name, text) in self.view.label_texts.fields() {
+                if kinds.iter().any(|k| k == kind) {
+                    let wide = if kind == "LINE_NAME" { 50.0 } else { 120.0 };
+                    let named = theme::text_width(ui, name, &font);
+                    keep_together(ui, named + wide + 24.0);
+                    ui.add_enabled(shown, egui::Label::new(name))
+                        .on_hover_text(kind);
+                    let edit = egui::TextEdit::singleline(text).desired_width(wide);
+                    changed |= ui.add_enabled(shown, edit).lost_focus();
                 }
-            });
+            }
         })
         .response
         .on_hover_text(
@@ -1912,8 +1912,8 @@ if theme::button(ui, "Frame")
         if kinds.is_empty() && !interior {
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label("Lights");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "Lights", false);
             for (i, k) in LightKind::ALL.iter().enumerate() {
                 let shown = kinds.contains(k) || (*k == LightKind::Interior && interior);
                 if shown {
@@ -2471,6 +2471,27 @@ fn store_camera(lo: [f32; 3], hi: [f32; 3], aspect: f32) -> ([f32; 16], [f32; 3]
     crop[12] = -s * cx;
     crop[13] = -s * cy;
     (mul(&crop, &vp), eye)
+}
+
+/// The name in front of a row above the view, in a column of its own so that the
+/// rows line up.
+fn row_name(ui: &mut egui::Ui, name: &str, strong: bool) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let column = theme::text_width(ui, "3D preview", &font).ceil();
+    let gap = (column - theme::text_width(ui, name, &font)).max(0.0);
+    if strong {
+        ui.strong(name);
+    } else {
+        ui.label(name);
+    }
+    ui.add_space(gap);
+}
+
+/// In a row that wraps, moves to the next line unless `width` still fits on this one.
+fn keep_together(ui: &mut egui::Ui, width: f32) {
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
 }
 
 fn centered_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {

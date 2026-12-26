@@ -9,6 +9,11 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.3 (2026-12-27)
+
+- **Fixed · Tilt · Moving pantographs follow the lean in the game.** They stood swung to one side at all times. Open Tilt and save each model again to put it right.
+- **Changed · Tilt · Says when a saved pantograph needs an update.** The Tilt panel shows it for a model whose pantographs an earlier version set up.
+
 ## 7.1.2 (2026-12-26)
 
 - **Fixed · 3D preview · Less memory after opening models.** On Linux, memory a model needed while loading goes back to the system once it is shown. Before, the app kept it.

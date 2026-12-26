@@ -3483,6 +3483,7 @@ if theme::button(ui, "Report it…").clicked() {
             || self.pantographs.is_some()
             || self.materials.is_some()
             || self.tilt.is_some()
+            || self.places.is_some()
             || self.fbx.is_some()
             || self.viewport.decal_tool.is_some()
     }
@@ -3498,6 +3499,7 @@ if theme::button(ui, "Report it…").clicked() {
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_pantographs();
         self.materials = None;

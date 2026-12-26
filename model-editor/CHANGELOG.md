@@ -29,6 +29,9 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · Model Splicer · Copies and swapped bodyside.** Place a copy instead, or let the bodyside round a door or window change places with the one at the new place.
 - **Changed · Model Splicer · Grouped parts lists.** Parts are listed by kind, such as Doors or Interior, with one tick for each group. "Cut or copy" is now called "Cut".
 - **Fixed · Add or remove parts · Node numbers.** Seats and other details that name a part by its number stay with that part when parts are added or removed.
+- **New · Labels and seats · Place them in the 3D view.** Add, move, turn, copy and remove labels, passenger and driver seats and entry points. Tools menu, Ctrl+Shift+N.
+- **New · Labels and seats · Rows of seats, doors.** Fills a coach with rows of seats at once, and puts an entry point at each door.
+- **Changed · 3D preview · Label numbers.** Click a label's number to change that label in Labels and seats. It used to open All values.
 
 ## 7.1.0 (2026-12-25)
 

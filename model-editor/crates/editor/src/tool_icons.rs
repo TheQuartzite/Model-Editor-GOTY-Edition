@@ -15,6 +15,7 @@ pub enum ToolIcon {
     Well,
     Tilt,
     Pantograph,
+    Lamp,
     Camera,
     Page,
     Linked,
@@ -191,6 +192,22 @@ impl ToolIcon {
                 line(&[(2.0, 21.5), (20.0, 21.5)]);
                 line(&[(6.0, 21.5), (20.0, 14.0), (11.5, 5.0)]);
                 line(&[(1.5, 7.5), (4.5, 4.0), (18.5, 4.0), (21.5, 7.5)]);
+            }
+            ToolIcon::Lamp => {
+                // A headlight from the side, with its beam to the left.
+                outline(&[
+                    (12.0, 4.5),
+                    (15.5, 5.0),
+                    (19.0, 7.5),
+                    (20.5, 12.0),
+                    (19.0, 16.5),
+                    (15.5, 19.0),
+                    (12.0, 19.5),
+                    (13.5, 12.0),
+                ]);
+                line(&[(9.0, 6.0), (2.5, 8.0)]);
+                line(&[(10.0, 12.0), (2.5, 14.0)]);
+                line(&[(9.0, 18.0), (2.5, 20.0)]);
             }
             ToolIcon::Camera => {
                 outline(&[

@@ -1101,6 +1101,7 @@ puts bits of other models on it. Click things in the 3D view; hold Shift for sev
 Each light becomes a glowing disc on its lens (`msh/lamp_*.msh`, `mat/lamp_*.mtl`), and a
 headlight also gets a beam in `lightSourceList`. On trains, headlights and marker lights
 are lit at the leading end and taillights at the last end, whichever way the train runs.
+The Lights tool (below) changes them later, or adds one without a part.
 
 ![Setting up the lights of a light cluster](docs/screenshots/parts-lights.png)
 
@@ -1114,6 +1115,45 @@ and taking a fused piece out of another model.
 
 ![Removing headlights](docs/screenshots/parts-remove.png)
 ![Adding a part from another model](docs/screenshots/parts-add.png)
+
+### Lights
+
+**Tools → Lights…** (Ctrl+Shift+H, or `--lights`) adds lights to the open model, changes
+the ones it has, and lights its inside. The 3D view shows them while you work, with what
+they shine on; **Show it at night** darkens it.
+
+1. **Add a light, or choose one.** Headlight, marker light and taillight have a lamp to
+   place on the outside. Saloon light and cab light only light the inside. The list holds
+   the lights the model has; clicking one in the 3D view chooses it too.
+2. **Place it.** Click the model where it goes. The arrows move it, and a lamp slides over
+   the surface it's on. A new light can go on the other side and the other end as well,
+   with the events for that end of the train.
+3. **Its lamp.** *Halogen* is a bulb in a faceted reflector, *LED matrix* a grid of as many
+   points as you like, *Plain* an even glow. Round or square, in any size. The lens and
+   housing are a second part, which is there when the light is off.
+4. **The light it casts.** A beam, a ball or a tube, with its strength, reach, width and
+   direction, for everything outside or only the inside.
+5. **Colour and when it's lit.** By the end of the train and its direction, and on road
+   vehicles by braking and the indicators; in the dark, all day or between two hours.
+
+![A headlight with an LED matrix](docs/screenshots/lights.png)
+
+Interior lights shine only on materials whose `lightMask` has the interior bit (32).
+**What interior lights reach** lists the materials of the mod and sets that for each:
+*Outside*, *Inside* or *Both*. It changes the `.mtl`, so every model that uses it follows.
+
+**Save the lights** writes them into every LOD, with new files beside the model
+(`msh/lamp_*`, `mat/lamp_*`). The parts and materials the lamps had stay as they are.
+**Undo** in the status bar takes it all back.
+
+Good to know:
+
+- A lens that is part of a larger mesh isn't in the list. Put a new light over it, without
+  the housing.
+- TPF3's docs have no event for lights that come on when the doors open.
+- The docs don't say which way a tube lies. It's written along its local X, the way beams
+  point.
+- The strength in the 3D view is an estimate. Judge it in the game.
 
 ### Sound sets
 
@@ -1227,6 +1267,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Recess Cutter | Ctrl+Shift+W |
 | Tilt | Ctrl+Shift+K |
 | Pantographs | Ctrl+Shift+U |
+| Lights | Ctrl+Shift+H |
 | Sound sets | Ctrl+Shift+S |
 | Asset menus | Ctrl+Shift+A |
 | Validate | F5 |
@@ -1317,7 +1358,7 @@ model-editor/
   crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), sound sets (soundset.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), lights (lights.rs), sound sets (soundset.rs)
                         and sound files (audio.rs), asset menus (asset_menu.rs) and
                         copies with other lights (asset_lights.rs)
   crates/tpf3me/         command-line tool

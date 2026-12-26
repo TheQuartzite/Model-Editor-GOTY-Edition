@@ -24,6 +24,7 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 
 use crate::{surroundings, theme};
+use tpf3_formats::lights::{Aim, Shown, ShownFace};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::Mtl;
 use tpf3_formats::panwell::{DrawnPart, Well};
@@ -215,6 +216,8 @@ pub struct Viewport {
     /// has been used since.
     /// Shown instead of a playing animation.
     pub lean: Option<LeanPreview>,
+    /// The Lights panel's lights, shown instead of the model's own.
+    lit: Option<LitPreview>,
     pub labels_news: Option<theme::News>,
     pub labels_used: bool,
 }
@@ -268,6 +271,13 @@ pub struct WellPreview {
 pub struct LeanPreview {
     /// Per node of the shown LOD: where it goes from rest.
     pub nodes: Vec<[f32; 16]>,
+}
+
+/// The lights of the open Lights panel, with changes that aren't saved.
+pub struct LitPreview {
+    pub shown: Shown,
+    /// Materials by the path the model writes, and whether interior lights reach them.
+    pub inside: std::collections::HashMap<String, bool>,
 }
 
 /// Which part of the outline is being dragged.
@@ -496,6 +506,7 @@ impl Viewport {
             loads: 0,
             emitters: Vec::new(),
             lean: None,
+            lit: None,
             labels_news: None,
             labels_used: false,
         }
@@ -650,6 +661,39 @@ impl Viewport {
         self.intro_pending = false;
     }
 
+    /// How far the model is from a point along a direction, without the parts whose node
+    /// is called `skip` or starts with that and `_`.
+    pub fn depth_along(&self, from: [f64; 3], dir: [f64; 3], skip: Option<&str>) -> Option<f64> {
+        let sc = self.anim_scene.as_ref()?;
+        let (o, d) = (from.map(|v| v as f32), dir.map(|v| v as f32));
+        let skipped = |node: usize| {
+            let name = sc
+                .nodes
+                .get(node)
+                .map(|n| tpf3_formats::parts::leaf(&n.path));
+            let rest = name.zip(skip).and_then(|(n, s)| n.strip_prefix(s));
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('_'))
+        };
+        sc.parts
+            .iter()
+            .filter(|p| !self.hidden.contains(&p.mesh_path) && !skipped(p.node))
+            .filter_map(|p| nearest_hit(o, d, &p.positions))
+            .map(|(_, t)| f64::from(t))
+            .min_by(f64::total_cmp)
+    }
+
+    /// Turn the camera to look at something that faces `aim`, a little from one side.
+    pub fn look_along(&mut self, target: [f64; 3], aim: Aim, size: f64) {
+        self.camera = Some(Camera {
+            target: target.map(|v| v as f32),
+            yaw: (aim.turn as f32 + 25.0).to_radians(),
+            pitch: (aim.tilt as f32 + 12.0).to_radians().clamp(-1.5, 1.5),
+            distance: (size as f32 * 1.8).max(0.6),
+        });
+        self.intro = None;
+        self.intro_pending = false;
+    }
+
     /// Turn the camera to the front of the vehicle, a little to one side.
     pub fn look_at_front(&mut self) {
         let Some(l) = &self.loaded else { return };
@@ -662,6 +706,31 @@ impl Viewport {
         });
         self.intro = None;
         self.intro_pending = false;
+    }
+
+    /// Show these lights instead of the model's own, or (`None`) its own again.
+    pub fn set_lights(&mut self, lit: Option<LitPreview>) {
+        if lit.is_none() && self.lit.is_none() {
+            return;
+        }
+        self.lit = lit;
+        if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
+            let faces = self.lit.as_ref().map_or(&[][..], |l| &l.shown.faces);
+            if let Err(e) = r.lock().unwrap().set_lamps(gl, faces) {
+                crashlog::action(format!("3D preview: lights: {e}"));
+            }
+        }
+    }
+
+    /// Whether the scene is darkened.
+    pub fn night(&mut self) -> &mut bool {
+        &mut self.lights.night
+    }
+
+    /// The box round what's loaded.
+    pub fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        let sc = self.scene()?;
+        Some((sc.bb_min.map(f64::from), sc.bb_max.map(f64::from)))
     }
 
     /// Show a well in the loaded model, or (`None`) the model as it is.
@@ -1392,16 +1461,13 @@ if theme::button(ui, "Frame")
                 .map(|sc| view::overlay_lines(&self.view, sc, &self.emitters))
                 .unwrap_or_default();
             // Lights come on once the load animation has built the model.
-            let lamps = if self.view.light_projection && reveal.is_none() {
+            let project_lights = self.view.light_projection || self.lit.is_some();
+            let lamps = if project_lights && reveal.is_none() {
                 self.lamps(&lights, node_pose.as_deref())
             } else {
                 Vec::new()
             };
-            let ground = self.view.light_projection
-                && self
-                    .anim_scene
-                    .as_ref()
-                    .is_some_and(|sc| !sc.lights.is_empty());
+            let ground = project_lights && !self.sources().is_empty();
             let ground_size = self
                 .loaded
                 .as_ref()
@@ -1487,6 +1553,12 @@ if theme::button(ui, "Frame")
                 label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
+                inside: Arc::new(
+                    self.lit
+                        .as_ref()
+                        .map(|l| l.inside.clone())
+                        .unwrap_or_default(),
+                ),
                 ground: ground.then_some(ground_size),
                 reveal,
                 lights,
@@ -1840,6 +1912,15 @@ if theme::button(ui, "Frame")
         mul(&proj, &look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]))
     }
 
+    /// The light sources to show: the model's, or those of the Lights panel.
+    fn sources(&self) -> &[scene::LightSource] {
+        match (&self.lit, &self.anim_scene) {
+            (Some(l), _) => &l.shown.sources,
+            (None, Some(sc)) => &sc.lights,
+            (None, None) => &[],
+        }
+    }
+
     /// Which light switches this model has, and whether it has interior surfaces.
     fn has_lights(&self) -> (Vec<LightKind>, bool) {
         let Some(sc) = &self.anim_scene else {
@@ -1849,7 +1930,12 @@ if theme::button(ui, "Frame")
             .parts
             .iter()
             .filter_map(|p| p.light)
-            .chain(sc.lights.iter().map(|l| l.kind))
+            .chain(self.sources().iter().map(|l| l.kind))
+            .chain(
+                self.lit
+                    .iter()
+                    .flat_map(|l| l.shown.faces.iter().filter_map(|f| f.glows)),
+            )
             .collect();
         kinds.sort();
         kinds.dedup();
@@ -1923,11 +2009,9 @@ if theme::button(ui, "Frame")
             ui.separator();
             ui.checkbox(&mut self.lights.night, "Night")
                 .on_hover_text("Darken the scene so the lights stand out");
-            let any_sources = self
-                .anim_scene
-                .as_ref()
-                .is_some_and(|sc| !sc.lights.is_empty());
-            if any_sources
+            // The Lights panel always shows what its lights shine on.
+            if self.lit.is_none()
+                && !self.sources().is_empty()
                 && ui
                     .checkbox(&mut self.view.light_projection, "Light projection")
                     .on_hover_text("Let the model's light sources shine on it and the ground, to judge their strength")
@@ -1941,6 +2025,14 @@ if theme::button(ui, "Frame")
     /// Per node: where the playing animation has moved it from rest.
     fn current_node_pose(&self) -> Option<Vec<[f32; 16]>> {
         let sc = self.anim_scene.as_ref()?;
+        if let Some(l) = self.lit.as_ref().filter(|l| !l.shown.moved.is_empty()) {
+            let of = |n: &scene::SceneNode| {
+                let name = tpf3_formats::parts::leaf(&n.path);
+                let m = l.shown.moved.iter().find(|(k, _)| k == name);
+                m.map_or(IDENTITY_F32, |(_, m)| m.map(|v| v as f32))
+            };
+            return Some(sc.nodes.iter().map(of).collect());
+        }
         if let Some(l) = &self.lean {
             let of = |i| l.nodes.get(i).copied().unwrap_or(IDENTITY_F32);
             return Some((0..sc.nodes.len()).map(of).collect());
@@ -1952,16 +2044,13 @@ if theme::button(ui, "Frame")
     /// The light sources that are switched on, placed where the animation has
     /// them, brightest first.
     fn lamps(&self, sw: &LightSwitches, node_pose: Option<&[[f32; 16]]>) -> Vec<Lamp> {
-        let Some(sc) = &self.anim_scene else {
-            return Vec::new();
-        };
-        let mut out: Vec<Lamp> = sc
-            .lights
+        let mut out: Vec<Lamp> = self
+            .sources()
             .iter()
             .filter(|l| sw.is_on(l.kind))
             .filter_map(|l| {
                 let m = match (node_pose, l.node) {
-                    (Some(np), Some(n)) => mul(&np[n], &l.transf),
+                    (Some(np), Some(n)) if n < np.len() => mul(&np[n], &l.transf),
                     _ => l.transf,
                 };
                 let x = [m[0], m[1], m[2]];
@@ -1976,6 +2065,11 @@ if theme::button(ui, "Frame")
                     pos: [m[12], m[13], m[14]],
                     dir: x.map(|v| v / scale),
                     spot: l.shape == LightShape::Spot,
+                    half_length: if l.shape == LightShape::Tube {
+                        l.length * scale / 2.0
+                    } else {
+                        0.0
+                    },
                     color: l.color.map(|c| c * l.strength * scale.min(1.0)),
                     radius: l.radius * scale,
                     cos_outer: outer,
@@ -2120,6 +2214,7 @@ if theme::button(ui, "Frame")
         Frame {
             sun,
             lamps: Arc::new(Vec::new()),
+            inside: Default::default(),
             ground: None,
             reveal: None,
             ring: Default::default(),
@@ -2491,6 +2586,8 @@ struct Lamp {
     pos: [f32; 3],
     dir: [f32; 3],
     spot: bool,
+    /// Of a tube along `dir`; 0 for the others.
+    half_length: f32,
     /// Colour times strength.
     color: [f32; 3],
     radius: f32,
@@ -2522,6 +2619,8 @@ struct Frame {
     /// Unit vector towards the sun.
     sun: [f32; 3],
     lamps: Arc<Vec<Lamp>>,
+    /// Materials whose `lightMask` is being changed: whether interior lights reach them.
+    inside: Arc<std::collections::HashMap<String, bool>>,
     /// Half-size of the ground plane, when light pools should show on it.
     ground: Option<f32>,
     reveal: Option<Reveal>,
@@ -2629,6 +2728,8 @@ struct GpuExtra {
 pub struct Renderer {
     program: glow::Program,
     extras: Vec<GpuExtra>,
+    /// Faces of the Lights panel's lights.
+    lamp_parts: Vec<GpuPart>,
     labels: Vec<GpuLabel>,
     white: glow::Texture,
     /// What shiny surfaces reflect (see [`crate::surroundings`]).
@@ -2713,7 +2814,8 @@ uniform vec3 u_extra;
 uniform vec3 u_eye;
 uniform vec3 u_sun_dir;
 // Light sources: position + shape (0 spot, 1 point), direction + cos(outer),
-// colour * strength + reach, cos(inner) + interior-only + back-face-lit.
+// colour * strength + reach, cos(inner) + interior-only + back-face-lit + half the
+// length of a tube along the direction.
 uniform int u_nlamps;
 uniform vec4 u_lpos[16];
 uniform vec4 u_ldir[16];
@@ -2769,6 +2871,9 @@ vec3 lamps(vec3 p, vec3 n, Surface s, inout vec3 shine) {
     for (int i = 0; i < u_nlamps; i++) {
         if (u_lopt[i].y > 0.5 && u_interior < 0.5) continue;
         vec3 to_l = u_lpos[i].xyz - p;
+        // From the nearest point of a tube.
+        float along = clamp(-dot(to_l, u_ldir[i].xyz), -u_lopt[i].w, u_lopt[i].w);
+        to_l += u_ldir[i].xyz * along;
         float d = length(to_l);
         vec3 l = to_l / max(d, 0.0001);
         float f = clamp(1.0 - d / u_lcol[i].w, 0.0, 1.0);
@@ -2964,6 +3069,7 @@ impl Renderer {
             let mut r = Renderer {
                 program,
                 extras: Vec::new(),
+                lamp_parts: Vec::new(),
                 labels: Vec::new(),
                 white,
                 surroundings: None,
@@ -3168,7 +3274,7 @@ impl Renderer {
             }
         }
         unsafe {
-            for p in self.parts.drain(..) {
+            for p in self.parts.drain(..).chain(self.lamp_parts.drain(..)) {
                 gl.delete_vertex_array(p.vao);
                 gl.delete_buffer(p.vbo);
                 for (vao, vbo, _) in [p.normal_lines, p.tangent_lines].into_iter().flatten() {
@@ -3180,6 +3286,58 @@ impl Renderer {
                 gl.delete_texture(t);
             }
         }
+    }
+
+    /// Show the faces of these lights, instead of the ones before.
+    fn set_lamps(&mut self, gl: &glow::Context, faces: &[ShownFace]) -> Result<(), String> {
+        for p in self.lamp_parts.drain(..) {
+            unsafe {
+                gl.delete_vertex_array(p.vao);
+                gl.delete_buffer(p.vbo);
+            }
+        }
+        for f in faces.iter().filter(|f| f.shell.positions.len() >= 3) {
+            let key = PathBuf::from(format!("lamp {}", f.picture));
+            if !self.textures.contains_key(&key) {
+                let t = unsafe { upload_texture(gl, &f.image)? };
+                self.textures.insert(key.clone(), t);
+            }
+            let s = &f.shell;
+            let (vao, vbo) =
+                unsafe { make_vao(gl, &interleave(&s.positions, &s.normals, &s.uvs))? };
+            self.lamp_parts.push(GpuPart {
+                vao,
+                vbo,
+                vertices: s.positions.len() as i32,
+                texture: Some(key),
+                transparent: false,
+                cutout: false,
+                part: LAMP_PART,
+                light: f.glows,
+                interior: false,
+                mga: None,
+                normal: None,
+                gloss_in_alpha: false,
+                look: match f.glows {
+                    Some(_) => MaterialLook {
+                        emissive_color: f.color,
+                        ..Default::default()
+                    },
+                    None => MaterialLook {
+                        albedo_scale: f.color,
+                        ..Default::default()
+                    },
+                },
+                material_file: None,
+                cblend: None,
+                normal_lines: None,
+                tangent_lines: None,
+                mesh_path: String::new(),
+                material_path: None,
+                centre: s.positions[0],
+            });
+        }
+        Ok(())
     }
 
     fn set_extras(&mut self, gl: &glow::Context, extras: &[Extra]) -> Result<(), String> {
@@ -3559,7 +3717,7 @@ impl Renderer {
                         l.cos_inner,
                         b(l.interior_only),
                         b(l.back_face_lit),
-                        0.0,
+                        l.half_length,
                     ]);
                 }
                 gl.uniform_4_f32_slice(u("u_lpos[0]").as_ref(), &pos);
@@ -3658,6 +3816,7 @@ impl Renderer {
             }
 
             let shown = |p: &GpuPart| !f.hidden.contains(&p.mesh_path);
+            let all = || self.parts.iter().chain(&self.lamp_parts);
             let pose_of = |p: &GpuPart| {
                 f.pose
                     .as_ref()
@@ -3720,7 +3879,7 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
                 let a = if f.lights.night { 0.2 } else { 0.5 };
                 gl.uniform_4_f32(u("u_tint").as_ref(), 0.0, 0.0, 0.0, a);
-                for p in self.parts.iter().filter(|p| p.light.is_none() && shown(p)) {
+                for p in all().filter(|p| p.light.is_none() && shown(p)) {
                     let m = mul(&flatten, &pose_of(p));
                     gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
                     gl.bind_vertex_array(Some(p.vao));
@@ -3753,6 +3912,8 @@ impl Renderer {
                     .and_then(|t| self.textures.get(t))
                     .copied()
             };
+            // With real light sources inside, the plain interior light would drown them.
+            let sources_inside = f.lamps.iter().any(|l| l.interior_only);
             // `alpha` is (min, max) of the texture alpha drawn in this pass.
             let draw = |p: &GpuPart, alpha: (f32, f32)| {
                 let lit_up = match &f.highlight {
@@ -3771,6 +3932,12 @@ impl Renderer {
                     (false, false) => [0.75, 0.75, 0.75, 1.0],
                     (false, true) => [0.6, 0.65, 0.7, 1.0],
                 };
+                let interior = p
+                    .material_path
+                    .as_ref()
+                    .and_then(|m| f.inside.get(m))
+                    .copied()
+                    .unwrap_or(p.interior);
                 let mut lit = 1.0;
                 let mut extra = [0.0f32; 3];
                 if let Some(k) = p.light {
@@ -3783,7 +3950,7 @@ impl Renderer {
                     } else {
                         [0.12, 0.12, 0.13, 1.0]
                     };
-                } else if p.interior && f.lights.is_on(LightKind::Interior) {
+                } else if interior && !sources_inside && f.lights.is_on(LightKind::Interior) {
                     extra = if f.lights.night {
                         [0.85, 0.8, 0.65]
                     } else {
@@ -3791,7 +3958,7 @@ impl Renderer {
                     };
                 }
                 gl.uniform_1_f32(u("u_lit").as_ref(), lit);
-                gl.uniform_1_f32(u("u_interior").as_ref(), if p.interior { 1.0 } else { 0.0 });
+                gl.uniform_1_f32(u("u_interior").as_ref(), if interior { 1.0 } else { 0.0 });
                 gl.uniform_3_f32(u("u_extra").as_ref(), extra[0], extra[1], extra[2]);
                 gl.uniform_4_f32(u("u_tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
                 let mga = p.mga.as_ref().and_then(|t| self.textures.get(t)).copied();
@@ -3878,7 +4045,7 @@ impl Renderer {
             }
             gl.disable(glow::BLEND);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
-            for p in self.parts.iter().filter(|p| shown(p)) {
+            for p in all().filter(|p| shown(p)) {
                 let range = match (p.transparent, tex_of(p).is_some()) {
                     (true, true) => (0.98, 2.0),
                     _ if p.cutout && tex_of(p).is_some() => (0.5, 2.0),
@@ -4081,6 +4248,8 @@ const PLAIN_FINISH: [f32; 3] = [0.0, 0.5, 1.0];
 
 /// The part number of a well that isn't in the scene.
 const WELL_PART: usize = usize::MAX;
+/// The part number of a face that isn't in the scene.
+const LAMP_PART: usize = usize::MAX - 1;
 
 /// Where the outline's edge handles sit: -x, +x, -y, +y.
 fn well_handles(o: &WellOutline) -> [[f32; 3]; 4] {

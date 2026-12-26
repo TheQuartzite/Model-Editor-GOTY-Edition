@@ -27,6 +27,7 @@ pub enum Cmd {
     PanWell,
     Tilt,
     Pantographs,
+    Lights,
     Decals,
     Parts,
     Splice,
@@ -66,6 +67,7 @@ impl Cmd {
         Cmd::PanWell,
         Cmd::Tilt,
         Cmd::Pantographs,
+        Cmd::Lights,
         Cmd::ModelDetails,
         Cmd::SoundSets,
         Cmd::AssetMenus,
@@ -106,6 +108,7 @@ impl Cmd {
             Cmd::PanWell => "pan_well",
             Cmd::Tilt => "tilt",
             Cmd::Pantographs => "pantographs",
+            Cmd::Lights => "lights",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::Splice => "splice",
@@ -146,6 +149,7 @@ impl Cmd {
             Cmd::PanWell => "Recess Cutter…",
             Cmd::Tilt => "Tilt…",
             Cmd::Pantographs => "Pantographs…",
+            Cmd::Lights => "Lights…",
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
             Cmd::Splice => "Model Splicer…",
@@ -180,6 +184,7 @@ impl Cmd {
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
             Cmd::Tilt => "tilting train lean into curves",
+            Cmd::Lights => "headlight taillight marker lamp beam halogen led matrix interior saloon cab brightness emissive",
             Cmd::Pantographs => "raise lower fold overhead wire catenary animation",
             Cmd::MakeIcons => "in-game store list icons screenshot",
             Cmd::ModelDetails => "name years power capacity particles",
@@ -245,6 +250,7 @@ impl Cmd {
             Cmd::Pantographs => {
                 "Make a pantograph rise to the overhead wire and fold away without one."
             }
+            Cmd::Lights => "Add lights, change the ones it has, and light the cab and saloon.",
             Cmd::Decals => {
                 "Put an image on the model's surface, or a nameplate or badge with depth."
             }
@@ -284,6 +290,7 @@ impl Cmd {
             Cmd::PanWell => ToolIcon::Well,
             Cmd::Tilt => ToolIcon::Tilt,
             Cmd::Pantographs => ToolIcon::Pantograph,
+            Cmd::Lights => ToolIcon::Lamp,
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
             Cmd::SoundSets => ToolIcon::Speaker,
@@ -367,6 +374,7 @@ impl Cmd {
             Cmd::PanWell,
             Cmd::Tilt,
             Cmd::Pantographs,
+            Cmd::Lights,
         ],
         &[
             Cmd::ModDetails,
@@ -400,6 +408,7 @@ impl Cmd {
             Cmd::PanWell => "Ctrl+Shift+W",
             Cmd::Tilt => "Ctrl+Shift+K",
             Cmd::Pantographs => "Ctrl+Shift+U",
+            Cmd::Lights => "Ctrl+Shift+H",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::Splice => "Ctrl+Shift+X",

@@ -216,13 +216,15 @@ fn offered(recent: &[PathBuf], saved: &[Saved]) -> Vec<PathBuf> {
 }
 
 /// What a plate's outlines depend on besides the picture: its mirroring, which parts
-/// stand out and from what level, and the proportions. Not the size: they scale along.
-type ShapeKey = (bool, Raised, u32, i32);
+/// stand out and from what level, how closely they're followed, and the proportions.
+/// Not the size: they scale along.
+type ShapeKey = (bool, Raised, u32, u32, i32);
 
 fn shape_key(d: &Decal, p: &Plate) -> ShapeKey {
     let aspect = (d.width / d.height).ln() * 200.0;
     let level = (p.level * 1000.0).round() as u32;
-    (d.mirror, p.raised, level, aspect.round() as i32)
+    let fidelity = (p.fidelity * 100.0).round() as u32;
+    (d.mirror, p.raised, level, fidelity, aspect.round() as i32)
 }
 
 /// The model's triangles for one LOD, read in the background.
@@ -1179,7 +1181,7 @@ impl DecalTool {
             ui.add_space(8.0);
         }
         if let Some(p) = &mut d.plate {
-            plate_rows(ui, p, d.lettering.as_ref());
+            plate_rows(ui, p, d.lettering.as_ref(), e.verts.len() / 24);
             ui.add_space(8.0);
         }
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -1545,7 +1547,7 @@ fn lettering_rows(ui: &mut egui::Ui, l: &mut Lettering, plate: &mut Option<Plate
 }
 
 /// How deep a plate is, what stands out on it and what it's made of.
-fn plate_rows(ui: &mut egui::Ui, p: &mut Plate, lettering: Option<&Lettering>) {
+fn plate_rows(ui: &mut egui::Ui, p: &mut Plate, lettering: Option<&Lettering>, triangles: usize) {
     let alone = lettering.is_some_and(|l| l.outline == Outline::LettersOnly);
     if !alone {
         ui.strong("Stands out");
@@ -1601,6 +1603,19 @@ fn plate_rows(ui: &mut egui::Ui, p: &mut Plate, lettering: Option<&Lettering>) {
     if raised {
         finish("Raised parts", &mut p.raised_finish);
     }
+    let hint = "Lower it for fewer triangles: curves get coarser corners, letters stay readable.";
+    form_row(ui, "Fidelity", hint, |ui| {
+        let mut percent = (p.fidelity * 100.0).round();
+        let slider = egui::Slider::new(&mut percent, 0.0..=100.0)
+            .integer()
+            .suffix(" %");
+        if ui.add(slider).changed() {
+            p.fidelity = percent / 100.0;
+        }
+    });
+    form_row(ui, "", "", |ui| {
+        ui.weak(format!("{triangles} triangles"));
+    });
     ui.checkbox(&mut p.bend, "Bend with the bodyside")
         .on_hover_text("Off: the plate stays flat, and its edges reach back to the side where that curves away. On: it curves evenly along.");
 }

@@ -891,6 +891,9 @@ light parts stand out. **Stands out** switches that to the dark parts or to noth
   plate. **Metal** and **Shine** are set apart for the two.
 - The plate is flat and leans with the side. Where the side curves away, its edges reach
   back to it. **Bend with the bodyside** curves the plate evenly along instead.
+- **Fidelity** takes out triangles, with their number under it. Lower down, curves get
+  coarser corners, but strokes keep their width, so letters stay readable. At 100 % the
+  outlines are followed to about a pixel of the picture.
 - It's one piece on the part of the model that most of it lies on, so it isn't split
   over a door.
 - LODs after the first get a simpler plate without raised parts; its texture still shows
@@ -910,6 +913,8 @@ before 7.1.0 keep their old mesh until you save them again (**Change…**, then 
 the model**).
 
 ![The triangles of a nameplate and a plaque, before and after 7.1.0](docs/screenshots/decal-mesh.png)
+
+![A nameplate and a plaque at four settings of Fidelity](docs/screenshots/decal-fidelity.png)
 
 ![A nameplate with raised letters](docs/screenshots/nameplate.png)
 

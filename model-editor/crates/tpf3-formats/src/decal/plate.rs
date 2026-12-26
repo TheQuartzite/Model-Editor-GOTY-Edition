@@ -14,7 +14,7 @@ use super::art::Art;
 use super::geom::{
     add, cross, dot, near, scale, sub, unit, Cover, Frame, HeightMap, Piece, Tri, V3,
 };
-use super::layers::{self, Layers, NOTHING, PLATE, RAISED};
+use super::layers::{self, Effort, Layers, NOTHING, PLATE, RAISED};
 use super::Decal;
 
 /// Which parts of the picture stand out from the plate.
@@ -46,6 +46,8 @@ pub struct Plate {
     pub level: f32,
     /// Bend evenly with the surface instead of staying flat.
     pub bend: bool,
+    /// How closely the outlines are followed, 0 to 1: less takes fewer triangles.
+    pub fidelity: f32,
     pub plate_finish: Finish,
     pub raised_finish: Finish,
 }
@@ -58,6 +60,7 @@ impl Default for Plate {
             height: 0.006,
             level: 0.5,
             bend: false,
+            fidelity: 1.0,
             plate_finish: Finish {
                 metal: 0.0,
                 gloss: 0.5,
@@ -85,6 +88,11 @@ impl Plate {
             ..Default::default()
         }
     }
+
+    /// How many times further than at full fidelity an outline may be off.
+    fn coarseness(&self) -> f32 {
+        COARSEST.powf(1.0 - self.fidelity.clamp(0.0, 1.0))
+    }
 }
 
 type P2 = [f32; 2];
@@ -99,8 +107,7 @@ pub struct Shape {
     raised: Vec<Region>,
     /// Corners closer together than this (metres) aren't worth more triangles.
     fine: f32,
-    /// For the LODs after the first.
-    far: bool,
+    effort: Effort,
     /// About a pixel of the traced picture, for taking an edge's colour from
     /// just inside it.
     pixel: P2,
@@ -108,6 +115,8 @@ pub struct Shape {
 
 /// Longest side of the picture the outlines are traced from.
 const TRACE_SIDE: u32 = 1024;
+/// Outlines may be off by this many times more at the lowest fidelity.
+const COARSEST: f32 = 16.0;
 /// More corners than this in one plate and small details are smoothed over.
 const MAX_CORNERS: usize = 6000;
 
@@ -135,7 +144,7 @@ pub fn shapes(art: &Art, plate: &Plate, d: &Decal) -> [Shape; 2] {
     // Where the two run along each other they have to keep the same corners.
     let on_base = places(&outline);
     let on_raised = places(raised);
-    let near = {
+    let mut near = {
         let mut tolerance = fine;
         loop {
             let base = regions(&outline, size, tolerance, &on_raised);
@@ -146,21 +155,91 @@ pub fn shapes(art: &Art, plate: &Plate, d: &Decal) -> [Shape; 2] {
                     base,
                     raised,
                     fine: tolerance,
-                    far: false,
+                    effort: Effort::at(plate.fidelity),
                     pixel,
                 };
             }
             tolerance *= 1.5;
         }
     };
+    near.coarsen(plate.coarseness(), size);
+    // Never finer than close up.
+    let coarse = near.fine.max(fine * 5.0);
     let far = Shape {
-        base: regions(&outline, size, fine * 5.0, &Places::new()),
+        base: regions(&outline, size, coarse, &Places::new()),
         raised: vec![],
-        fine: fine * 5.0,
-        far: true,
+        fine: coarse,
+        effort: Effort::FAR,
         pixel,
     };
     [near, far]
+}
+
+impl Shape {
+    /// Follow the outlines less closely: off by up to `times` what they were traced
+    /// with, but never by so much that a letter's strokes run into each other.
+    fn coarsen(&mut self, times: f32, size: P2) {
+        if times <= 1.0 {
+            return;
+        }
+        let to = self.fine * times;
+        let limit = |r: &Region| to.min(stroke(r, size) * 0.4).max(self.fine);
+        // The plate goes along with the finest of what stands on it. That's also how
+        // closely both follow where they run along each other.
+        let regions = self.base.iter().chain(&self.raised);
+        let base = regions.map(limit).fold(to, f32::min);
+        let corners = |regions: &[Region]| {
+            let rings: Vec<_> = regions.iter().flatten().cloned().collect();
+            places(&rings)
+        };
+        let (on_base, on_raised) = (corners(&self.base), corners(&self.raised));
+        let raised: Vec<f32> = self.raised.iter().map(limit).collect();
+        for region in &mut self.base {
+            thin_out(region, size, base, base, &on_raised);
+        }
+        for (region, tolerance) in self.raised.iter_mut().zip(raised) {
+            thin_out(region, size, tolerance, base, &on_base);
+        }
+    }
+}
+
+/// How wide a region's strokes are, in metres.
+fn stroke(region: &Region, size: P2) -> f32 {
+    let inside: f32 = region.iter().map(|r| area(r)).sum::<f32>() * size[0] * size[1];
+    let around: f32 = (region.iter())
+        .flat_map(|r| r.iter().zip(r.iter().cycle().skip(1)))
+        .map(|(a, b)| ((b[0] - a[0]) * size[0]).hypot((b[1] - a[1]) * size[1]))
+        .sum();
+    2.0 * inside.max(0.0) / around.max(1e-9)
+}
+
+/// Leave out more corners of a region: those that move it by less than `tolerance`, or
+/// by less than `along` where it runs along `other`.
+fn thin_out(region: &mut Region, size: P2, tolerance: f32, along: f32, other: &Places) {
+    // Rounded and cut-off corners first become sharp ones, so that sides stay straight.
+    let blunt = tolerance.min(stroke(region, size) * 0.1);
+    for ring in region {
+        if !ring.iter().any(|p| other.contains(&p.map(f32::to_bits))) {
+            *ring = sharpen(std::mem::take(ring), size, blunt, true);
+        }
+        let line = Line::new(ring, size, other);
+        let keep = line.corners(|i| {
+            if line.shared_from(i) {
+                along
+            } else {
+                tolerance
+            }
+        });
+        let kept: Vec<P2> = ring
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .map(|(p, _)| *p)
+            .collect();
+        if kept.len() >= 3 {
+            *ring = kept;
+        }
+    }
 }
 
 /// Outlines of the parts of a `w` × `h` picture where `v` is 0.5 and up, with
@@ -343,70 +422,116 @@ fn regions(traced: &[Vec<P2>], size: P2, tolerance: f32, other: &Places) -> Vec<
     outers
 }
 
-/// Leave out the corners of a closed line that are nearly on it (Douglas-Peucker).
-/// The places where it starts and stops running along `other` stay.
-fn simplify(ring: &[P2], size: P2, tolerance: f32, other: &Places) -> Vec<P2> {
-    let m = |p: P2| [p[0] * size[0], p[1] * size[1]];
-    let far2 = |a: P2, b: P2| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
-    let n = ring.len();
-    let shared: Vec<bool> = ring
-        .iter()
-        .map(|p| other.contains(&p.map(f32::to_bits)))
-        .collect();
-    let mut ends: Vec<usize> = (0..n)
-        .filter(|i| shared[*i] && !(shared[(i + 1) % n] && shared[(i + n - 1) % n]))
-        .collect();
-    if ends.len() < 2 {
-        // Two corners far apart, so neither half starts out as a point. The same
-        // two wherever the line starts.
-        let place = |i: &usize| m(ring[*i]);
-        let least = |a: &usize, b: &usize| {
-            let (a, b) = (place(a), place(b));
-            a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
-        };
-        let furthest = |from: P2| {
-            (0..n)
-                .max_by(|a, b| {
-                    let by = far2(place(a), from).total_cmp(&far2(place(b), from));
-                    by.then(least(a, b))
-                })
-                .unwrap_or(0)
-        };
-        let first = (0..n).min_by(least).unwrap_or(0);
-        let a = furthest(m(ring[first]));
-        let b = furthest(m(ring[a]));
-        if a == b {
-            return Vec::new();
+/// A closed line in pieces, for leaving out corners.
+struct Line<'a> {
+    ring: &'a [P2],
+    size: P2,
+    /// Which corners are on another outline too.
+    shared: Vec<bool>,
+    /// The corners where pieces meet: where the line starts and stops running along
+    /// the other. None when it's hardly a line.
+    ends: Vec<usize>,
+}
+
+impl Line<'_> {
+    fn new<'a>(ring: &'a [P2], size: P2, other: &Places) -> Line<'a> {
+        let m = |p: P2| [p[0] * size[0], p[1] * size[1]];
+        let n = ring.len();
+        let shared: Vec<bool> = ring
+            .iter()
+            .map(|p| other.contains(&p.map(f32::to_bits)))
+            .collect();
+        let mut ends: Vec<usize> = (0..n)
+            .filter(|i| shared[*i] && !(shared[(i + 1) % n] && shared[(i + n - 1) % n]))
+            .collect();
+        if ends.len() < 2 {
+            // Two corners far apart, so neither half starts out as a point. The same
+            // two wherever the line starts.
+            let place = |i: &usize| m(ring[*i]);
+            let least = |a: &usize, b: &usize| {
+                let (a, b) = (place(a), place(b));
+                a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
+            };
+            let furthest = |from: P2| {
+                (0..n)
+                    .max_by(|a, b| {
+                        let by = far2(place(a), from).total_cmp(&far2(place(b), from));
+                        by.then(least(a, b))
+                    })
+                    .unwrap_or(0)
+            };
+            let first = (0..n).min_by(least).unwrap_or(0);
+            let a = furthest(m(ring[first]));
+            let b = furthest(m(ring[a]));
+            ends = if a == b {
+                Vec::new()
+            } else {
+                vec![a.min(b), a.max(b)]
+            };
         }
-        ends = vec![a.min(b), a.max(b)];
+        Line {
+            ring,
+            size,
+            shared,
+            ends,
+        }
     }
-    let mut keep = vec![false; n];
-    let mut todo = Vec::new();
-    for (k, i) in ends.iter().enumerate() {
-        keep[*i] = true;
-        todo.push(match ends.get(k + 1) {
-            Some(j) => (*i, *j),
-            None => (*i, ends[0] + n),
-        });
+
+    /// Whether the piece that starts at corner `i` runs along the other outline.
+    fn shared_from(&self, i: usize) -> bool {
+        self.shared[i] && self.shared[(i + 1) % self.ring.len()]
     }
-    while let Some((i, j)) = todo.pop() {
-        let (p, q) = (m(ring[i % n]), m(ring[j % n]));
-        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-        let len2 = (dx * dx + dy * dy).max(1e-18);
-        let mut worst = (tolerance * tolerance, None);
-        for k in i + 1..j {
-            let r = m(ring[k % n]);
-            let t = (((r[0] - p[0]) * dx + (r[1] - p[1]) * dy) / len2).clamp(0.0, 1.0);
-            let d = far2(r, [p[0] + t * dx, p[1] + t * dy]);
-            if d > worst.0 {
-                worst = (d, Some(k));
+
+    /// The corners to keep (Douglas-Peucker): without the others, the line is off by
+    /// less than `tolerance` of the corner its piece starts at.
+    fn corners(&self, tolerance: impl Fn(usize) -> f32) -> Vec<bool> {
+        let n = self.ring.len();
+        let m = |i: usize| [0, 1].map(|k| self.ring[i % n][k] * self.size[k]);
+        let mut keep = vec![false; n];
+        let mut todo = Vec::new();
+        for (k, i) in self.ends.iter().enumerate() {
+            keep[*i] = true;
+            let to = self.ends.get(k + 1).copied();
+            todo.push((*i, to.unwrap_or(self.ends[0] + n), tolerance(*i).powi(2)));
+        }
+        while let Some((i, j, most)) = todo.pop() {
+            let (p, q) = (m(i), m(j));
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let len2 = (dx * dx + dy * dy).max(1e-18);
+            let mut worst = (most, None);
+            for k in i + 1..j {
+                let r = m(k);
+                let t = (((r[0] - p[0]) * dx + (r[1] - p[1]) * dy) / len2).clamp(0.0, 1.0);
+                let d = far2(r, [p[0] + t * dx, p[1] + t * dy]);
+                if d > worst.0 {
+                    worst = (d, Some(k));
+                }
+            }
+            if let Some(k) = worst.1 {
+                keep[k % n] = true;
+                todo.extend([(i, k, most), (k, j, most)]);
             }
         }
-        if let Some(k) = worst.1 {
-            keep[k % n] = true;
-            todo.extend([(i, k), (k, j)]);
-        }
+        keep
     }
+}
+
+/// The square of how far apart two points are.
+fn far2(a: P2, b: P2) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+/// Leave out the corners of a traced line that are nearly on it, and tidy up what
+/// tracing does to corners and level sides. The places where it starts and stops
+/// running along `other` stay.
+fn simplify(ring: &[P2], size: P2, tolerance: f32, other: &Places) -> Vec<P2> {
+    let line = Line::new(ring, size, other);
+    if line.ends.is_empty() {
+        return Vec::new();
+    }
+    let n = ring.len();
+    let keep = line.corners(|_| tolerance);
+    let Line { shared, ends, .. } = line;
     if ends.iter().any(|i| shared[*i]) {
         let mut out = Vec::new();
         for (k, i) in ends.iter().enumerate() {
@@ -734,7 +859,7 @@ pub fn press(
         &rings(&shape.raised),
         fine,
         bed.span(frame),
-        shape.far,
+        shape.effort,
     )?;
     let mut out = Piece {
         node,
@@ -1212,6 +1337,52 @@ mod tests {
             .flat_map(|t| [0, 1, 2].map(|k| (t[k], t[(k + 1) % 3])))
             .filter(|(a, b)| back(a) && back(b));
         assert_eq!(open.count(), r.open);
+    }
+
+    #[test]
+    fn less_fidelity_takes_fewer_triangles() {
+        // A gold E and O, with a rim along the plate's edge.
+        let img = RgbaImage::from_fn(600, 300, |x, y| {
+            let edge = x.min(599 - x).min(y).min(299 - y);
+            let e = (80..240).contains(&x)
+                && (60..240).contains(&y)
+                && (x < 115 || !(95..205).contains(&y) || (133..168).contains(&y));
+            let o = (x as f32 - 430.0).hypot(y as f32 - 150.0);
+            Rgba(if edge < 15 || e || (55.0..90.0).contains(&o) {
+                [230, 190, 90, 255]
+            } else {
+                [120, 10, 10, 255]
+            })
+        });
+        let art = Art::new(img).unwrap();
+        let curve = |z: f32| -1.5 + 0.5 * (z - 1.5) * (z - 1.5);
+        for (bend, tris) in [(false, side(|_| -1.5)), (true, side(curve))] {
+            let mut last = usize::MAX;
+            let mut first = 0;
+            for fidelity in [1.0, 0.75, 0.5, 0.25, 0.0] {
+                let mut d = decal(bend);
+                let plate = d.plate.as_mut().unwrap();
+                plate.fidelity = fidelity;
+                let plate = plate.clone();
+                let [near, far] = shapes(&art, &plate, &d);
+                // Nothing gets lost: the rim, the E with its 12 corners, the O.
+                let rings: Vec<_> = near.raised.iter().map(Vec::len).collect();
+                assert_eq!(rings.iter().sum::<usize>(), 5, "{fidelity}: {rings:?}");
+                let e = near.raised.iter().filter(|r| r.len() == 1);
+                assert_eq!(e.map(|r| r[0].len()).collect::<Vec<_>>(), [12]);
+                assert!(far.fine >= near.fine);
+                let p = press(&tris, &d, &plate, &d.frames()[0], &near, &Cover::whole()).unwrap();
+                let r = check::report(&p);
+                assert_eq!((r.loose, r.crowded), (0, 0), "{fidelity}: {r:?}");
+                assert!(r.triangles < last, "{fidelity}: {r:?}");
+                last = r.triangles;
+                first = first.max(last);
+            }
+            assert!(last * 2 < first, "{first} to {last}");
+        }
+        // Plates saved before there was a choice stay as they were.
+        let old: Plate = serde_json::from_str(r#"{"thickness": 0.02}"#).unwrap();
+        assert_eq!(old.fidelity, 1.0);
     }
 
     #[test]

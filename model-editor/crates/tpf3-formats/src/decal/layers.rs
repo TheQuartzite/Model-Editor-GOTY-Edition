@@ -17,12 +17,35 @@ use spade::{
 type Net = ConstrainedDelaunayTriangulation<Point2<f64>>;
 pub(super) type D2 = [f64; 2];
 
-/// No corner sharper than this (degrees), where the outline allows: close up, and
-/// from further away.
-const SHARPEST: [f64; 2] = [8.0, 5.0];
-/// Sides are at most this part of the plate's length. Every step in a side also costs
-/// two triangles in its wall, so not many.
-const STEPS: f64 = 6.0;
+/// What a face without long and thin triangles is worth.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Effort {
+    /// No corner sharper than this (degrees), where the outline allows.
+    sharpest: f64,
+    /// Sides are at most this part of the plate's length. Every step in a side also
+    /// costs two triangles in its wall, so not many.
+    steps: f64,
+    /// How much longer a side may be on a bend than it takes to follow it well.
+    reach: f64,
+}
+
+impl Effort {
+    pub const FAR: Effort = Effort {
+        sharpest: 5.0,
+        steps: 1.0,
+        reach: 1.0,
+    };
+
+    /// Close up, for a fidelity from 0 to 1.
+    pub fn at(fidelity: f32) -> Effort {
+        let f = fidelity.clamp(0.0, 1.0) as f64;
+        Effort {
+            sharpest: 8.0 * f,
+            steps: (2.0 + 4.0 * f).round(),
+            reach: 2.0 - f,
+        }
+    }
+}
 
 /// What a triangle belongs to.
 pub(super) const NOTHING: u8 = 0;
@@ -40,14 +63,14 @@ type Border = (usize, usize, [u8; 2]);
 
 /// Cut up the inside of the closed lines `base` and `raised`. Details smaller
 /// than `fine` don't get more corners. `span` is how long a side may be.
-/// Seen from `far` away it gets by with fewer triangles.
 pub(super) fn cut(
     base: &[Vec<D2>],
     raised: &[Vec<D2>],
     fine: f64,
     span: Option<f64>,
-    far: bool,
+    effort: Effort,
 ) -> Option<Layers> {
+    let span = span.map(|s| s * effort.reach);
     let mut points = Vec::new();
     let mut sides = Vec::new();
     for ring in base.iter().chain(raised) {
@@ -121,7 +144,7 @@ pub(super) fn cut(
             let v = points.iter().map(|p| p[k]);
             v.clone().fold(f64::MIN, f64::max) - v.fold(f64::MAX, f64::min)
         };
-        let longest = range(0).max(range(1)) / if far { 1.0 } else { STEPS };
+        let longest = range(0).max(range(1)) / effort.steps;
         span.map_or(longest, |s| longest.min(s))
     };
     for i in 0..borders.len() {
@@ -144,7 +167,7 @@ pub(super) fn cut(
         }
     }
     let limits = Limits {
-        sharpest: SHARPEST[far as usize],
+        sharpest: effort.sharpest,
         fine,
         span,
     };

@@ -666,10 +666,9 @@ needs its own tilt.
   (`ani/tilt_6.ani`), so that needs the game folder in Settings.
 - **Faster through curves** sets `curveSpeedScale` to 1.25, as two of the game's tilting
   trains have. The modding docs don't explain that setting.
-- **Pantographs** stay on the wire, which is drawn in yellow. The base and the arms lean
-  with the roof, and only the head stays level at the height of the wire. The arms reach a
-  few centimetres further as the roof carries them away from it, and where the wire would
-  run off the end of the head, the head slides along to keep it on. A folded pantograph
+- **Pantographs** stay on the wire, which is drawn in yellow. The base leans with
+  the roof. The arms swing back on the foot of the lower one and reach a few centimetres
+  further, so the head stays level with its middle on the wire. A folded pantograph
   lies on the roof. **Lean with the body** shows how far the head would swing off the wire.
 - For that a pantograph has to be split into parts, which the Pantographs tool does. One
   that isn't stays upright as a whole: in the `.mdl` it moves out to beside the leaning

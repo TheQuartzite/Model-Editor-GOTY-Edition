@@ -196,7 +196,15 @@ pub fn rigs(mdl: &Mdl, lod: usize) -> Vec<usize> {
     let tops: BTreeSet<usize> = nodes
         .iter()
         .filter(|n| part_number(leaf(&n.node_path)).is_some())
-        .filter_map(|n| n.parent)
+        .filter_map(|n| {
+            // On a body that leans, the arms hang on a node to swing on.
+            let p = n.parent?;
+            if level::is_swing(leaf(&nodes[p].node_path)) {
+                nodes[p].parent
+            } else {
+                Some(p)
+            }
+        })
         .collect();
     tops.into_iter().collect()
 }
@@ -1107,7 +1115,7 @@ pub fn plan(
     };
     let m = Mdl::parse(text.clone()).map_err(broken)?;
     let new = posed(model, mdl, spec, &sorted(model, mdl, spec, 0), 0, spec.high)
-        .and_then(|(_, by_bone)| level::planned(spec, number, by_bone.get(&Bone::Head)?))
+        .and_then(|(_, by_bone)| by_bone.get(&Bone::Head).and(level::planned(spec, number)))
         .filter(|_| !animated);
     if let Some(t) = crate::tilt::keep_on_wire(ws, &loc, &m, new, &mut change)? {
         text = t;
@@ -1326,7 +1334,13 @@ fn split_lod(
     // The parts made the last time make way for these.
     let old: Vec<usize> = there(mdl, &spec.nodes, lod)
         .into_iter()
-        .filter(|i| part_number(leaf(&nodes[*i].node_path)).is_some())
+        .filter(|i| level::is_part(leaf(&nodes[*i].node_path)))
+        // What hangs on another of them goes with it.
+        .filter(|i| {
+            nodes[*i]
+                .parent
+                .is_none_or(|p| !level::is_part(leaf(&nodes[p].node_path)))
+        })
         .collect();
     let mut in_place = false;
     for i in old {

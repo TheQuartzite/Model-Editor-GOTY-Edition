@@ -1,14 +1,13 @@
 //! A pantograph on a body that leans, with its head level on the wire.
 //!
-//! The base and the arms go with the roof. The head turns back by as much as the body
-//! leans, so it lies level at the height of the wire, which then runs nearer to one
-//! end of it. Where that would be past its end, the head slides along itself as well.
-//! The roof carries the arms a few centimetres away from the wire as it leans, so they
-//! reach that much further.
+//! The base goes with the roof. The arms swing back to the other side on the foot of
+//! the lower one, just as far as it takes for the head to stay over the middle of the
+//! track, and reach a few centimetres further, as that way is longer. The head turns
+//! back too, so it lies level at the height of the wire.
 //!
-//! For this the head's shape hangs on the raised head as a part of its own,
-//! `pantograph1_level`. The turn is an animation made from the very one that leans the
-//! body, so the two always cancel out. A pantograph that moves plays it through its
+//! For this the arms hang on a part of their own, `pantograph1_swing`, and the head's
+//! shape on another on the raised head, `pantograph1_level`. Both turns are animations made from the very one that leans the
+//! body, so they always cancel it out. A pantograph that moves plays it through its
 //! script, less and less as it goes down, so that a folded one lies on the roof. One
 //! that is always up needs no script: there it plays along with the lean itself.
 
@@ -33,8 +32,8 @@ use crate::workspace::Workspace;
 const EVENT: &str = "level_pantograph_";
 /// The settings that only one of these has.
 pub(super) const SETTINGS: [&str; 2] = ["Level", "Lift"];
-/// The wire stays this far from the ends of the head's flat top.
-const SPARE: f64 = 0.05;
+/// How far below the wire the arms swing, on a pantograph whose joints can't be told.
+const ARMS: f64 = 1.6;
 
 /// The number in `pantograph2_level`.
 pub fn number(name: &str) -> Option<usize> {
@@ -42,17 +41,27 @@ pub fn number(name: &str) -> Option<usize> {
     rest.strip_suffix("_level")?.parse().ok()
 }
 
+/// The same in `pantograph2_swing`.
+fn swing_number(name: &str) -> Option<usize> {
+    let rest = name.strip_prefix("pantograph")?;
+    rest.strip_suffix("_swing")?.parse().ok()
+}
+
+/// Whether the arms of a pantograph hang on this node, to swing on it.
+pub fn is_swing(name: &str) -> bool {
+    swing_number(name).is_some()
+}
+
 /// Whether it's one of the parts of a pantograph that was split here.
 pub fn is_part(name: &str) -> bool {
-    part_number(name).is_some() || number(name).is_some()
+    part_number(name).is_some() || number(name).is_some() || is_swing(name)
 }
 
 /// The number of the split pantograph that `top` holds.
 pub fn number_of(nodes: &[NodeInfo], top: usize) -> Option<usize> {
-    nodes
-        .iter()
-        .filter(|n| n.parent == Some(top))
-        .find_map(|n| part_number(leaf(&n.node_path)))
+    subtree(nodes, top)
+        .into_iter()
+        .find_map(|i| part_number(leaf(&nodes[i].node_path)))
 }
 
 /// Whether the head of the pantograph that `top` holds is levelled.
@@ -80,8 +89,8 @@ pub struct Pantograph {
     contact: f64,
     /// Height of the joint the head turns on.
     joint: f64,
-    /// Half the width of the head's flat top.
-    half: f64,
+    /// Height of the joint the arms swing on.
+    hinge: f64,
     /// `None` if the arms can't be told, and then they don't reach further.
     linkage: Option<Linkage>,
 }
@@ -110,7 +119,9 @@ pub fn find(ws: &Workspace, loc: &ModelLocation, mdl: &Mdl) -> Vec<Pantograph> {
             .find(|i| bone_of(leaf(&nodes[*i].node_path)) == Some(Bone::Head))?;
         let g = geometry(ws, &src, 0, &[head], true);
         let contact = if rig.moves { rig.high } else { g.hi[2] };
-        let half = half_of(&g.triangles, contact)?;
+        if g.triangles.is_empty() {
+            return None;
+        }
         let linkage = if rig.moves {
             let text = settings(mdl)?.get_str(&format!("pantograph{}Joints", rig.number))?;
             Linkage::from_text(text, rig.high)
@@ -132,26 +143,15 @@ pub fn find(ws: &Workspace, loc: &ModelLocation, mdl: &Mdl) -> Vec<Pantograph> {
             low: rig.low,
             contact,
             joint: linkage.map_or(contact - 0.1, |l| l.head[1]),
-            half,
+            hinge: linkage.map_or(contact - ARMS, |l| l.hinge[1]),
             linkage,
         })
     };
     super::rigs(mdl, 0).into_iter().filter_map(read).collect()
 }
 
-/// Half the width of a head's flat top, where the wire runs. `None` if it has none.
-fn half_of(corners: &[[f32; 3]], contact: f64) -> Option<f64> {
-    let flat = corners
-        .iter()
-        .filter(|p| f64::from(p[2]) > contact - 0.03)
-        .map(|p| f64::from(p[1]));
-    let (lo, hi) = flat.fold((0.0_f64, 0.0_f64), |a, y| (a.0.min(y), a.1.max(y)));
-    Some(hi.min(-lo)).filter(|h| *h > 0.05)
-}
-
-/// The one that is being set up, whose files aren't written yet. `head` has the
-/// corners of its head, raised.
-pub(super) fn planned(spec: &Spec, number: usize, head: &[[f32; 3]]) -> Option<Pantograph> {
+/// The one that is being set up, whose files aren't written yet.
+pub(super) fn planned(spec: &Spec, number: usize) -> Option<Pantograph> {
     let l = spec.linkage.moved_to(spec.high)?;
     Some(Pantograph {
         number,
@@ -159,7 +159,7 @@ pub(super) fn planned(spec: &Spec, number: usize, head: &[[f32; 3]]) -> Option<P
         low: spec.low,
         contact: spec.high,
         joint: l.head[1],
-        half: half_of(head, spec.high)?,
+        hinge: l.hinge[1],
         linkage: Some(l),
     })
 }
@@ -173,8 +173,6 @@ pub struct Follow<'a> {
     furthest: f64,
     /// How much further the arms reach at the furthest lean.
     pub lift: f64,
-    /// How much of the way the arms are carried to the side the head goes along.
-    along: f64,
 }
 
 impl Pantograph {
@@ -184,37 +182,24 @@ impl Pantograph {
             height,
             furthest: furthest.abs().max(0.01),
             lift: 0.0,
-            along: 1.0,
         };
         let room = self
             .linkage
             .and_then(|l| l.reach())
             .map_or(0.0, |(_, top)| top - self.contact);
-        f.lift = f.short(f.furthest).min(room).max(0.0);
-        let aside = f.across(f.furthest).abs();
-        f.along = ((self.half - SPARE).max(0.0) / aside.max(1e-6)).min(1.0);
+        let (dy, dz) = f.arms(f.furthest);
+        f.lift = (dy.hypot(dz) - (self.joint - self.hinge)).clamp(0.0, room.max(0.0));
         f
     }
 }
 
-fn moved(y: f64, z: f64) -> [f64; 16] {
-    let mut m = IDENTITY;
-    (m[13], m[14]) = (y, z);
-    m
-}
-
 impl Follow<'_> {
-    /// How far below the wire the lean would leave the head.
-    fn short(&self, degrees: f64) -> f64 {
-        let above = self.of.joint - self.height;
-        (above / degrees.to_radians().cos() - above).max(0.0)
-    }
-
-    /// How far to the side the head goes: along the wire's side of the track, not
-    /// the roof's.
-    pub fn across(&self, degrees: f64) -> f64 {
-        let above = self.of.joint - self.height + self.short(degrees);
-        -degrees.to_radians().sin() * above * self.along
+    /// From the foot of the arms, where the lean puts it, to the head over the middle of
+    /// the track: how far across and how far up.
+    fn arms(&self, degrees: f64) -> (f64, f64) {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let foot = self.of.hinge - self.height;
+        (foot * sin, self.of.joint - self.height - foot * cos)
     }
 
     /// How much further the arms reach.
@@ -232,14 +217,21 @@ impl Follow<'_> {
             .map_or(IDENTITY, |(_, m)| m)
     }
 
-    /// The same for the head's shape, as the raised head sees it.
+    /// How the arms swing back, as the body sees it.
+    pub fn swing(&self, degrees: f64) -> [f64; 16] {
+        let (dy, dz) = self.arms(degrees);
+        // A lean to the right takes what is above the line to -y, and dy is positive then.
+        let upright = -dy.atan2(dz).to_degrees();
+        tilt::lean_matrix(self.of.hinge, upright - degrees)
+    }
+
+    /// The same for the head's shape, as the raised head sees it: it stays where it is.
     fn head(&self, degrees: f64) -> [f64; 16] {
-        let back = |m: [f64; 16]| invert(&m).unwrap_or(IDENTITY);
-        let level = mat_mul(
-            &back(tilt::lean_matrix(self.height, degrees)),
-            &moved(self.across(degrees), 0.0),
-        );
-        mat_mul(&back(self.arm(Bone::Head, degrees)), &level)
+        let mut all = tilt::lean_matrix(self.height, degrees);
+        for m in [self.swing(degrees), self.arm(Bone::Head, degrees)] {
+            all = mat_mul(&all, &m);
+        }
+        invert(&all).unwrap_or(IDENTITY)
     }
 }
 
@@ -299,7 +291,7 @@ fn whole_field(src: &str, table: &Node, key: &str) -> Option<Span> {
     })
 }
 
-/// Level the heads of the pantographs that hang on our leaning body, where they
+/// Level and centre the heads of the pantographs that hang on our leaning body, where they
 /// aren't yet and `found` has them. `keys` is the animation that leans it, about a line
 /// at `height`. New files go in `change`. Returns the model's text.
 pub fn fit(
@@ -324,8 +316,8 @@ pub fn fit(
     };
     let mut e = Edits::new();
     let mut done: BTreeSet<usize> = BTreeSet::new();
-    // LOD 0: the heads that get another node on them.
-    let mut heads = Vec::new();
+    // LOD 0: the parts before which a new node comes, and the heads that get one on them.
+    let (mut firsts, mut heads) = (Vec::new(), Vec::new());
     for lod in 0..mdl.lods().len() {
         let nodes = mdl.nodes(lod);
         let tables = lod_node_tables(mdl, lod);
@@ -338,7 +330,35 @@ pub fn fit(
                 continue;
             }
             let f = p.follow(height, furthest);
-            for i in (0..nodes.len()).filter(|i| nodes[*i].parent == Some(top)) {
+            let event = if p.moves {
+                format!("{EVENT}{}", p.number)
+            } else {
+                tilt::ANIMATION.to_string()
+            };
+            let parts: Vec<usize> = (0..nodes.len())
+                .filter(|i| nodes[*i].parent == Some(top))
+                .filter(|i| bone_of(leaf(&nodes[*i].node_path)).is_some())
+                .collect();
+            if let (Some(&first), Some(&last)) = (parts.first(), parts.last()) {
+                let world = world_of(mdl, lod, top);
+                let text = along(keys, |d| inside(&world, &f.swing(d)))?;
+                let ani = anis.add(&format!("pantograph{}_swing", p.number), text);
+                let at = |p: usize| Span { start: p, end: p };
+                e.replace(
+                    at(tables[first].span.start),
+                    format!(
+                        "{{ name = \"pantograph{}_swing\", transf = {}, animations = {}, children = {{ ",
+                        p.number,
+                        matrix(&IDENTITY),
+                        played(&event, &ani),
+                    ),
+                );
+                e.replace(at(tables[last].span.end), " } }");
+                if lod == 0 {
+                    firsts.push(first);
+                }
+            }
+            for i in parts {
                 let name = leaf(&nodes[i].node_path);
                 let Some(bone) = bone_of(name) else { continue };
                 let world = world_of(mdl, lod, i);
@@ -366,11 +386,6 @@ pub fn fit(
                     .ok_or_else(|| format!("\"{name}\" was changed by hand, so its head can't be made to stay level"))?;
                 let text = along(keys, |d| inside(&world, &f.head(d)))?;
                 let ani = anis.add(&format!("pantograph{}_level", p.number), text);
-                let event = if p.moves {
-                    format!("{EVENT}{}", p.number)
-                } else {
-                    tilt::ANIMATION.to_string()
-                };
                 let mats = whole_field(src, tables[i], "materials")
                     .map(|s| format!("{}, ", &src[s.start..s.end]))
                     .unwrap_or_default();
@@ -396,7 +411,8 @@ pub fn fit(
         return Ok(src.clone());
     }
     tilt::renumber(mdl, &mut e, &|i| {
-        Some(i + heads.iter().filter(|h| **h < i).count())
+        let swings = firsts.iter().filter(|f| **f <= i).count();
+        Some(i + swings + heads.iter().filter(|h| **h < i).count())
     });
     let moving: Vec<&Pantograph> = found
         .iter()
@@ -508,8 +524,35 @@ pub fn undo(mdl: &Mdl) -> Result<Option<Plain>, String> {
         let tables = lod_node_tables(mdl, lod);
         let level =
             |i: usize| number(leaf(&nodes[i].node_path)).filter(|_| nodes[i].parent.is_some());
-        was.push((0..nodes.len()).filter(|i| level(*i).is_none()).collect());
+        let swing = |i: usize| is_swing(leaf(&nodes[i].node_path));
+        was.push(
+            (0..nodes.len())
+                .filter(|i| level(*i).is_none() && !swing(*i))
+                .collect(),
+        );
         for i in 0..nodes.len() {
+            if swing(i) {
+                let kids = || (0..nodes.len()).filter(|k| nodes[*k].parent == Some(i));
+                let (Some(first), Some(last)) = (kids().next(), kids().next_back()) else {
+                    return Err("the pantograph's arms are missing".into());
+                };
+                let (all, first, last) = (tables[i].span, tables[first].span, tables[last].span);
+                e.replace(
+                    Span {
+                        start: all.start,
+                        end: first.start,
+                    },
+                    "",
+                );
+                e.replace(
+                    Span {
+                        start: last.end,
+                        end: all.end,
+                    },
+                    "",
+                );
+                continue;
+            }
             let Some(n) = level(i) else { continue };
             any = true;
             moving.insert(n);
@@ -579,8 +622,8 @@ pub fn posed(
         out.push((
             i,
             match bone {
-                Bone::Head => moved(f.across(degrees), 0.0),
-                b => mat_mul(&lean, &f.arm(b, degrees)),
+                Bone::Head => IDENTITY,
+                b => mat_mul(&lean, &mat_mul(&f.swing(degrees), &f.arm(b, degrees))),
             },
         ));
     }

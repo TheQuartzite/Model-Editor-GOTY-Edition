@@ -23,7 +23,7 @@ use eframe::egui::{self, Color32, RichText};
 use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 
-use crate::{surroundings, theme};
+use crate::{memory, surroundings, theme};
 use tpf3_formats::lights::{Aim, Shown, ShownFace};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::Mtl;
@@ -123,9 +123,9 @@ struct Loaded {
 struct Prepared {
     /// position, normal, uv per vertex.
     verts: Vec<f32>,
-    /// The Normals overlay lines, in the same layout.
+    /// The Normals overlay lines, in the same layout. Empty unless they are shown.
     normal_lines: Vec<f32>,
-    /// The Tangents overlay lines, in the same layout.
+    /// The Tangents overlay lines, in the same layout. Empty unless they are shown.
     tangent_lines: Vec<f32>,
     centre: [f32; 3],
 }
@@ -188,6 +188,8 @@ pub struct Viewport {
     pub hidden: std::collections::HashSet<String>,
     /// The cblend/dirt/rust maps of the loaded scene are on the GPU.
     wear_loaded: bool,
+    /// Which overlay lines the last load was asked to make: normals, tangents.
+    lines_made: [bool; 2],
     /// A material being edited: file, unsaved text and how that looks.
     material: Option<(PathBuf, String, MaterialLook)>,
     /// The demo texts the labels on the GPU were drawn with (None: redraw).
@@ -469,6 +471,7 @@ impl Viewport {
             last_poll: 0.0,
             anim_scene: None,
             wear_loaded: false,
+            lines_made: [false; 2],
             material: None,
             anim: AnimState {
                 event: None,
@@ -1109,6 +1112,8 @@ impl Viewport {
                 cars.len()
             )),
         }
+        let lines = [self.view.normals, self.view.tangents];
+        self.lines_made = lines;
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("preview-load".into())
@@ -1119,7 +1124,7 @@ impl Viewport {
                         Source::Model(ws, loc, mdl) => scene::build_for_gpu(ws, loc, mdl, lod, gpu),
                         Source::Unit(ws, cars) => scene::build_consist(ws, cars, lod, gpu),
                     };
-                    let prepared = prepare(&sc);
+                    let prepared = prepare(&sc, lines);
                     crashlog::action(format!(
                         "3D preview: read and prepared in {} ms",
                         t.elapsed().as_millis()
@@ -1136,6 +1141,16 @@ impl Viewport {
             })
             .expect("spawn preview loader");
         self.job = Some(Job { rx, keep_camera });
+    }
+
+    /// The Normals and Tangents lines take more room than the model itself, so they
+    /// are only made once they are switched on.
+    fn make_missing_lines(&mut self) {
+        let [normals, tangents] = self.lines_made;
+        let missing = self.view.normals && !normals || self.view.tangents && !tangents;
+        if missing && self.job.is_none() {
+            self.start_load(true);
+        }
     }
 
     /// Auto LOD: pick the LOD whose visibleFrom..visibleTo holds the camera
@@ -1295,6 +1310,7 @@ impl Viewport {
                 if self.well_preview.is_some() {
                     self.apply_well_preview();
                 }
+                memory::give_back();
             }
             Err(e) => {
                 crashlog::action(format!("3D preview: {e}"));
@@ -1329,6 +1345,7 @@ impl Viewport {
         self.poll_job(&ctx);
         self.poll_files(&ctx);
         self.auto_lod();
+        self.make_missing_lines();
 
         // Toolbar.
         ui.horizontal_wrapped(|ui| {
@@ -4792,7 +4809,7 @@ fn interleave(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]]) ->
 
 /// Interleave every part's vertices (and its Normals overlay lines). Runs on the
 /// loader thread.
-fn prepare(sc: &Scene) -> Vec<Prepared> {
+fn prepare(sc: &Scene, [normals, tangents]: [bool; 2]) -> Vec<Prepared> {
     let size = (0..3)
         .map(|k| sc.bb_max[k] - sc.bb_min[k])
         .fold(0.0f32, f32::max)
@@ -4820,7 +4837,7 @@ fn prepare(sc: &Scene) -> Vec<Prepared> {
                 }
             }
             let mut nl: Vec<f32> = Vec::new();
-            if !p.normals.is_empty() {
+            if normals && !p.normals.is_empty() {
                 let len = size * 0.012;
                 for i in (0..n).step_by(step) {
                     let a = p.positions[i];
@@ -4831,7 +4848,7 @@ fn prepare(sc: &Scene) -> Vec<Prepared> {
                 }
             }
             let mut tl: Vec<f32> = Vec::new();
-            if p.tangents.len() == n {
+            if tangents && p.tangents.len() == n {
                 let len = size * 0.012;
                 for i in (0..n).step_by(step) {
                     let a = p.positions[i];
@@ -4982,7 +4999,7 @@ unsafe fn upload_surroundings(gl: &glow::Context) -> Result<glow::Texture, Strin
     let t = gl.create_texture()?;
     gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(t));
     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-    for (i, level) in surroundings::levels().iter().enumerate() {
+    for (i, level) in surroundings::take().iter().enumerate() {
         for (face, pixels) in level.faces.iter().enumerate() {
             let bytes: Vec<u8> = pixels
                 .iter()
@@ -5154,6 +5171,34 @@ fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_lines_are_only_made_when_asked_for() {
+        let up = vec![[0.0, 0.0, 1.0]; 3];
+        let sc = Scene {
+            parts: vec![scene::Part {
+                node_path: "a".into(),
+                node: 0,
+                mesh_path: "a.msh".into(),
+                submesh: 0,
+                material: None,
+                light: None,
+                positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: up.clone(),
+                uvs: vec![[0.0; 2]; 3],
+                tangents: up,
+            }],
+            ..Default::default()
+        };
+        let made = |lines| {
+            let p = prepare(&sc, lines).remove(0);
+            assert_eq!(p.verts.len(), 3 * 8);
+            [!p.normal_lines.is_empty(), !p.tangent_lines.is_empty()]
+        };
+        assert_eq!(made([false, false]), [false, false]);
+        assert_eq!(made([true, false]), [true, false]);
+        assert_eq!(made([false, true]), [false, true]);
+    }
 
     #[test]
     fn a_line_hits_the_nearest_triangle() {

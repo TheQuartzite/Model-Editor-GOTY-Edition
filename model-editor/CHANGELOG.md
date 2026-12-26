@@ -9,6 +9,11 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.2 (2026-12-26)
+
+- **Fixed · 3D preview · Less memory after opening models.** On Linux, memory a model needed while loading goes back to the system once it is shown. Before, the app kept it.
+- **Changed · 3D preview · Normals and Tangents lines on demand.** They are made when you tick them, which takes a moment, and no longer use graphics memory while they are off.
+
 ## 7.1.1 (2026-12-26)
 
 - **Fixed · Model Splicer · Pieces stay with the body.** A pasted piece now hangs on the body, which the game sets on its bogies. Before, it could part from it on slopes and in curves.

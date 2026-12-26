@@ -28,6 +28,9 @@ regex-lite = "0.1"
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 winresource = "0.1"
 

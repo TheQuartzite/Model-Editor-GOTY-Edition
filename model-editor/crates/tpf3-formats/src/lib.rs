@@ -76,6 +76,7 @@ pub mod path;
 #[cfg(feature = "port")]
 pub mod port;
 pub mod repair;
+pub mod ride;
 pub mod rise;
 pub mod scene;
 pub mod soundset;

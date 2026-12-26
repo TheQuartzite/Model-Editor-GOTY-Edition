@@ -581,8 +581,12 @@ every LOD (`--splice-shorten`). Both ends move by half of it, so the middle stay
 - **Keep this model's bogies and wheels** leaves the piece's out, because the game turns
   only the wheels that the vehicle's details name. A bogie that was cut out of the same
   model goes back under its own name.
-- **Attach to** makes the piece move with another part, such as the leaning body of a
-  train that tilts.
+- **Attach to** is the part the piece moves with. It starts at the body there: the
+  game sets the body on the track by its bogies, and a piece attached to the vehicle
+  itself stays behind on slopes and in curves. On a tilting train it is the leaning
+  body.
+- A piece pasted before that isn't attached to the body gets a warning above the
+  buttons, with **Attach to the body**. It stays where it is.
 
 **Wall**
 
@@ -1198,6 +1202,8 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - animations (`.ani` files and inline keyframes) have as many times as matrices,
   at least one keyframe, and start at 0;
 - the bounding box encloses the lights;
+- parts at the body are attached to it, and don't hang from the vehicle itself beside
+  it, where the game would leave them behind on slopes; **Fix** attaches them;
 - a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
   48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);

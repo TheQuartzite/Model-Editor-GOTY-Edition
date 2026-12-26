@@ -6,9 +6,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::mdl::Mdl;
 use crate::modjson::{ModJson, SEVERITIES, SEVERITY_KEYS};
+use crate::panwell::CutModel;
+use crate::ride::{self, Loose};
+use crate::scene::ModelLocation;
 use crate::texture;
-use crate::workspace::ModFolder;
+use crate::workspace::Workspace;
 use crate::write::WritePlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,6 +22,9 @@ pub enum Repair {
     Severity,
     /// The mip levels that textures lack.
     Mipmaps,
+    /// Parts that hang beside the body rather than on it, so the game lets them drift
+    /// from it.
+    Loose,
 }
 
 impl Repair {
@@ -27,11 +34,15 @@ impl Repair {
             Repair::Mipmaps => {
                 "Add the smaller sizes to every texture of the mod that lacks them. The full size stays as it is"
             }
+            Repair::Loose => {
+                "Attach them to the body in every model of the mod. They stay where they are in the preview"
+            }
         }
     }
 
     /// The files it changes in this mod.
-    pub fn plan(self, folder: &ModFolder) -> Result<WritePlan, String> {
+    pub fn plan(self, ws: &Workspace) -> Result<WritePlan, String> {
+        let folder = &ws.current;
         let mut plan = WritePlan::new();
         match self {
             Repair::Severity => {
@@ -64,9 +75,40 @@ impl Repair {
                     }
                 }
             }
+            Repair::Loose => {
+                for rel in folder.content_files() {
+                    let path = folder.content_dir().join(rel);
+                    if path.extension().is_none_or(|e| e != "mdl") {
+                        continue;
+                    }
+                    // One that can't be read has a message of its own.
+                    let Some(mdl) = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|t| Mdl::parse(t).ok())
+                    else {
+                        continue;
+                    };
+                    let found = loose_parts(ws, &path, &mdl);
+                    let new = ride::attach(&mdl, &found)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    if let Some(new) = new {
+                        plan.add(path, new.file.src);
+                    }
+                }
+            }
         }
         Ok(plan)
     }
+}
+
+/// Parts of a model that the game lets drift from the body. Reads its meshes only if
+/// there may be any.
+pub fn loose_parts(ws: &Workspace, file: &Path, mdl: &Mdl) -> Vec<Loose> {
+    if !ride::may_be_loose(mdl) {
+        return Vec::new();
+    }
+    let model = CutModel::load(ws, &ModelLocation::find(ws, file), mdl);
+    ride::loose(mdl, &model.lods)
 }
 
 fn whole(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -203,7 +245,7 @@ mod tests {
         };
         assert_eq!(found(), [Repair::Mipmaps, Repair::Severity]);
         for r in found() {
-            for c in r.plan(&ws.current).unwrap().preview() {
+            for c in r.plan(&ws).unwrap().preview() {
                 assert!(c.path.starts_with(tmp.path()));
             }
             let opts = crate::write::CommitOptions {
@@ -211,7 +253,7 @@ mod tests {
                 backup_dir: None,
                 protected: Vec::new(),
             };
-            r.plan(&ws.current).unwrap().commit(&opts).unwrap();
+            r.plan(&ws).unwrap().commit(&opts).unwrap();
         }
         assert_eq!(found(), []);
         let new = fs::read(tex.join("a.dds")).unwrap();

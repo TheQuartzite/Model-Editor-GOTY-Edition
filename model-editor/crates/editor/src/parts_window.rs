@@ -153,7 +153,7 @@ pub struct PartsWindow {
 }
 
 impl PartsWindow {
-    pub fn new(ws: &Workspace, file: &Path, at: Resolved, tab: Tab) -> Self {
+    pub fn new(ws: &Workspace, file: &Path, at: Resolved, mdl: &Mdl, tab: Tab) -> Self {
         PartsWindow {
             file: file.to_path_buf(),
             at,
@@ -193,7 +193,7 @@ impl PartsWindow {
             rot: [0.0; 3],
             scale: 1.0,
             placed: false,
-            parent: String::new(),
+            parent: tpf3_formats::ride::usual_host(mdl),
             other_side: false,
             other_end: false,
             faces_side: false,

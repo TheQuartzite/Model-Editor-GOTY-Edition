@@ -10,6 +10,8 @@ use tpf3_formats::mdl::Mdl;
 use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
 use tpf3_formats::panwell::CutModel;
 use tpf3_formats::path::Resolved;
+use tpf3_formats::repair::Repair;
+use tpf3_formats::ride;
 use tpf3_formats::scene::ModelLocation;
 use tpf3_formats::splice::shorten::{self, Section};
 use tpf3_formats::splice::wall::{self, Wall};
@@ -800,4 +802,57 @@ fn a_section_with_a_bogie_or_an_end_in_it_is_refused() {
     assert!(e.contains("both ends"), "{e}");
     let e = shortened(&car, 1.0, 1.0, &Choices::new()).unwrap_err();
     assert!(e.contains("no length"), "{e}");
+}
+
+/// The train with its body and bogies in a group of their own, as many mods have it.
+fn grouped(car: &Car) -> Car {
+    let text = TRAIN
+        .replacen(
+            r#"{ name = "body", mesh"#,
+            r#"{ name = "GRP_car", children = { { name = "body", mesh"#,
+            1,
+        )
+        .replacen(
+            "\t\t} }, visibleFrom = 0",
+            "\t\t} } } }, visibleFrom = 0",
+            1,
+        );
+    fs::write(&car.file, text).unwrap();
+    Car::open(car.ws.clone(), &car.file)
+}
+
+#[test]
+fn a_piece_hangs_on_the_body_that_goes_with_the_bogies() {
+    let (_t, car, other) = cars();
+    // With the bogies on the vehicle itself everything goes together.
+    assert_eq!(ride::host(&car.mdl, 0, &car.cm.lods[0], 8.0, 12.0), "");
+    assert!(!ride::may_be_loose(&car.mdl));
+
+    let car = grouped(&car);
+    assert_eq!(
+        ride::host(&car.mdl, 0, &car.cm.lods[0], 8.0, 12.0),
+        "GRP_car"
+    );
+    assert_eq!(ride::usual_host(&car.mdl), "GRP_car");
+    assert!(ride::loose(&car.mdl, &car.cm.lods).is_empty());
+
+    // Pasted onto the vehicle itself, it is found, and hung on the body where it is.
+    let clip = other.copy(&front(8.5));
+    let (new, _) = car.with(car.paste(&spec(&clip, Spot::of(&clip), Some(0.1))));
+    let found = ride::loose(&new.mdl, &new.cm.lods);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].body_name, "GRP_car");
+    assert_eq!(found[0].name, "other_piece");
+    let was = bounds(&new.triangles(0, "other_piece"));
+    let report = tpf3_formats::validate::validate(&new.ws);
+    let repairs: Vec<_> = report.issues.iter().filter_map(|i| i.repair).collect();
+    assert!(repairs.contains(&Repair::Loose), "{:?}", report.issues);
+    let text = ride::attach(&new.mdl, &found).unwrap().unwrap().file.src;
+    fs::write(&new.file, text).unwrap();
+    let mended = Car::open(new.ws.clone(), &new.file);
+    assert!(ride::loose(&mended.mdl, &mended.cm.lods).is_empty());
+    let is = bounds(&mended.triangles(0, "GRP_car/other_piece"));
+    for k in 0..3 {
+        assert!(near(was.lo[k], is.lo[k]) && near(was.hi[k], is.hi[k]));
+    }
 }

@@ -39,6 +39,8 @@ pub struct Motion {
     pub ring: bool,
     /// Rings of light round the model when Validate is pressed.
     pub flare: bool,
+    /// Light over the piece when the Model Splicer has cut, pasted or moved it.
+    pub splice: bool,
 }
 
 impl Default for Motion {
@@ -57,6 +59,7 @@ impl Default for Motion {
             name_plate: true,
             ring: false,
             flare: true,
+            splice: true,
         }
     }
 }
@@ -77,6 +80,7 @@ impl Motion {
         name_plate: false,
         ring: false,
         flare: false,
+        splice: false,
     };
 }
 

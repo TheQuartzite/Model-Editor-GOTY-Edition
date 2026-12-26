@@ -17,6 +17,7 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Changed · Add or remove parts · Attach to starts at the body.** Added parts go along with it on slopes and in curves, unless you choose another part.
 - **New · Decals · Fidelity for raised plates.** A slider that takes triangles out of a nameplate or plaque: curves get coarser, letters stay readable. The count shows under it.
 - **New · 3D preview · Validation effect.** Validate plays rings of light round the model: gold if the mod is clean, violet for warnings, red for errors. Settings › Embellishments.
+- **New · Model Splicer · Effects.** A short light effect over the piece when you copy, cut, delete, paste, move, shorten, add a wall or attach. Settings › Embellishments.
 - **Changed · Tilt · The pantograph's head stays centred.** The arms swing back on their base as the body leans, so the wire keeps to the middle of the head. Open Tilt and save a model again.
 - **Fixed · Tilt · No gap below the head.** At a full lean the head no longer slides away from the arms of a narrow pantograph.
 - **Changed · Menus · Settings is in the Help menu.** It was at the foot of the Tools menu. Ctrl+Comma still opens it.

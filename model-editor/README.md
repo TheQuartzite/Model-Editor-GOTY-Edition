@@ -862,6 +862,9 @@ and are saved as you click; none of them changes what the editor does.
   a clean mod and violet for one with warnings. With errors the rings turn red and fall
   away as sand, and a warning sign shows above the model. The results don't wait for it.
   **Clean**, **Warnings** and **Errors** play each ending without validating.
+- **Splicer effects:** each action of the *Model Splicer* plays its own effect over the
+  piece, all under a second long. A deleted piece falls away as sand, for example, and a
+  pasted one is built up behind a sheet of light. The next click ends it.
 
 ![Embellishments](docs/screenshots/embellishments.png)
 

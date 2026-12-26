@@ -38,6 +38,7 @@ use crate::decals::{self, DecalTool};
 use crate::flare::{self, Batches, Blend, Flare, Outcome, Run};
 use crate::icons::{self, Family, IconKind};
 use crate::placer::{self, Placer};
+use crate::splice_fx;
 use crate::view::{self, ViewMode, ViewSettings};
 
 /// What the tree has selected, so matching parts can be lit up.
@@ -181,6 +182,8 @@ pub struct Viewport {
     /// the first frame drawn after it was asked for.
     flare: Option<Run>,
     flare_due: bool,
+    /// The Model Splicer's effect for what it just did.
+    splice_effect: Option<splice_fx::Playing>,
     /// Meshes (by path as the model writes it) left out of the preview.
     pub hidden: std::collections::HashSet<String>,
     /// The cblend/dirt/rust maps of the loaded scene are on the GPU.
@@ -491,6 +494,7 @@ impl Viewport {
             sun_drag: false,
             flare: None,
             flare_due: false,
+            splice_effect: None,
             hidden: Default::default(),
             labels_drawn: None,
             clicked_label: None,
@@ -625,6 +629,7 @@ impl Viewport {
         if !same {
             self.hidden.clear();
             self.lod = 0;
+            self.splice_effect = None;
         }
         self.lod = self.lod.min(mdl.lods().len().saturating_sub(1));
         self.source = Some(Source::Model(ws, loc, mdl));
@@ -1018,7 +1023,9 @@ impl Viewport {
 
     /// The splicer's box and handles, drawn over the 3D view.
     fn draw_splice(&self, ui: &egui::Ui, rect: egui::Rect, vp: &[f32; 16]) {
-        let Some(b) = &self.splice else { return };
+        let Some(b) = self.splice.as_ref().filter(|_| !self.effect_plays()) else {
+            return;
+        };
         let colour = if b.ok {
             theme::p().accent
         } else {
@@ -1278,6 +1285,11 @@ impl Viewport {
                 self.anim_scene = Some(sc);
                 self.own_labels = None;
                 self.loads += 1;
+                if let Some(p) = self.splice_effect.as_mut().filter(|p| p.waits) {
+                    p.waits = false;
+                    // What was lit up before the change is where the effect goes.
+                    self.set_extras(&[]);
+                }
                 self.wear_loaded = false;
                 self.labels_drawn = None;
                 if self.well_preview.is_some() {
@@ -1287,6 +1299,7 @@ impl Viewport {
             Err(e) => {
                 crashlog::action(format!("3D preview: {e}"));
                 self.load_error = Some(e);
+                self.splice_effect = None;
             }
         }
     }
@@ -1654,28 +1667,37 @@ if theme::button(ui, "Frame")
                 .map(|c| u32::from(*c))
                 .sum::<u32>()
                 > 384;
-            let flare = match (self.flare.as_mut(), &self.anim_scene) {
-                (Some(run), Some(sc)) => {
+            let mut flare = Flare::default();
+            if let Some(sc) = &self.anim_scene {
+                let scenery = flare::Scenery {
+                    view_proj,
+                    eye: cam.eye(),
+                    size: rect.size(),
+                    min: sc.bb_min,
+                    max: sc.bb_max,
+                    light_background: light,
+                };
+                if let Some(run) = &mut self.flare {
                     if std::mem::take(&mut self.flare_due) {
                         *run = Run::new(now, run.outcome);
                     }
-                    let scenery = flare::Scenery {
-                        view_proj,
-                        eye: cam.eye(),
-                        size: rect.size(),
-                        min: sc.bb_min,
-                        max: sc.bb_max,
-                        light_background: light,
-                    };
-                    let drawn = flare::draw(run, now, &scenery);
-                    if drawn.is_none() {
-                        self.flare = None;
+                    match flare::draw(run, now, &scenery) {
+                        Some(f) => flare = f,
+                        None => self.flare = None,
                     }
-                    drawn.unwrap_or_default()
                 }
-                _ => Flare::default(),
-            };
-            if self.flare.is_some() {
+                // The next click ends it.
+                if self.effect_plays() && ui.input(|i| i.pointer.any_pressed()) {
+                    self.splice_effect = None;
+                }
+                if let Some(p) = &mut self.splice_effect {
+                    match p.draw(now, &scenery) {
+                        Some(f) => flare.add(f),
+                        None => self.splice_effect = None,
+                    }
+                }
+            }
+            if self.flare.is_some() || self.splice_effect.is_some() {
                 ctx.request_repaint();
             }
             let frame = Frame {
@@ -1724,6 +1746,7 @@ if theme::button(ui, "Frame")
                 highlight: highlight.clone(),
                 time: ui.input(|i| i.time) as f32,
                 see_through: false,
+                no_extras: self.effect_plays(),
                 exposure: 1.0,
                 mask: false,
             };
@@ -1899,6 +1922,18 @@ if theme::button(ui, "Frame")
             self.flare = Some(Run::new(0.0, outcome));
             self.flare_due = true;
         }
+    }
+
+    /// One of the Model Splicer's effects is on screen. The box and what is lit up
+    /// for the next step would cover it.
+    fn effect_plays(&self) -> bool {
+        self.splice_effect.as_ref().is_some_and(|p| !p.waits)
+    }
+
+    /// Play one of the Model Splicer's effects: now, or once the model it changed
+    /// has been read again.
+    pub fn play_splice(&mut self, effect: splice_fx::Effect, after_reload: bool) {
+        self.splice_effect = Some(splice_fx::Playing::new(effect, after_reload));
     }
 
     /// What the effect was waiting for, or None if there won't be a result.
@@ -2423,6 +2458,7 @@ if theme::button(ui, "Frame")
             material: None,
             label_pose: None,
             see_through: true,
+            no_extras: false,
             mask,
             exposure: ICON_EXPOSURE,
         }
@@ -2863,6 +2899,8 @@ struct Frame {
     material: Option<(PathBuf, MaterialLook)>,
     /// Icons: clear to fully see-through instead of the background colour.
     see_through: bool,
+    /// Leave out the triangles lit up over the model.
+    no_extras: bool,
     /// Icons: draw the recolour mask instead of the model's colours.
     mask: bool,
 }
@@ -4528,7 +4566,7 @@ impl Renderer {
 
             // Overlays: vertex normals (with depth), then guides on top of everything.
             clip_off(None);
-            if !self.extras.is_empty() && !f.see_through {
+            if !self.extras.is_empty() && !f.see_through && !f.no_extras {
                 self.paint_extras(gl);
             }
             gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);

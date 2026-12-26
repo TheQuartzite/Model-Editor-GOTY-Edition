@@ -12,13 +12,13 @@ use eframe::egui::{pos2, vec2, Color32, Pos2, Vec2};
 
 use crate::theme;
 
-type Rgb = [f32; 3];
+pub type Rgb = [f32; 3];
 
 const GOLD: Rgb = [1.0, 0.745, 0.196];
 const VIOLET: Rgb = [0.69, 0.47, 1.0];
-const RED: Rgb = [1.0, 0.23, 0.22];
-const DARK_RED: Rgb = [0.41, 0.055, 0.07];
-const WHITE: Rgb = [1.0; 3];
+pub const RED: Rgb = [1.0, 0.23, 0.22];
+pub const DARK_RED: Rgb = [0.41, 0.055, 0.07];
+pub const WHITE: Rgb = [1.0; 3];
 const NEAR_BLACK: Rgb = [0.055, 0.016, 0.03];
 
 /// When the result has to be in, in seconds from the start. While it isn't, the
@@ -136,6 +136,17 @@ pub struct Flare {
     pub outline: Option<(Rgb, f32, [f32; 2])>,
 }
 
+impl Flare {
+    /// Draws another effect's frame over this one.
+    pub fn add(&mut self, other: Flare) {
+        self.under.extend(other.under);
+        self.around.extend(other.around);
+        self.over.extend(other.over);
+        self.wash = other.wash.or(self.wash);
+        self.outline = other.outline.or(self.outline);
+    }
+}
+
 /// The view and the model the effect is drawn for.
 #[derive(Debug, Clone, Copy)]
 pub struct Scenery {
@@ -165,21 +176,21 @@ pub fn draw(run: &mut Run, now: f64, scenery: &Scenery) -> Option<Flare> {
 // ----- Small sums -----
 
 /// How far `t` is from `a` to `b`, 0 to 1.
-fn part(t: f32, a: f32, b: f32) -> f32 {
+pub fn part(t: f32, a: f32, b: f32) -> f32 {
     ((t - a) / (b - a)).clamp(0.0, 1.0)
 }
 
-fn quick(t: f32) -> f32 {
+pub fn quick(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
 }
 
 /// A number from 0 to 1 that is always the same for the same `i`.
-fn chance(i: u32) -> f32 {
+pub fn chance(i: u32) -> f32 {
     let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995;
     x = (x ^ (x >> 15)).wrapping_mul(0x2c1b_3c6d);
     x = (x ^ (x >> 12)).wrapping_mul(0x297a_2d39);
@@ -187,7 +198,7 @@ fn chance(i: u32) -> f32 {
 }
 
 /// Chance that changes smoothly along `x` and repeats every `every`.
-fn drift(x: f32, every: u32, seed: u32) -> f32 {
+pub fn drift(x: f32, every: u32, seed: u32) -> f32 {
     let i = x.floor();
     let f = x - i;
     let i = i.max(0.0) as u32;
@@ -211,35 +222,37 @@ struct Ring {
 
 const CLIMBING: (f32, f32) = (0.95, 1.15);
 
-struct Stage<'a> {
-    s: &'a Scenery,
-    out: Flare,
-    accent: Rgb,
-    centre: [f32; 2],
+/// What one frame is drawn on. The Model Splicer's effects ([`crate::splice_fx`])
+/// use it too.
+pub struct Stage<'a> {
+    pub s: &'a Scenery,
+    pub out: Flare,
+    pub accent: Rgb,
+    pub centre: [f32; 2],
     half: [f32; 2],
     /// The model is longer from side to side (y) than from end to end (x).
     across: bool,
-    ground: f32,
+    pub ground: f32,
     height: f32,
     /// What counts as a metre beside a locomotive, for a model of this size.
     unit: f32,
     /// Points on screen per point of a view 560 points high.
-    scale: f32,
+    pub scale: f32,
     /// How far away the model is, as its fourth coordinate on the view.
-    away: f32,
+    pub away: f32,
 }
 
 #[derive(Clone, Copy)]
-enum Layer {
+pub enum Layer {
     Under,
     Around,
     Over,
 }
 
-type Spot = [f32; 3];
+pub type Spot = [f32; 3];
 
 impl<'a> Stage<'a> {
-    fn new(s: &'a Scenery) -> Self {
+    pub fn new(s: &'a Scenery) -> Self {
         let half = [0, 1].map(|i| ((s.max[i] - s.min[i]) * 0.5).max(0.005));
         let centre = [0, 1].map(|i| (s.max[i] + s.min[i]) * 0.5);
         // Foundations reach below the ground, the rings lie on it.
@@ -268,7 +281,7 @@ impl<'a> Stage<'a> {
     }
 
     /// A place in the model's space on the view, and its distance.
-    fn project(&self, p: [f32; 3]) -> Option<(Spot, f32)> {
+    pub fn project(&self, p: [f32; 3]) -> Option<(Spot, f32)> {
         let m = &self.s.view_proj;
         let c = |r: usize| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
         let w = c(3);
@@ -292,7 +305,7 @@ impl<'a> Stage<'a> {
         &mut list.last_mut().expect("one was just added").1
     }
 
-    fn triangle(&mut self, to: (Layer, Blend), t: [(Spot, f32); 3], c: Rgb) {
+    pub fn triangle(&mut self, to: (Layer, Blend), t: [(Spot, f32); 3], c: Rgb) {
         let out = self.batch(to.0, to.1);
         for (p, alpha) in t {
             out.extend(p);
@@ -302,7 +315,7 @@ impl<'a> Stage<'a> {
     }
 
     /// Four corners in order round the edge, any of which may be behind the camera.
-    fn quad(&mut self, to: (Layer, Blend), q: [Option<Spot>; 4], alpha: [f32; 4], c: Rgb) {
+    pub fn quad(&mut self, to: (Layer, Blend), q: [Option<Spot>; 4], alpha: [f32; 4], c: Rgb) {
         if let [Some(p), Some(q), Some(r), Some(s)] = q {
             let v = [(p, alpha[0]), (q, alpha[1]), (r, alpha[2]), (s, alpha[3])];
             self.triangle(to, [v[0], v[1], v[2]], c);
@@ -371,13 +384,13 @@ impl<'a> Stage<'a> {
     }
 
     /// A point `x`, `y` points away from a place on the view.
-    fn beside(&self, p: Spot, x: f32, y: f32) -> Spot {
+    pub fn beside(&self, p: Spot, x: f32, y: f32) -> Spot {
         let s = self.s.size;
         [p[0] + x / s.x * 2.0, p[1] - y / s.y * 2.0, p[2]]
     }
 
     /// A star with four points and a glow round it, `r` points large.
-    fn star(&mut self, layer: Layer, p: Spot, r: f32, c: Rgb) {
+    pub fn star(&mut self, layer: Layer, p: Spot, r: f32, c: Rgb) {
         let to = (layer, Blend::Add);
         let pale = mix(c, WHITE, 0.75);
         for i in 0..8 {

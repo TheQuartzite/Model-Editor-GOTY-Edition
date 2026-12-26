@@ -34,6 +34,7 @@ use tpf3_formats::workspace::Workspace;
 
 use crate::config;
 use crate::part_groups::{self, Kinds};
+use crate::splice_fx::{self, Effect};
 use crate::theme;
 use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
 use crate::viewport::{Extra, Handle, Pick, SpliceBox, Viewport, WellPreview};
@@ -861,7 +862,9 @@ impl SpliceWindow {
         let mut change = None;
         match clicked {
             Some(Foot::Copy) => {
-                self.copy(mdl);
+                if self.copy(mdl) {
+                    self.play(Foot::Copy, &ctx, mdl, view);
+                }
             }
             Some(Foot::Cut) => {
                 // Copied first, so what is cut is never lost.
@@ -894,6 +897,9 @@ impl SpliceWindow {
             });
             match r {
                 Ok((done, notes)) => {
+                    if let Some(f) = clicked {
+                        self.play(f, &ctx, mdl, view);
+                    }
                     self.message = Some((
                         true,
                         format!("{}. Undo is in the status bar.", done.message),
@@ -931,6 +937,98 @@ impl SpliceWindow {
             SpliceEvent::None
         } else {
             SpliceEvent::Close
+        }
+    }
+
+    /// Play the effect for what was just done, unless it is switched off.
+    fn play(&self, done: Foot, ctx: &egui::Context, mdl: &Mdl, view: &mut Viewport) {
+        if theme::motion(ctx).is_some_and(|m| m.splice) {
+            if let Some(e) = self.effect(done, mdl) {
+                view.play_splice(e, done != Foot::Copy);
+            }
+        }
+    }
+
+    /// The effect, with the shapes as they were before the change.
+    fn effect(&self, done: Foot, mdl: &Mdl) -> Option<Effect> {
+        let lods = &self.model.as_ref()?.lods;
+        // Nodes are numbered as in the first LOD.
+        let (shown, first) = (lods.get(self.lod)?, lods.first()?);
+        let f32s = |p: [f64; 3]| p.map(|v| v as f32);
+        match done {
+            Foot::Copy | Foot::Cut | Foot::Delete => {
+                let kind = match done {
+                    Foot::Copy => splice_fx::Kind::Copy,
+                    Foot::Cut => splice_fx::Kind::Cut,
+                    _ => splice_fx::Kind::Delete,
+                };
+                let (r, shape) = (self.region?, &self.survey.triangles);
+                let edges = splice_fx::cut_edges(shape, r.lo, r.hi);
+                Some(Effect::new(kind, shape)?.seam(edges))
+            }
+            Foot::Paste => {
+                let clip = self.clip.as_ref()?;
+                let place = self.spot.matrix();
+                let put = |p: [f32; 3]| f32s(parts::apply(&place, p.map(f64::from)));
+                let gear = if self.gear_returns || !self.keeps_gear() {
+                    &clip.gear_shape[..]
+                } else {
+                    &[]
+                };
+                let shape: Vec<_> = clip.shape.iter().chain(gear).map(|p| put(*p)).collect();
+                let from_middle = |p: [f64; 3]| [0, 1, 2].map(|k| p[k] - clip.center[k]);
+                let (lo, hi) = (from_middle(clip.region.lo), from_middle(clip.region.hi));
+                let edges = splice_fx::cut_edges(&clip.shape, lo, hi);
+                let edges = edges.into_iter().map(|l| l.map(put)).collect();
+                Some(Effect::new(splice_fx::Kind::Paste, &shape)?.seam(edges))
+            }
+            Foot::Shorten => {
+                let s = self.section?;
+                let shape = shorten::reached(shown, &s, &self.short_choices).triangles;
+                // Both ends move by half of it, so they meet in its middle.
+                let (lo, hi) = ([s.from, -1e9, -1e9], [s.from, 1e9, 1e9]);
+                let middle = ((s.from + s.to) / 2.0) as f32;
+                let edges = splice_fx::cut_edges(&shape, lo, hi)
+                    .into_iter()
+                    .map(|l| l.map(|p| [middle, p[1], p[2]]))
+                    .collect();
+                Some(Effect::new(splice_fx::Kind::Shorten, &shape)?.seam(edges))
+            }
+            Foot::Wall => {
+                let shape = wall::surface(&self.outline, &self.wall).ok()?;
+                Effect::new(splice_fx::Kind::Wall, &shape)
+            }
+            Foot::Attach => {
+                let nodes = mdl.nodes(0);
+                let of = |roots: BTreeSet<usize>| -> Vec<[f32; 3]> {
+                    let below: BTreeSet<usize> = roots
+                        .iter()
+                        .flat_map(|n| parts::subtree(&nodes, *n))
+                        .collect();
+                    let all = first.iter().filter(|m| below.contains(&m.node));
+                    all.flat_map(|m| m.corners())
+                        .flatten()
+                        .map(|p| f32s(*p))
+                        .collect()
+                };
+                let here = || self.loose.iter().filter(|l| l.lod == 0);
+                let shape = of(here().map(|l| l.node).collect());
+                let body = of(here().map(|l| l.body).collect());
+                Some(Effect::new(splice_fx::Kind::Attach, &shape)?.body(&body))
+            }
+            Foot::Move => {
+                let to = place::matrix(&self.held, &self.placing);
+                let shape: Vec<_> = held_shape(mdl, first, &self.held)
+                    .iter()
+                    .map(|p| f32s(parts::apply(&to, *p)))
+                    .collect();
+                let r = place::round(&self.held)?;
+                let corners = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+                    let p = [0, 1, 2].map(|k| if i >> k & 1 == 0 { r.lo[k] } else { r.hi[k] });
+                    f32s(parts::apply(&to, p))
+                });
+                Some(Effect::new(splice_fx::Kind::Place, &shape)?.corners(corners))
+            }
         }
     }
 

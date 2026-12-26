@@ -130,6 +130,12 @@ impl Embellishments {
                 "Validation effect",
                 "Validate plays rings of light in the colour of its result.",
             );
+            row(
+                ui,
+                &mut m.splice,
+                "Splicer effects",
+                "Light over the piece when the Model Splicer has changed or copied it.",
+            );
         });
         ui.horizontal(|ui| {
             ui.label("Play the validation effect:");

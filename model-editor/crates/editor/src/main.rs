@@ -37,6 +37,7 @@ mod place_window;
 mod placer;
 mod port_window;
 mod sound_sets;
+mod splice_fx;
 mod splice_window;
 mod staging_window;
 mod surroundings;

@@ -236,6 +236,8 @@ pub fn remove_parts(mdl: &Mdl, targets: &[Target], opts: RemoveOptions) -> Resul
         }
     }
     let mut kept: BTreeSet<String> = BTreeSet::new();
+    // Nodes of LOD 0 that are taken out of the list altogether.
+    let mut left: BTreeSet<usize> = BTreeSet::new();
     for (&lod, set) in &per_lod {
         let nodes = mdl.nodes(lod);
         let tables = lod_node_tables(mdl, lod);
@@ -260,6 +262,9 @@ pub fn remove_parts(mdl: &Mdl, targets: &[Target], opts: RemoveOptions) -> Resul
             let used = mentions(mdl, &names, &skip);
             if nodes[i].parent.is_some() && !has_children && used.is_empty() {
                 remove_entry(&mut e, src, tables[i].span.start, tables[i].span.end);
+                if lod == 0 {
+                    left.extend(all);
+                }
                 continue;
             }
             // Something still needs the node itself: leave it, drawing nothing.
@@ -277,6 +282,9 @@ pub fn remove_parts(mdl: &Mdl, targets: &[Target], opts: RemoveOptions) -> Resul
             }
         }
     }
+    crate::tilt::renumber(mdl, &mut e, &|i| {
+        (!left.contains(&i)).then(|| i - left.range(..i).count())
+    });
     change.notes.extend(kept);
     change.text = checked(e, src)?;
     let list: Vec<&str> = what.iter().map(String::as_str).collect();
@@ -632,6 +640,21 @@ fn swap_event(event: &str, ends: bool, sides: bool) -> String {
         .join("_")
 }
 
+/// Swap left and right in the events a node and all that is on it react to: it has
+/// gone to the other side.
+pub(crate) fn swap_sides(e: &mut Edits, src: &str, node: &Node) {
+    let Some(t) = node.as_table() else { return };
+    let events = t.get_table("animations").into_iter().flat_map(Table::named);
+    for (event, a) in events {
+        let new = swap_event(event, false, true);
+        if let Some(s) = key_span(src, a.span).filter(|_| new != event) {
+            e.replace(s, new);
+        }
+    }
+    let kids = t.get_table("children").into_iter().flat_map(Table::array);
+    kids.for_each(|k| swap_sides(e, src, k));
+}
+
 /// The matching node at another place of the vehicle, e.g. the other bogie: a node
 /// with the same name but for numbers and words like front/back, nearest to where
 /// `place` moves `parent`.
@@ -972,13 +995,42 @@ pub fn add_parts(
     })
 }
 
-/// Put nodes (their text) into the model: by LOD and the index of their parent.
+/// How many nodes a node's text makes, with all that is on it.
+fn count_nodes(text: &str) -> usize {
+    fn count(n: &Node) -> usize {
+        let kids = n.as_table().and_then(|t| t.get_table("children"));
+        1 + kids
+            .into_iter()
+            .flat_map(Table::array)
+            .map(count)
+            .sum::<usize>()
+    }
+    LuaFile::parse(format!("function data() return {text} end")).map_or(1, |f| count(&f.root))
+}
+
+/// Put nodes (their text) into the model: by LOD and the index of their parent. What
+/// the metadata places on nodes by number keeps its node.
 pub(crate) fn insert_children(
     e: &mut Edits,
     mdl: &Mdl,
     new: BTreeMap<(usize, usize), Vec<String>>,
 ) -> Result<(), String> {
     let src = &mdl.file.src;
+    // What goes by number counts the nodes in order, and the new ones come after
+    // everything that is on their parent.
+    let nodes = mdl.nodes(0);
+    let after: Vec<(usize, usize)> = new
+        .iter()
+        .filter(|((lod, _), _)| *lod == 0)
+        .map(|((_, parent), texts)| {
+            let last = subtree(&nodes, *parent).last().copied().unwrap_or(*parent);
+            (last, texts.iter().map(|t| count_nodes(t)).sum())
+        })
+        .collect();
+    crate::tilt::renumber(mdl, e, &|i| {
+        let before = after.iter().filter(|(last, _)| *last < i);
+        (i < nodes.len()).then(|| i + before.map(|(_, n)| n).sum::<usize>())
+    });
     for ((lod, parent), texts) in new {
         let node = lod_node_tables(mdl, lod)[parent];
         match node.as_table().and_then(|t| t.get("children")) {

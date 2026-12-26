@@ -27,6 +27,8 @@ pub enum Cmd {
     PanWell,
     Tilt,
     Pantographs,
+    Places,
+    Lights,
     Decals,
     Parts,
     Splice,
@@ -66,6 +68,8 @@ impl Cmd {
         Cmd::PanWell,
         Cmd::Tilt,
         Cmd::Pantographs,
+        Cmd::Places,
+        Cmd::Lights,
         Cmd::ModelDetails,
         Cmd::SoundSets,
         Cmd::AssetMenus,
@@ -106,6 +110,8 @@ impl Cmd {
             Cmd::PanWell => "pan_well",
             Cmd::Tilt => "tilt",
             Cmd::Pantographs => "pantographs",
+            Cmd::Places => "places",
+            Cmd::Lights => "lights",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::Splice => "splice",
@@ -146,6 +152,8 @@ impl Cmd {
             Cmd::PanWell => "Recess Cutter…",
             Cmd::Tilt => "Tilt…",
             Cmd::Pantographs => "Pantographs…",
+            Cmd::Places => "Labels and seats…",
+            Cmd::Lights => "Lights…",
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
             Cmd::Splice => "Model Splicer…",
@@ -170,7 +178,7 @@ impl Cmd {
     /// names are short.
     fn also(self) -> &'static str {
         match self {
-            Cmd::LiveryWizard => "repaint a vehicle",
+            Cmd::LiveryWizard => "repaint copy a vehicle from the base game new livery",
             Cmd::Decals => {
                 "put images on the model nameplate plaque badge insignia raised letters text"
             }
@@ -180,7 +188,9 @@ impl Cmd {
             Cmd::Materials => "change material type new mtl glass emissive",
             Cmd::PanWell => "cut a pan well into the roof",
             Cmd::Tilt => "tilting train lean into curves",
+            Cmd::Lights => "headlight taillight marker lamp beam halogen led matrix interior saloon cab brightness emissive",
             Cmd::Pantographs => "raise lower fold overhead wire catenary animation",
+            Cmd::Places => "line number destination text driver crew passengers entry points entrances doors rows",
             Cmd::MakeIcons => "in-game store list icons screenshot",
             Cmd::ModelDetails => "name years power capacity particles",
             Cmd::SoundSets => "engine horn doors audio wav",
@@ -234,7 +244,9 @@ impl Cmd {
             Cmd::StagingAreas => {
                 "Compare your staging area with the game's, and update either one."
             }
-            Cmd::LiveryWizard => "Repaint a vehicle, step by step, as a new mod.",
+            Cmd::LiveryWizard => {
+                "Copy a vehicle into a mod of yours, with its textures ready to repaint."
+            }
             Cmd::Dependencies => "List the other mods this mod needs.",
             Cmd::ExportMod => "Save a copy of the mod without other mods' files.",
             Cmd::Validate => "Check the mod for problems.",
@@ -245,6 +257,10 @@ impl Cmd {
             Cmd::Pantographs => {
                 "Make a pantograph rise to the overhead wire and fold away without one."
             }
+            Cmd::Places => {
+                "Place text, drivers, passengers and the ways in and out in the 3D view."
+            }
+            Cmd::Lights => "Add lights, change the ones it has, and light the cab and saloon.",
             Cmd::Decals => {
                 "Put an image on the model's surface, or a nameplate or badge with depth."
             }
@@ -284,6 +300,8 @@ impl Cmd {
             Cmd::PanWell => ToolIcon::Well,
             Cmd::Tilt => ToolIcon::Tilt,
             Cmd::Pantographs => ToolIcon::Pantograph,
+            Cmd::Places => ToolIcon::Seat,
+            Cmd::Lights => ToolIcon::Lamp,
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
             Cmd::SoundSets => ToolIcon::Speaker,
@@ -319,13 +337,16 @@ impl Cmd {
         &[Cmd::PortMod, Cmd::ImportFbx, Cmd::CopyFile, Cmd::RenameFile],
     ];
 
-    /// The Help menu's commands, before what belongs to the desktop.
-    pub const HELP: &'static [Cmd] = &[
-        Cmd::Changes,
-        Cmd::Tour,
-        Cmd::Welcome,
-        Cmd::ReportBug,
-        Cmd::OpenCrashLogs,
+    /// The Help menu's commands, group by group, before what belongs to the desktop.
+    pub const HELP: &'static [&'static [Cmd]] = &[
+        &[Cmd::Settings],
+        &[
+            Cmd::Changes,
+            Cmd::Tour,
+            Cmd::Welcome,
+            Cmd::ReportBug,
+            Cmd::OpenCrashLogs,
+        ],
     ];
 
     /// The name CHANGELOG.md lists it under.
@@ -346,7 +367,7 @@ impl Cmd {
             "File"
         } else if within(Self::TOOLS) {
             "Tools"
-        } else if Self::HELP.contains(&self) {
+        } else if within(Self::HELP) {
             "Help"
         } else {
             "View"
@@ -354,8 +375,7 @@ impl Cmd {
         format!("{menu} › {}", self.label().trim_end_matches('…'))
     }
 
-    /// The Tools menu: painting, changing the model, finishing the mod, and the
-    /// editor itself.
+    /// The Tools menu: painting, changing the model and finishing the mod.
     pub const TOOLS: &'static [&'static [Cmd]] = &[
         &[Cmd::LiveryWizard, Cmd::Decals, Cmd::OpenInArtApp],
         &[
@@ -367,6 +387,8 @@ impl Cmd {
             Cmd::PanWell,
             Cmd::Tilt,
             Cmd::Pantographs,
+            Cmd::Places,
+            Cmd::Lights,
         ],
         &[
             Cmd::ModDetails,
@@ -377,7 +399,6 @@ impl Cmd {
             Cmd::StagingAreas,
             Cmd::ExportMod,
         ],
-        &[Cmd::Settings],
     ];
 
     pub fn default_shortcut(self) -> &'static str {
@@ -400,6 +421,8 @@ impl Cmd {
             Cmd::PanWell => "Ctrl+Shift+W",
             Cmd::Tilt => "Ctrl+Shift+K",
             Cmd::Pantographs => "Ctrl+Shift+U",
+            Cmd::Places => "Ctrl+Shift+N",
+            Cmd::Lights => "Ctrl+Shift+H",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::Splice => "Ctrl+Shift+X",

@@ -24,7 +24,9 @@ use crate::desktop;
 use crate::embellish::Embellishments;
 use crate::fbx_window::{Around, FbxEvent, FbxWindow, Host};
 use crate::file_ops::{FileOpEvent, FileOpWindow};
+use crate::flare::Outcome;
 use crate::hub::{HubEvent, HubWindow};
+use crate::lights_window::{LightEvent, LightsWindow};
 use crate::material_window::{MaterialEvent, MaterialWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
@@ -32,6 +34,7 @@ use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::pantographs::{PantoEvent, PantographWindow};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
+use crate::place_window::{self, PlaceEvent, PlaceWindow};
 use crate::port_window::{PortEvent, PortWindow};
 use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
 use crate::splice_window::{self, SpliceEvent, SpliceWindow};
@@ -43,7 +46,7 @@ use crate::tool_icons::{menu_entry, ToolIcon};
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
 use crate::welcome::{self, FirstStart};
-use crate::wizard::{Draft, Wizard, WizardEvent};
+use crate::wizard::{Wizard, WizardEvent};
 use blueprint::tour::{self, Tour};
 
 struct OpenModel {
@@ -117,11 +120,15 @@ pub struct App {
     /// The Pan well panel (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
     tilt: Option<TiltWindow>,
+    places: Option<PlaceWindow>,
+    /// Closed with changes that weren't saved: opened again as it was.
+    places_kept: Option<PlaceWindow>,
     /// The Import FBX panel.
     fbx: Option<FbxWindow>,
     /// The Port a mod window.
     port: Option<PortWindow>,
     pantographs: Option<PantographWindow>,
+    lights: Option<LightsWindow>,
     materials: Option<MaterialWindow>,
     /// The Parts panel (take parts off, put parts on).
     parts: Option<PartsWindow>,
@@ -186,12 +193,10 @@ pub struct App {
     crash_banner: Option<PathBuf>,
     /// The Report a bug window, and whether it's open. Closed, it keeps what was typed.
     bug_report: Option<(BugReport, bool)>,
-    resume_banner: Option<Draft>,
     /// Offer to add the AppImage to the app menu.
     menu_banner: bool,
     /// The app menu entry's state, checked once at start-up and after changes.
     menu_entry: desktop::MenuEntry,
-    last_autosave_check: f64,
     viewport: Viewport,
     updates: updater::ui::Updates,
     /// What changed in each version, and which tools are marked as new.
@@ -230,6 +235,58 @@ fn node_names(mdl: &Mdl) -> Vec<String> {
         .collect()
 }
 
+/// Splits `room` between two texts `want` wide: whatever one doesn't need goes to
+/// the other.
+fn share(room: f32, want: [f32; 2]) -> [f32; 2] {
+    let half = room / 2.0;
+    if want[0] + want[1] <= room {
+        want
+    } else if want[0] <= half {
+        [want[0], room - want[0]]
+    } else if want[1] <= half {
+        [room - want[1], want[1]]
+    } else {
+        [half, half]
+    }
+}
+
+/// How much of the top bar there is room for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct TopBar {
+    /// The app's name, in full or as its initials.
+    title: &'static str,
+    find: Find,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Find {
+    Named,
+    /// Only its shortcut.
+    Short,
+    None,
+}
+
+impl TopBar {
+    /// From roomy to tight.
+    const STEPS: [TopBar; 5] = [
+        TopBar::new("Modular Creation Engine", Find::Named),
+        TopBar::new("Modular Creation Engine", Find::Short),
+        TopBar::new("MCE", Find::Short),
+        TopBar::new("", Find::Short),
+        TopBar::new("", Find::None),
+    ];
+
+    const fn new(title: &'static str, find: Find) -> Self {
+        TopBar { title, find }
+    }
+
+    /// The first that fits in `room`, going by how wide each one is.
+    fn fitting(room: f32, width: impl Fn(&TopBar) -> f32) -> TopBar {
+        let fits = Self::STEPS.into_iter().find(|b| width(b) <= room);
+        fits.unwrap_or(Self::STEPS[Self::STEPS.len() - 1])
+    }
+}
+
 /// Where the Changes by tool window says a tool is.
 fn place_of(tool: &str) -> Place {
     let (at, opens) = match tool {
@@ -245,8 +302,8 @@ fn place_of(tool: &str) -> Place {
         "Multiple units" => ("Open a .mu.lua file".into(), false),
         "Mods list" => ("The left panel".into(), false),
         "Menus" => ("The top of the window".into(), false),
-        "Buttons and lists" => ("Settings › Embellishments".into(), false),
-        DISCORD => ("Settings › Discord".into(), true),
+        "Buttons and lists" => ("Help › Settings › Embellishments".into(), false),
+        DISCORD => ("Help › Settings › Discord".into(), true),
         "App menu" => ("The Help menu, in the AppImage".into(), false),
         "Copy and paste" => ("Every text box".into(), false),
         "Windows" => ("The Releases page on GitHub".into(), false),
@@ -285,8 +342,6 @@ impl App {
         theme::set_motion(&cc.egui_ctx, cfg.embellishments);
         let crash =
             crashlog::latest_crash_log(None).filter(|p| cfg.last_seen_crash.as_ref() != Some(p));
-        let resume =
-            Draft::load_autosave(&config::autosave_path()).filter(|d| *d != Draft::default());
         let ws = Self::workspace_for(&cfg, None);
         let menu_entry = desktop::status();
         let menu_banner = menu_entry == desktop::MenuEntry::Missing && !cfg.app_menu_declined;
@@ -313,9 +368,12 @@ impl App {
             model_edit: None,
             pan_well: None,
             tilt: None,
+            places: None,
+            places_kept: None,
             fbx: None,
             port: None,
             pantographs: None,
+            lights: None,
             materials: None,
             parts: None,
             splice: None,
@@ -355,10 +413,8 @@ impl App {
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
             bug_report: None,
-            resume_banner: resume,
             menu_banner,
             menu_entry,
-            last_autosave_check: 0.0,
             viewport: Viewport::new(cc.gl.clone()),
             updates: updater::ui::Updates::new(
                 &cc.egui_ctx,
@@ -379,12 +435,7 @@ impl App {
         }
         for arg in std::env::args().skip(1) {
             if arg == "--wizard" {
-                // Open the Livery Wizard straight away, resuming any autosave.
-                let d = app.resume_banner.take().unwrap_or_else(|| Draft {
-                    author: app.cfg.author.clone(),
-                    ..Default::default()
-                });
-                app.wizard = Some(Wizard::new(d, &app.ws));
+                app.open_wizard();
             } else if ["--edit-model", "--particles", "--all-values"].contains(&arg.as_str()) {
                 app.open_model_edit();
                 if let Some(w) = app.model_edit.as_mut() {
@@ -396,6 +447,12 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--labels" {
+                app.open_places(place_window::Tab::Labels);
+            } else if arg == "--seats" {
+                app.open_places(place_window::Tab::Seats);
+            } else if arg == "--entry-points" {
+                app.open_places(place_window::Tab::Entrances);
             } else if arg == "--tilt" {
                 app.open_tilt();
             } else if arg == "--import-fbx" || arg.starts_with("--import-fbx=") {
@@ -408,6 +465,8 @@ impl App {
                 app.open_port(&cc.egui_ctx, f.as_deref());
             } else if arg == "--pantographs" {
                 app.run(Cmd::Pantographs, &cc.egui_ctx);
+            } else if arg == "--lights" {
+                app.open_lights();
             } else if arg == "--materials" {
                 app.open_materials(None);
             } else if arg == "--parts" {
@@ -418,6 +477,8 @@ impl App {
                 app.open_splice(splice_window::Tab::Take);
             } else if arg == "--splice-paste" {
                 app.open_splice(splice_window::Tab::Paste);
+            } else if arg == "--splice-move" {
+                app.open_splice(splice_window::Tab::Move);
             } else if arg == "--splice-shorten" {
                 app.open_splice(splice_window::Tab::Shorten);
             } else if arg == "--splice-wall" {
@@ -609,20 +670,7 @@ impl App {
                     None => self.deps = Some(DepsWindow::new(tab, &self.ws, &self.cfg)),
                 }
             }
-            Cmd::LiveryWizard => {
-                if self.wizard.is_none() {
-                    let mut d = Draft {
-                        author: self.cfg.author.clone(),
-                        ..Default::default()
-                    };
-                    if let Some(m) = self.model.as_ref().and_then(|m| m.at.clone()) {
-                        if !matches!(m.scope, Scope::Current) {
-                            d.model = m.to_string();
-                        }
-                    }
-                    self.wizard = Some(Wizard::new(d, &self.ws));
-                }
-            }
+            Cmd::LiveryWizard => self.open_wizard(),
             Cmd::ModelDetails => self.open_model_edit(),
             Cmd::SoundSets => self.open_sound_sets(None),
             Cmd::AssetMenus => self.open_asset_menus(),
@@ -645,9 +693,11 @@ impl App {
             Cmd::Materials => self.open_materials(None),
             Cmd::PanWell => self.open_pan_well(),
             Cmd::Tilt => self.open_tilt(),
+            Cmd::Places => self.open_places(place_window::Tab::Labels),
             Cmd::ImportFbx => self.open_fbx(ctx, None),
             Cmd::PortMod => self.open_port(ctx, None),
             Cmd::Pantographs => self.open_pantographs(Vec::new()),
+            Cmd::Lights => self.open_lights(),
             Cmd::Decals => {
                 if self.viewport.decal_tool.is_some() {
                     self.viewport.decal_tool = None;
@@ -800,6 +850,9 @@ impl App {
         self.validating = Some((rx, announce));
         if announce {
             self.status = "Validating…".into();
+            if self.cfg.embellishments.flare {
+                self.viewport.play_flare(None);
+            }
         }
     }
 
@@ -810,6 +863,13 @@ impl App {
         let announce = *announce;
         match rx.try_recv() {
             Ok(r) => {
+                self.viewport.flare_result(Some(if r.has_errors() {
+                    Outcome::Errors
+                } else if r.count(Severity::Warning) > 0 {
+                    Outcome::Warnings
+                } else {
+                    Outcome::Clean
+                }));
                 if announce {
                     self.status = format!(
                         "Validated: {} error(s), {} warning(s), {} note(s)",
@@ -827,6 +887,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.viewport.flare_result(None);
                 if announce {
                     self.status = "Validation stopped unexpectedly (see the crash logs).".into();
                 }
@@ -840,6 +901,10 @@ impl App {
             self.status = "Select a texture in a material first.".into();
             return;
         };
+        self.start_art_app(&[tex]);
+    }
+
+    fn start_art_app(&mut self, textures: &[PathBuf]) {
         let cmd = self.cfg.art_app.trim().to_string();
         if cmd.is_empty() {
             self.status = "Set the art app command in Settings first.".into();
@@ -854,10 +919,13 @@ impl App {
         let prog = parts[0];
         match std::process::Command::new(prog)
             .args(&parts[1..])
-            .arg(&tex)
+            .args(textures)
             .spawn()
         {
-            Ok(_) => self.status = format!("Opened {} in the art app", tex.display()),
+            Ok(_) => {
+                let names: Vec<_> = (textures.iter()).map(|t| t.display().to_string()).collect();
+                self.status = format!("Opened {} in the art app", names.join(", "));
+            }
             Err(e) => self.status = format!("Couldn't start '{prog}': {e}"),
         }
     }
@@ -923,7 +991,7 @@ impl App {
             let mut all = cmds.iter().copied().flatten();
             all.any(|c| log.news(c.tool()).is_some())
         };
-        let help_marked = marked(&[Cmd::HELP]) || log.news(UPDATES).is_some();
+        let help_marked = marked(Cmd::HELP) || log.news(UPDATES).is_some();
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
             let mut e = menu_entry(c.icon(), c.label(), &c.shortcut_text(b), c.about());
             e.news = changelog::ui::news(log, c.tool());
@@ -936,13 +1004,43 @@ impl App {
         let find_hint = Cmd::CommandMenu.shortcut_text(b);
         egui::Panel::top("menu").frame(theme::chrome_frame()).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
+                let left = ui.cursor().left();
                 theme::tag(ui, "brand", 0, "TPF3", theme::p().accent);
-                ui.label(
-                    RichText::new("Modular Creation Engine")
-                        .family(theme::semibold())
-                        .color(theme::p().text),
-                );
-                ui.add_space(10.0);
+                let button = egui::TextStyle::Button.resolve(ui.style());
+                let bold = egui::FontId::new(button.size, theme::semibold());
+                let gap = ui.spacing().item_spacing.x;
+                let padded = |t: &str, f: &egui::FontId| theme::text_width(ui, t, f) + 28.0;
+                // The menus are as wide as they were in the last frame.
+                let menus_id = egui::Id::unique("menus-width");
+                let menus_width = ui.data(|d| d.get_temp(menus_id)).unwrap_or(190.0);
+                let fixed = ui.cursor().left() - left
+                    + menus_width
+                    + padded("Livery Wizard", &bold)
+                    + padded("Validate", &button)
+                    + padded("Screenshot", &button)
+                    + 4.0 * gap
+                    + 22.0;
+                let find_name = |f: Find| match f {
+                    Find::None => None,
+                    Find::Short if find_hint.is_empty() => Some("Find".to_string()),
+                    Find::Short => Some(find_hint.clone()),
+                    Find::Named if find_hint.is_empty() => Some("Find a command".to_string()),
+                    Find::Named => Some(format!("Find a command   {find_hint}")),
+                };
+                let bar = TopBar::fitting(ui.max_rect().width(), |b| {
+                    let title = theme::text_width(ui, b.title, &bold);
+                    let find = find_name(b.find).map_or(0.0, |t| padded(&t, &button) + gap);
+                    fixed + title + gap + find
+                });
+                if !bar.title.is_empty() {
+                    ui.label(
+                        RichText::new(bar.title)
+                            .font(bold)
+                            .color(theme::p().text),
+                    )
+                    .on_hover_text(format!("Modular Creation Engine {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(10.0);
+                }
                 let menus = ui.cursor().min;
                 theme::explained_menu(ui, "File", marked(Cmd::FILE), |ui| {
                     for cmds in Cmd::FILE {
@@ -992,10 +1090,12 @@ impl App {
                         }
                         clicked
                     };
-                    for c in Cmd::HELP {
-                        item(ui, *c, &mut cmd);
+                    for cmds in Cmd::HELP {
+                        for c in *cmds {
+                            item(ui, *c, &mut cmd);
+                        }
+                        theme::menu_gap(ui);
                     }
-                    theme::menu_gap(ui);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
                         desktop::MenuEntry::Missing => {
@@ -1024,6 +1124,8 @@ impl App {
                     theme::menu_note(ui, format!("Modular Creation Engine {}", env!("CARGO_PKG_VERSION")));
                 });
                 let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
+                let width = ui.cursor().left() - menus.x;
+                ui.data_mut(|d| d.insert_temp(menus_id, width));
                 tour::mark(ui.ctx(), "menus", egui::Rect::from_min_max(menus, end).expand(4.0));
                 // TPF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1048,15 +1150,15 @@ impl App {
                         cmd = Some(Cmd::LiveryWizard);
                     }
                     ui.add_space(12.0);
-                    let hint = if find_hint.is_empty() {
-                        "Find a command".to_string()
-                    } else {
-                        format!("Find a command   {find_hint}")
-                    };
-                    let r = theme::button(ui, RichText::new(hint).color(theme::p().muted));
-                    tour::mark(ui.ctx(), "find", r.rect);
-                    if r.clicked() {
-                        cmd = Some(Cmd::CommandMenu);
+                    if let Some(name) = find_name(bar.find) {
+                        let r = theme::button(ui, RichText::new(name).color(theme::p().muted));
+                        tour::mark(ui.ctx(), "find", r.rect);
+                        if r
+                            .on_hover_text("Find any command by its name and run it")
+                            .clicked()
+                        {
+                            cmd = Some(Cmd::CommandMenu);
+                        }
                     }
                 });
             });
@@ -1097,14 +1199,14 @@ impl App {
     }
 
     fn banners(&mut self, ui: &mut egui::Ui) {
-        if self.crash_banner.is_none() && self.resume_banner.is_none() && !self.menu_banner {
+        if self.crash_banner.is_none() && !self.menu_banner {
             return;
         }
         egui::Panel::top("banners")
             .frame(theme::panel_frame())
             .show(ui, |ui| {
                 if let Some(log) = self.crash_banner.clone() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.colored_label(
                             theme::p().warn,
                             "The editor crashed last time. A detailed log was saved:",
@@ -1126,7 +1228,7 @@ if theme::button(ui, "Report it…").clicked() {
                     });
                 }
                 if self.menu_banner {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             "Add Modular Creation Engine to your app menu, with its own icon in the launcher and taskbar?",
                         );
@@ -1141,26 +1243,6 @@ if theme::button(ui, "Report it…").clicked() {
                     })
                     .response
                     .on_hover_text("You can do this later from Help.");
-                }
-                if let Some(d) = self.resume_banner.clone() {
-                    ui.horizontal(|ui| {
-                        let what = if d.livery_name.is_empty() {
-                            "an unfinished livery".to_string()
-                        } else {
-                            format!("the unfinished livery \"{}\"", d.livery_name)
-                        };
-                        ui.label(format!("Autosave found {what}."));
-                        theme::button_group(ui, |ui| {
-if theme::button(ui, "Resume").clicked() {
-                            self.wizard = Some(Wizard::new(d, &self.ws));
-                            self.resume_banner = None;
-                        }
-                        if theme::button(ui, "Discard").clicked() {
-                            let _ = std::fs::remove_file(config::autosave_path());
-                            self.resume_banner = None;
-                        }
-});
-                    });
                 }
             });
     }
@@ -1275,12 +1357,12 @@ if theme::button(ui, "Resume").clicked() {
             backup_dir: Some(config::backup_dir()),
             protected: self.cfg.protected_dirs(),
         };
-        let folder = self.ws.current.clone();
+        let ws = self.ws.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         // Many large textures take a while.
         std::thread::spawn(move || {
             let done = how
-                .plan(&folder)
+                .plan(&ws)
                 .and_then(|p| p.commit(&opts).map_err(|e| e.to_string()));
             let _ = tx.send(done.map(|r| r.written.len()));
         });
@@ -1302,13 +1384,19 @@ if theme::button(ui, "Resume").clicked() {
             Ok(done) => done,
         };
         self.repairing = None;
+        let mut fixed = false;
         self.status = match done {
             Ok(n) => {
                 self.viewport.refresh();
+                fixed = true;
                 format!("Files corrected: {n}. The old ones are backed up.")
             }
             Err(e) => format!("Couldn't fix it: {e}"),
         };
+        if fixed {
+            // The open model may be one of them.
+            self.after_file_change(None);
+        }
         self.validate();
     }
 
@@ -1351,6 +1439,8 @@ if theme::button(ui, "Resume").clicked() {
         let panel = egui::Panel::left("tree")
             .resizable(true)
             .default_size(300.0)
+            // Room for two buttons side by side.
+            .min_size(220.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| {
                 // One line per row: long paths are cut short, the full one shows on hover.
@@ -1419,15 +1509,15 @@ if theme::button(ui, "Resume").clicked() {
         }
     }
 
-    /// "Mods › mod › model" along the top of the panel; each part goes back to that
-    /// level.
+    /// "Mods › mod › model" along the top of the panel; each part goes to that level.
+    /// An open model's own view has its name right below, so there it is left out.
     fn breadcrumb(&self, ui: &mut egui::Ui, nav: &mut Nav) {
         let c = theme::p();
         let mod_name = self.mod_root.as_deref().map(|r| self.mod_title(r));
-        let model_name = if self.view == PanelView::Unit {
-            self.unit.as_ref().and_then(|u| u.file.file_name())
-        } else {
-            self.model.as_ref().and_then(|m| m.file.file_name())
+        let model_name = match self.view {
+            PanelView::Model => None,
+            PanelView::Unit => self.unit.as_ref().and_then(|u| u.file.file_name()),
+            _ => self.model.as_ref().and_then(|m| m.file.file_name()),
         }
         .map(|n| n.to_string_lossy().into_owned());
         ui.horizontal(|ui| {
@@ -1445,31 +1535,41 @@ if theme::button(ui, "Resume").clicked() {
                     *nav = Nav::To(v);
                 }
             }
-            let crumb = |ui: &mut egui::Ui, text: &str, here: bool| -> bool {
-                let t = RichText::new(text).monospace().size(11.5);
-                if here {
-                    ui.label(t.color(c.text));
-                    false
+            let font = egui::FontId::monospace(11.5);
+            let crumb = |ui: &mut egui::Ui, text: &str, room: f32, here: bool| -> bool {
+                let shown = theme::shorten(ui, text, &font, room);
+                let cut = shown != text;
+                let t = RichText::new(shown).font(font.clone());
+                let r = if here {
+                    ui.label(t.color(c.text))
                 } else {
                     ui.add(egui::Label::new(t.color(c.accent)).sense(egui::Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                }
+                };
+                let r = if cut { r.on_hover_text(text) } else { r };
+                !here && r.clicked()
             };
-            if crumb(ui, "MODS", self.view == PanelView::Mods) {
+            if crumb(ui, "MODS", f32::INFINITY, self.view == PanelView::Mods) {
                 *nav = Nav::To(PanelView::Mods);
             }
+            // The names share what is left of the line.
+            let names = [mod_name.as_deref(), model_name.as_deref()];
+            let mark = theme::text_width(ui, "›", &egui::TextStyle::Body.resolve(ui.style()));
+            let marks = names.iter().flatten().count() as f32 * (mark + 8.0);
+            let [mod_room, model_room] = share(
+                (ui.available_width() - marks - 1.0).max(0.0),
+                names.map(|n| n.map_or(0.0, |n| theme::text_width(ui, n, &font))),
+            );
             if let Some(m) = &mod_name {
                 ui.label(RichText::new("›").color(c.muted));
-                if crumb(ui, m, self.view == PanelView::Models) {
+                if crumb(ui, m, mod_room, self.view == PanelView::Models) {
                     *nav = Nav::To(PanelView::Models);
                 }
             }
             if let Some(m) = &model_name {
                 ui.label(RichText::new("›").color(c.muted));
-                let here = matches!(self.view, PanelView::Model | PanelView::Unit);
-                if crumb(ui, m, here) {
-                    *nav = Nav::To(self.view);
+                if crumb(ui, m, model_room, self.view == PanelView::Unit) {
+                    *nav = Nav::To(PanelView::Model);
                 }
             }
         });
@@ -1551,19 +1651,15 @@ if theme::button(ui, "Resume").clicked() {
     fn mods_list(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
         let count = self.mods_rows().len();
         theme::section_label(ui, &format!("Mods ({count})"));
-        ui.horizontal(|ui| {
-            theme::button_group(ui, |ui| {
-if theme::button(ui, "Add mods folder…")
-                .on_hover_text("A folder that holds mods, such as your staging area. Every mod inside it is listed here.")
-                .clicked()
-            {
-                *nav = Nav::AddModsFolder;
-            }
-            if theme::button(ui, "Open mod…").clicked() {
-                *nav = Nav::Cmd(Cmd::OpenMod);
-            }
-});
-        });
+        let buttons = [
+            ("Add mods folder…", "A folder that holds mods, such as your staging area. Every mod inside it is listed here."),
+            ("Open mod…", "Open one mod's folder (Ctrl+Shift+O)"),
+        ];
+        match theme::button_grid(ui, 2, &buttons) {
+            Some(0) => *nav = Nav::AddModsFolder,
+            Some(_) => *nav = Nav::Cmd(Cmd::OpenMod),
+            None => {}
+        }
         if count == 0 {
             ui.add_space(4.0);
             ui.weak("No mods yet. Add the folder your mods live in.");
@@ -1715,23 +1811,21 @@ if theme::button(ui, "Add mods folder…")
         }
         if !read_only {
             let dirs = [self.cfg.staging_area(), self.cfg.game_staging_area()];
-            ui.horizontal(|ui| {
-                theme::button_group(ui, |ui| {
-                    if theme::button(ui, "Mod details…")
-                        .on_hover_text("Change this mod's name, description and creators")
-                        .clicked()
-                    {
-                        *nav = Nav::ModDetails(root.clone());
-                    }
-                    if dirs.iter().flatten().any(|d| root.starts_with(d))
-                        && theme::button(ui, "Staging areas…")
-                            .on_hover_text("Compare your copy of this mod with the game's, and update either one")
-                            .clicked()
-                    {
-                        *nav = Nav::Staging(root.clone());
-                    }
-                });
-            });
+            let mut buttons = vec![(
+                "Mod details…",
+                "Change this mod's name, description and creators",
+            )];
+            if dirs.iter().flatten().any(|d| root.starts_with(d)) {
+                buttons.push((
+                    "Staging areas…",
+                    "Compare your copy of this mod with the game's, and update either one",
+                ));
+            }
+            match theme::button_grid(ui, 2, &buttons) {
+                Some(0) => *nav = Nav::ModDetails(root.clone()),
+                Some(_) => *nav = Nav::Staging(root.clone()),
+                None => {}
+            }
             ui.add_space(4.0);
         }
         let open_unit = self.unit.as_ref().map(|u| (u.file.clone(), u.is_dirty()));
@@ -2186,84 +2280,49 @@ if theme::button(ui, "Add mods folder…")
         editable: bool,
     ) -> Option<Cmd> {
         let m = self.model.as_ref()?;
-        let mut open = None;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(
-                    m.file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                )
-                .family(theme::semibold())
-                .size(14.5)
-                .color(theme::p().text),
-            );
-            if editable {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    theme::button_group(ui, |ui| {
-if theme::button(ui, "Rename…")
-                        .on_hover_text("Rename this model and fix every path to it (F2)")
-                        .clicked()
-                    {
-                        *pending = Some((Op::Rename, m.file.clone()));
-                    }
-                    if theme::button(ui, "Copy…")
-                        .on_hover_text(
-                            "Make a copy of this model next to it or in another folder (Ctrl+D)",
-                        )
-                        .clicked()
-                    {
-                        *pending = Some((Op::Copy, m.file.clone()));
-                    }
-                    if theme::button(ui, "Edit…")
-                        .on_hover_text("Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+M)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::ModelDetails);
-                    }
-});
-                });
-            } else if m.mdl.is_ok() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Details…")
-                        .on_hover_text("Look at this model's name, years, power, capacity, particles and every other value (Ctrl+M). It can't be changed here.")
-                        .clicked()
-                    {
-                        open = Some(Cmd::ModelDetails);
-                    }
-                });
-            }
-        });
+        let c = theme::p();
+        let name = m.file.file_name().unwrap_or_default().to_string_lossy();
+        theme::short_label(
+            ui,
+            &name,
+            &name,
+            egui::FontId::new(14.5, theme::semibold()),
+            c.text,
+        );
         if let Some(at) = &m.at {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            // The file's name is right above.
             let at = at.to_string();
-            ui.label(RichText::new(&at).small().color(theme::p().muted))
-                .on_hover_text(at);
+            let folder = at.strip_suffix(&*name).unwrap_or(&at);
+            theme::short_label(ui, folder.trim_end_matches('/'), &at, font, c.muted);
         }
+        ui.add_space(2.0);
+        let mut open = None;
         if editable {
-            ui.horizontal(|ui| {
-                theme::button_group(ui, |ui| {
-                    if theme::button(ui, "Decals…")
-                        .on_hover_text("Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::Decals);
-                    }
-                    if theme::button(ui, "Parts…")
-                        .on_hover_text("Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::Parts);
-                    }
-                    if theme::button(ui, "Materials…")
-                        .on_hover_text("Change a material's type, textures and settings, or make a new material (Ctrl+Shift+T)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::Materials);
-                    }
-                });
-            });
+            let clicked = theme::button_grid(ui, 3, &[
+                ("Edit…", "Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+M)"),
+                ("Copy…", "Make a copy of this model next to it or in another folder (Ctrl+D)"),
+                ("Rename…", "Rename this model and fix every path to it (F2)"),
+                ("Decals…", "Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)"),
+                ("Parts…", "Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)"),
+                ("Materials…", "Change a material's type, textures and settings, or make a new material (Ctrl+Shift+T)"),
+            ]);
+            match clicked {
+                Some(0) => open = Some(Cmd::ModelDetails),
+                Some(1) => *pending = Some((Op::Copy, m.file.clone())),
+                Some(2) => *pending = Some((Op::Rename, m.file.clone())),
+                Some(3) => open = Some(Cmd::Decals),
+                Some(4) => open = Some(Cmd::Parts),
+                Some(5) => open = Some(Cmd::Materials),
+                _ => {}
+            }
+        } else if m.mdl.is_ok() {
+            let about = "Look at this model's name, years, power, capacity, particles and every other value (Ctrl+M). It can't be changed here.";
+            if theme::button_grid(ui, 3, &[("Details…", about)]).is_some() {
+                open = Some(Cmd::ModelDetails);
+            }
         }
+        ui.add_space(4.0);
         open
     }
 
@@ -2484,9 +2543,16 @@ if theme::button(ui, "Rename…")
             self.viewport.plate = self.name_plate().filter(|_| !own);
             self.viewport.show(ui, &highlight);
             if let Some(n) = self.viewport.clicked_label.take() {
-                self.open_model_edit();
-                if let Some(w) = self.model_edit.as_mut() {
-                    w.open_label(n);
+                if self.editable_model() {
+                    self.open_places(place_window::Tab::Labels);
+                    if let Some(w) = self.places.as_mut() {
+                        w.choose_label(n);
+                    }
+                } else {
+                    self.open_model_edit();
+                    if let Some(w) = self.model_edit.as_mut() {
+                        w.open_label(n);
+                    }
                 }
             }
         });
@@ -2547,12 +2613,15 @@ if theme::button(ui, "Rename…")
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         // The Parts, Pan well and Materials panels take its place.
-        let taken = self.parts.is_some()
+        let taken = self.wizard.is_some()
+            || self.parts.is_some()
             || self.splice.is_some()
             || self.pan_well.is_some()
             || self.pantographs.is_some()
+            || self.lights.is_some()
             || self.materials.is_some()
             || self.tilt.is_some()
+            || self.places.is_some()
             || self.fbx.is_some();
         if self.selection == Selection::None || self.model.is_none() || taken {
             return;
@@ -2751,6 +2820,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_pantographs();
         self.materials = None;
@@ -3116,9 +3186,11 @@ if theme::button(ui, "Rename…")
             (self.splice.is_some(), Cmd::Splice),
             (self.pan_well.is_some(), Cmd::PanWell),
             (self.tilt.is_some(), Cmd::Tilt),
+            (self.places.is_some(), Cmd::Places),
             (self.fbx.is_some(), Cmd::ImportFbx),
             (self.port.is_some(), Cmd::PortMod),
             (self.pantographs.is_some(), Cmd::Pantographs),
+            (self.lights.is_some(), Cmd::Lights),
             (self.viewport.decal_tool.is_some(), Cmd::Decals),
             (self.model_edit.is_some(), Cmd::ModelDetails),
             (self.mod_details.is_some(), Cmd::ModDetails),
@@ -3357,6 +3429,7 @@ if theme::button(ui, "Rename…")
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
         // They all take the same place, and most the same clicks.
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_parts();
         self.close_pantographs();
@@ -3410,6 +3483,68 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// A tool with a panel on the right is open, other than the Livery Wizard.
+    fn other_tool_open(&self) -> bool {
+        self.parts.is_some()
+            || self.splice.is_some()
+            || self.pan_well.is_some()
+            || self.pantographs.is_some()
+            || self.materials.is_some()
+            || self.tilt.is_some()
+            || self.places.is_some()
+            || self.lights.is_some()
+            || self.fbx.is_some()
+            || self.viewport.decal_tool.is_some()
+    }
+
+    fn open_wizard(&mut self) {
+        if self.wizard.is_some() {
+            return;
+        }
+        if self.materials.as_ref().is_some_and(|w| w.is_dirty()) {
+            self.status = "Save or close the Materials panel first.".into();
+            return;
+        }
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.close_places();
+        self.close_fbx();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        let own = self.editable_model().then_some(self.mod_root.as_deref());
+        self.wizard = Some(Wizard::new(&self.cfg, own.flatten()));
+    }
+
+    fn wizard_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.wizard.as_mut() else {
+            return;
+        };
+        let model = self.model.as_ref().and_then(|m| m.at.as_ref());
+        match w.show(ui, &self.ws, &self.cfg, model) {
+            WizardEvent::None => {}
+            WizardEvent::Close => self.wizard = None,
+            WizardEvent::Open(f) => self.open_path(&f),
+            WizardEvent::Written(w) => {
+                self.wizard = None;
+                if self.cfg.author.is_empty() && !w.author.is_empty() {
+                    self.cfg.author = w.author.clone();
+                    self.save_config();
+                }
+                self.open_path(&w.model);
+                self.status = format!("Livery written to {}", w.mod_root.display());
+                for n in &w.notes {
+                    self.status += &format!(". {}", n.trim_end_matches('.'));
+                }
+                self.selected_texture = w.to_paint.first().cloned();
+                if w.open_art_app && !w.to_paint.is_empty() {
+                    self.start_art_app(&w.to_paint);
+                }
+            }
+        }
+    }
+
     fn open_tilt(&mut self) {
         // As for the Recess Cutter, a train set opened earlier stays in memory.
         let Some(m) = &self.model else {
@@ -3431,6 +3566,7 @@ if theme::button(ui, "Rename…")
         }
         crashlog::action(format!("tilt panel: {}", m.file.display()));
         self.tilt = Some(TiltWindow::new(&self.ws, m.file.clone(), mdl));
+        self.close_places();
         self.close_fbx();
         self.close_parts();
         self.close_pan_well();
@@ -3445,6 +3581,7 @@ if theme::button(ui, "Rename…")
             self.close_parts();
             self.close_pan_well();
             self.close_tilt();
+            self.close_places();
             self.close_pantographs();
             self.materials = None;
             self.viewport.decal_tool = None;
@@ -3523,6 +3660,92 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Open the Labels and seats panel.
+    fn open_places(&mut self, tab: place_window::Tab) {
+        if let Some(w) = &mut self.places {
+            w.go_to(tab);
+            return;
+        }
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then place its labels and seats.".into()
+            } else {
+                "Open a vehicle model first, then place its labels and seats.".into()
+            };
+            return;
+        };
+        let Ok(mdl) = &m.mdl else {
+            self.status =
+                "This model can't be read, so its labels and seats can't be changed.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then change the copy.".into();
+            return;
+        }
+        crashlog::action(format!("labels and seats: {}", m.file.display()));
+        let kept = self.places_kept.take();
+        let kept = kept.filter(|w| w.file == m.file && w.is_of(mdl));
+        if kept.is_some() {
+            self.status = "Your changes from before are still here, not saved yet.".into();
+        }
+        let mut w = kept.unwrap_or_else(|| PlaceWindow::new(m.file.clone(), mdl, tab));
+        w.go_to(tab);
+        // These take the same place and the same clicks.
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.close_fbx();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        self.places = Some(w);
+    }
+
+    fn close_places(&mut self) {
+        let Some(mut w) = self.places.take() else {
+            return;
+        };
+        w.leave(&mut self.viewport);
+        if w.is_changed() {
+            self.status = "Labels and seats: your changes aren't saved yet. Open it again to go on with them.".into();
+            self.places_kept = Some(w);
+        }
+    }
+
+    fn places_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.places.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_places();
+            return;
+        };
+        match w.show(
+            ui,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            PlaceEvent::None => {}
+            PlaceEvent::Close => self.close_places(),
+            PlaceEvent::Saved(done) => {
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                self.validate();
+                // Its numbers are out of date.
+                self.model_edit = None;
+            }
+        }
+    }
+
     fn close_tilt(&mut self) {
         if self.tilt.take().is_some() {
             self.viewport.set_extras(&[]);
@@ -3589,13 +3812,97 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_lights();
+        self.close_places();
         self.close_fbx();
         self.materials = None;
         self.viewport.decal_tool = None;
         self.pantographs = Some(w);
     }
 
+    /// Open the Lights panel.
+    fn open_lights(&mut self) {
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then change its lights.".into()
+            } else {
+                "Open a model first, then change its lights.".into()
+            };
+            return;
+        };
+        let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) else {
+            self.status =
+                "This model can't be read, or isn't in a mod, so its lights can't be changed."
+                    .into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Copy to edit), then change the copy.".into();
+            return;
+        }
+        crashlog::action(format!("lights panel: {}", m.file.display()));
+        let w = LightsWindow::new(&self.ws, m.file.clone(), at.clone(), mdl);
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.close_places();
+        self.close_fbx();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        self.lights = Some(w);
+    }
+
+    fn close_lights(&mut self) {
+        if self.lights.take().is_some() {
+            self.viewport.set_lights(None);
+            self.viewport.set_extras(&[]);
+            self.viewport.splice = None;
+            self.viewport.splice_input = None;
+            self.viewport.picking = false;
+            self.viewport.picked = None;
+        }
+    }
+
+    fn lights_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.lights.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_lights();
+            return;
+        };
+        match w.show(
+            ui,
+            &self.ws,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            LightEvent::None => {}
+            LightEvent::Close => self.close_lights(),
+            LightEvent::Saved(done) => {
+                crashlog::action(format!("lights: {}", done.message));
+                self.viewport.set_lights(None);
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                // Its node numbers are out of date.
+                self.model_edit = None;
+                self.validate();
+            }
+        }
+    }
+
     fn close_pantographs(&mut self) {
+        // Whatever closes that panel is about to take this one's place too.
+        self.close_lights();
         if self.pantographs.take().is_some() {
             self.viewport.set_well_preview(None);
             self.viewport.set_extras(&[]);
@@ -3648,15 +3955,16 @@ if theme::button(ui, "Rename…")
             self.status = "Parts can only be changed in a mod of your own. Copy this one somewhere editable first (Copy to edit, or the Livery Wizard).".into();
             return;
         }
-        if let (Ok(_), Some(at)) = (&m.mdl, &m.at) {
+        if let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) {
             crashlog::action(format!("parts window: {}", m.file.display()));
-            let w = PartsWindow::new(&self.ws, &m.file, at.clone(), tab);
+            let w = PartsWindow::new(&self.ws, &m.file, at.clone(), mdl, tab);
             // Both take the same place and the same clicks.
             self.close_splice();
             self.parts = Some(w);
             self.viewport.decal_tool = None;
             self.close_pan_well();
             self.close_tilt();
+            self.close_places();
             self.close_fbx();
             self.close_pantographs();
             self.materials = None;
@@ -3691,6 +3999,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_pantographs();
         self.materials = None;
@@ -3844,6 +4153,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_pantographs();
     }
@@ -4316,6 +4626,7 @@ if theme::button(ui, "Rename…")
             motion: self.cfg.embellishments,
             wireframe: self.viewport.load_animation(),
             replay: false,
+            flare: None,
         };
         let before = fx;
         let presence = &self.discord;
@@ -4489,6 +4800,9 @@ if theme::button(ui, "Rename…")
         if fx.replay {
             self.viewport.replay();
         }
+        if let Some(outcome) = fx.flare {
+            self.viewport.play_flare(Some(outcome));
+        }
         if save {
             let f = self.settings_text.clone().unwrap();
             self.cfg.game_dir = Some(f.game_dir.trim())
@@ -4596,13 +4910,20 @@ impl eframe::App for App {
         if let Some(c) = self.tree_panel(ui) {
             self.run(c, &ctx);
         }
+        // It stands where they do, so it gives way to any of them.
+        if self.other_tool_open() {
+            self.wizard = None;
+        }
         if self.viewport.decal_tool.is_some() {
             self.decals_panel(ui);
         } else {
+            self.wizard_panel(ui);
             self.pan_well_panel(ui);
             self.tilt_panel(ui);
+            self.places_panel(ui);
             self.fbx_panel(ui);
             self.pantograph_panel(ui);
+            self.lights_panel(ui);
             self.parts_panel(ui);
             self.splice_panel(ui);
             self.materials_panel(ui);
@@ -4636,44 +4957,6 @@ impl eframe::App for App {
         self.changes_window(&ctx);
         self.note_used();
 
-        if let Some(w) = self.wizard.as_mut() {
-            match w.show(&ctx, &self.ws, &self.cfg) {
-                WizardEvent::None => {}
-                WizardEvent::Close => {
-                    // Closing keeps the autosave so it can be resumed; finishing deletes it.
-                    self.wizard = None;
-                }
-                WizardEvent::Written { mod_root, model } => {
-                    let author = w.draft.author.clone();
-                    let _ = std::fs::remove_file(config::autosave_path());
-                    if self.cfg.author.is_empty() && !author.is_empty() {
-                        self.cfg.author = author;
-                        self.save_config();
-                    }
-                    self.wizard = None;
-                    self.mod_root = Some(mod_root);
-                    self.open_path(&model);
-                    self.status = format!(
-                        "Livery written to {}. {}",
-                        self.mod_root
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default(),
-                        self.status
-                    );
-                }
-            }
-            // Autosave the form every couple of seconds.
-            let now = ctx.input(|i| i.time);
-            if now - self.last_autosave_check > 2.0 {
-                self.last_autosave_check = now;
-                if let Some(w) = self.wizard.as_mut() {
-                    w.autosave(&config::autosave_path());
-                }
-            }
-            ctx.request_repaint_after(std::time::Duration::from_secs(2));
-        }
-
         if let Some(mut t) = self.tour.take() {
             if t.show(&ctx) {
                 self.tour = Some(t);
@@ -4683,9 +4966,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.viewport.destroy();
-        if let Some(w) = self.wizard.as_mut() {
-            w.autosave(&config::autosave_path());
-        }
     }
 }
 
@@ -5021,16 +5301,15 @@ impl App {
             HubEvent::Close => self.hub = None,
             HubEvent::OpenModel(p) => self.open_path(&p),
             HubEvent::Repaint(model) => {
-                if self.wizard.is_some() {
-                    self.status = "Finish or close the Livery Wizard that's open first.".into();
-                    return;
+                let at = crate::wizard::parse_resolved(&model).map(|at| self.ws.locate(&at));
+                match at {
+                    Some(Location::Found(f)) => {
+                        self.hub = None;
+                        self.open_path(&f);
+                        self.open_wizard();
+                    }
+                    _ => self.status = format!("{model} can't be found."),
                 }
-                let d = Draft {
-                    author: self.cfg.author.clone(),
-                    model,
-                    ..Default::default()
-                };
-                self.wizard = Some(Wizard::new(d, &self.ws));
             }
             HubEvent::SetHubDir(d) => {
                 self.cfg.hub_dirs = vec![d];
@@ -5106,7 +5385,36 @@ fn describe_path(p: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_words, place_of, CHANGELOG};
+    use super::{command_words, place_of, share, Cmd, Find, TopBar, CHANGELOG};
+
+    #[test]
+    fn two_names_share_a_line() {
+        assert_eq!(share(100.0, [30.0, 40.0]), [30.0, 40.0]);
+        assert_eq!(share(100.0, [30.0, 400.0]), [30.0, 70.0]);
+        assert_eq!(share(100.0, [400.0, 30.0]), [70.0, 30.0]);
+        assert_eq!(share(100.0, [400.0, 300.0]), [50.0, 50.0]);
+    }
+
+    #[test]
+    fn the_top_bar_gives_way_step_by_step() {
+        let width = |b: &TopBar| {
+            let find = match b.find {
+                Find::Named => 150.0,
+                Find::Short => 60.0,
+                Find::None => 0.0,
+            };
+            500.0 + b.title.len() as f32 * 7.0 + find
+        };
+        let titles: Vec<_> = [900.0, 730.0, 590.0, 565.0, 300.0]
+            .map(|room| TopBar::fitting(room, width))
+            .into();
+        assert_eq!(titles, TopBar::STEPS);
+    }
+
+    #[test]
+    fn settings_are_in_the_help_menu() {
+        assert_eq!(Cmd::Settings.place(), "Help › Settings");
+    }
 
     /// A new version needs its notes in CHANGELOG.md: they go into the app, the
     /// update bar and the release's page.

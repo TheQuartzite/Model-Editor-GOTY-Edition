@@ -214,7 +214,7 @@ fn about(ui: &mut egui::Ui, l: &Label, facing: bool, clickable: bool) {
         ui.label("Its text faces away from here.");
     }
     if clickable && l.car.is_none() {
-        ui.weak("Click to see its values.");
+        ui.weak("Click to change it.");
     }
 }
 

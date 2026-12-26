@@ -9,6 +9,36 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.1 (2026-12-26)
+
+- **Fixed · Model Splicer · Pieces stay with the body.** A pasted piece now hangs on the body, which the game sets on its bogies. Before, it could part from it on slopes and in curves.
+- **New · Model Splicer · Attach to the body.** Shown when a piece pasted earlier hangs beside the body. It attaches the piece without moving it.
+- **New · Validate · Parts that aren't attached to the body.** A warning names them, and Fix attaches them all, keeping a backup.
+- **Changed · Add or remove parts · Attach to starts at the body.** Added parts go along with it on slopes and in curves, unless you choose another part.
+- **New · Decals · Fidelity for raised plates.** A slider that takes triangles out of a nameplate or plaque: curves get coarser, letters stay readable. The count shows under it.
+- **New · 3D preview · Validation effect.** Validate plays rings of light round the model: gold if the mod is clean, violet for warnings, red for errors. Settings › Embellishments.
+- **New · Model Splicer · Effects.** A short light effect over the piece when you copy, cut, delete, paste, move, shorten, add a wall or attach. Settings › Embellishments.
+- **Changed · Tilt · The pantograph's head stays centred.** The arms swing back on their base as the body leans, so the wire keeps to the middle of the head. Open Tilt and save a model again.
+- **Fixed · Tilt · No gap below the head.** At a full lean the head no longer slides away from the arms of a narrow pantograph.
+- **Changed · Menus · Settings is in the Help menu.** It was at the foot of the Tools menu. Ctrl+Comma still opens it.
+- **Changed · Mods list · Full names above the model panel.** The model's name has its own line and the buttons below are one size. Long names lose their middle; point at them for all of it.
+- **Fixed · Menus · Narrow windows.** The command search no longer covers the menus, and the rows above the 3D preview wrap instead of running off the edge.
+- **Changed · Livery Wizard · One panel beside the 3D view.** It replaces the four-step window and works on the open vehicle: tick what to repaint, name it, create.
+- **New · Livery Wizard · Textures copied to paint over.** A ticked material gets a copy of its original texture in your mod, opened in your art app. A painted file can be used instead.
+- **New · Livery Wizard · Copy just the model.** With nothing ticked, only the model goes into your mod, ready for new decals or parts. Works for base game vehicles too.
+- **New · Model Splicer · Move single parts.** The Move tab takes one door, window or bogie by a click and moves it about the vehicle. Doors keep their animations, bogies their wheels.
+- **New · Model Splicer · Copies and swapped bodyside.** Place a copy instead, or let the bodyside round a door or window change places with the one at the new place.
+- **Changed · Model Splicer · Grouped parts lists.** Parts are listed by kind, such as Doors or Interior, with one tick for each group. "Cut or copy" is now called "Cut".
+- **Fixed · Add or remove parts · Node numbers.** Seats and other details that name a part by its number stay with that part when parts are added or removed.
+- **New · Labels and seats · Place them in the 3D view.** Add, move, turn, copy and remove labels, passenger and driver seats and entry points. Tools menu, Ctrl+Shift+N.
+- **New · Labels and seats · Rows of seats, doors.** Fills a coach with rows of seats at once, and puts an entry point at each door.
+- **Changed · 3D preview · Label numbers.** Click a label's number to change that label in Labels and seats. It used to open All values.
+- **New · Lights · Add a light on its own.** Headlight, marker light or taillight, placed by a click on the model, with copies for the other side and the other end.
+- **New · Lights · Halogen, LED matrix or plain.** Choose the lamp's look, shape, size, colour and number of LEDs, with or without a lens and housing.
+- **New · Lights · Change the ones it has.** Click a light to move it, turn it, give it another look, or set its beam, colour, and when it's lit.
+- **New · Lights · Light the inside.** Saloon and cab lights that stay inside, and a list to set which materials of the mod they reach.
+- **New · Lights · See them before you save.** The 3D view shows lamps, beams and what they shine on, by day or at night.
+
 ## 7.1.0 (2026-12-25)
 
 - **Changed · Updates · New name: Modular Creation Engine.** MCE for short. It was called TPF3 Model Editor. Your settings, staging areas, clipboard and recent files stay as they are.

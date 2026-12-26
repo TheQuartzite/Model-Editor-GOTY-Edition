@@ -653,9 +653,7 @@ fn to_lift(mdl: &Mdl, lod: usize, heads: &Heads) -> (Vec<(usize, usize)>, Vec<us
 /// Hang the pantographs on nodes that don't lean, where they are in the model now.
 /// `None` if there is nothing to move.
 fn lifted(mdl: &Mdl, heads: &Heads, notes: &mut Vec<String>) -> Result<Option<Mdl>, String> {
-    let src = &mdl.file.src;
-    let mut e = Edits::new();
-    let mut numbers: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut moves = Vec::new();
     for lod in 0..mdl.lods().len() {
         let nodes = mdl.nodes(lod);
         let (lift, stuck) = to_lift(mdl, lod, heads);
@@ -667,50 +665,9 @@ fn lifted(mdl: &Mdl, heads: &Heads, notes: &mut Vec<String>) -> Result<Option<Md
                 ));
             }
         }
-        if lift.is_empty() {
-            continue;
-        }
-        let tables = lod_node_tables(mdl, lod);
-        for (p, target) in &lift {
-            let back = invert(&world_of(mdl, lod, *target)).ok_or_else(|| {
-                format!(
-                    "\"{}\" is squashed flat, so nothing can hang on it",
-                    leaf(&nodes[*target].node_path)
-                )
-            })?;
-            let span = tables[*p].span;
-            let mut own = Edits::new();
-            let place = mat_mul(&back, &world_of(mdl, lod, *p));
-            set_field(&mut own, src, tables[*p], "transf", &matrix(&place));
-            let text = edited(src, span, &own)?;
-            remove_entry(&mut e, src, span.start, span.end);
-            let list = tables[*target]
-                .as_table()
-                .and_then(|t| t.get("children"))
-                .filter(|c| c.as_table().is_some())
-                .ok_or("the model lists its parts in a script, which the editor can't change")?;
-            crate::mdl_edit::insert_entry(&mut e, src, list, &text);
-        }
-        if lod == 0 {
-            let mut order = Vec::new();
-            let mut todo = vec![0];
-            while let Some(i) = todo.pop() {
-                order.push(i);
-                let mut kids: Vec<usize> = children(&nodes, i)
-                    .filter(|k| !lift.iter().any(|(p, _)| p == k))
-                    .collect();
-                kids.extend(lift.iter().filter(|(_, t)| *t == i).map(|(p, _)| *p));
-                todo.extend(kids.into_iter().rev());
-            }
-            numbers.extend(order.into_iter().enumerate().map(|(new, old)| (old, new)));
-        }
+        moves.extend(lift.into_iter().map(|(p, target)| (lod, p, target)));
     }
-    if e.is_empty() {
-        return Ok(None);
-    }
-    reattach(mdl, &mut e, &|_| None, &|i| numbers.get(&i).copied());
-    let text = checked(e, src)?;
-    Mdl::parse(text).map(Some).map_err(|e| e.to_string())
+    crate::ride::rehang(mdl, &moves)
 }
 
 /// For a tool that has put a pantograph on the model: the model's text with its

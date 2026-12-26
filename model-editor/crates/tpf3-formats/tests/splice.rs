@@ -9,8 +9,13 @@ use tpf3_formats::fileops;
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::msh::{RawAttr, RawMesh, RawSubMesh};
 use tpf3_formats::panwell::CutModel;
+use tpf3_formats::parts::leaf;
 use tpf3_formats::path::Resolved;
+use tpf3_formats::repair::Repair;
+use tpf3_formats::ride;
 use tpf3_formats::scene::ModelLocation;
+use tpf3_formats::splice::kinds::Kind;
+use tpf3_formats::splice::place::{self, Grip, Held, Placing};
 use tpf3_formats::splice::shorten::{self, Section};
 use tpf3_formats::splice::wall::{self, Wall};
 use tpf3_formats::splice::{self, Choices, Clip, PasteSpec, Region, Spot};
@@ -800,4 +805,314 @@ fn a_section_with_a_bogie_or_an_end_in_it_is_refused() {
     assert!(e.contains("both ends"), "{e}");
     let e = shortened(&car, 1.0, 1.0, &Choices::new()).unwrap_err();
     assert!(e.contains("no length"), "{e}");
+}
+
+/// The train with its body and bogies in a group of their own, as many mods have it.
+fn grouped(car: &Car) -> Car {
+    let text = TRAIN
+        .replacen(
+            r#"{ name = "body", mesh"#,
+            r#"{ name = "GRP_car", children = { { name = "body", mesh"#,
+            1,
+        )
+        .replacen(
+            "\t\t} }, visibleFrom = 0",
+            "\t\t} } } }, visibleFrom = 0",
+            1,
+        );
+    fs::write(&car.file, text).unwrap();
+    Car::open(car.ws.clone(), &car.file)
+}
+
+#[test]
+fn a_piece_hangs_on_the_body_that_goes_with_the_bogies() {
+    let (_t, car, other) = cars();
+    // With the bogies on the vehicle itself everything goes together.
+    assert_eq!(ride::host(&car.mdl, 0, &car.cm.lods[0], 8.0, 12.0), "");
+    assert!(!ride::may_be_loose(&car.mdl));
+
+    let car = grouped(&car);
+    assert_eq!(
+        ride::host(&car.mdl, 0, &car.cm.lods[0], 8.0, 12.0),
+        "GRP_car"
+    );
+    assert_eq!(ride::usual_host(&car.mdl), "GRP_car");
+    assert!(ride::loose(&car.mdl, &car.cm.lods).is_empty());
+
+    // Pasted onto the vehicle itself, it is found, and hung on the body where it is.
+    let clip = other.copy(&front(8.5));
+    let (new, _) = car.with(car.paste(&spec(&clip, Spot::of(&clip), Some(0.1))));
+    let found = ride::loose(&new.mdl, &new.cm.lods);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].body_name, "GRP_car");
+    assert_eq!(found[0].name, "other_piece");
+    let was = bounds(&new.triangles(0, "other_piece"));
+    let report = tpf3_formats::validate::validate(&new.ws);
+    let repairs: Vec<_> = report.issues.iter().filter_map(|i| i.repair).collect();
+    assert!(repairs.contains(&Repair::Loose), "{:?}", report.issues);
+    let text = ride::attach(&new.mdl, &found).unwrap().unwrap().file.src;
+    fs::write(&new.file, text).unwrap();
+    let mended = Car::open(new.ws.clone(), &new.file);
+    assert!(ride::loose(&mended.mdl, &mended.cm.lods).is_empty());
+    let is = bounds(&mended.triangles(0, "GRP_car/other_piece"));
+    for k in 0..3 {
+        assert!(near(was.lo[k], is.lo[k]) && near(was.hi[k], is.hi[k]));
+    }
+}
+
+/// The grouped train with a sliding door in an opening on its left side, two panes in
+/// one mesh, and a seat that is on the bogie at the back by its number.
+fn with_door(car: &Car) -> Car {
+    let car = grouped(car);
+    let dir = car.file.parent().unwrap();
+    let write = |name: &str, m: &RawMesh| {
+        let (t, b) = m.write();
+        fs::write(dir.join(format!("msh/{name}.msh")), t).unwrap();
+        fs::write(dir.join(format!("msh/{name}.msh.blob")), b).unwrap();
+    };
+    write(
+        "door",
+        &block([-0.4, -0.02, 0.0], [0.4, 0.02, 1.9], 1, false),
+    );
+    // Two of three strips, so that the panes don't touch.
+    let mut panes = block([-1.5, -0.01, 0.0], [1.5, 0.01, 0.6], 3, false);
+    for (_, ix) in &mut panes.submeshes[0].indices {
+        ix.drain(24..48);
+    }
+    write("panes", &panes);
+    let text = fs::read_to_string(&car.file)
+        .unwrap()
+        .replacen(
+            r#"{ name = "bogie_1""#,
+            r#"{ name = "doors", children = { { name = "door_a", transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 3,1.39,1.05,1 },
+				animations = { open_doors_left = { type = "FILE_REF", params = { id = "::/a.ani" } } },
+				children = { { name = "door_leaf", mesh = "msh/door.msh", materials = { "mat/body.mtl" } } } } } },
+			{ name = "panes", mesh = "msh/panes.msh", materials = { "mat/body.mtl" }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, -3,1.4,2,1 } },
+			{ name = "bogie_1""#,
+            1,
+        )
+        .replacen(
+            "\t\tlightSourceList",
+            r#"		transportVehicle = { entrances = { { path = { 3, 5, 3, 0 } } } },
+		seatProvider = { seats = { { group = 10, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,1,1 } } } },
+		lightSourceList"#,
+            1,
+        );
+    fs::write(&car.file, text).unwrap();
+    let car = Car::open(car.ws.clone(), &car.file);
+    let nodes = car.mdl.nodes(0);
+    assert!(nodes[10].node_path.ends_with("/bogie_2"), "{nodes:#?}");
+    // The opening, through the side only.
+    let hole = Region {
+        lo: [2.6, 1.3, 1.05],
+        hi: [3.4, 1.5, 2.95],
+    };
+    let keep: Choices = car.cm.lods[0]
+        .iter()
+        .filter(|m| !m.node_path.ends_with("/body"))
+        .map(|m| (m.key(0), false))
+        .collect();
+    let c = splice::cut(
+        &car.ws,
+        &car.file,
+        &car.at,
+        &car.mdl,
+        &car.cm,
+        &[0],
+        &hole,
+        &keep,
+    );
+    car.with(c.unwrap()).0
+}
+
+/// Take hold of what the middle of the first triangle of `part` near `x` is on.
+fn hold(car: &Car, part: &str, x: f64) -> Held {
+    let list = &car.cm.lods[0];
+    let m = list.iter().find(|m| m.node_path.ends_with(part)).unwrap();
+    let tris = m.corners()[0].as_chunks::<3>().0;
+    let middle = |t: &[V3; 3]| [0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
+    let far = |t: &[V3; 3]| (middle(t)[0] - x).abs();
+    let i = (0..tris.len())
+        .min_by(|a, b| far(&tris[*a]).total_cmp(&far(&tris[*b])))
+        .unwrap();
+    place::hold(&car.mdl, list, m.node, 0, i, middle(&tris[i])).unwrap()
+}
+
+fn put(car: &Car, held: &[Held], p: &Placing) -> Result<tpf3_formats::parts::Change, String> {
+    place::place(&car.ws, &car.file, &car.at, &car.mdl, &car.cm, held, p)
+}
+
+fn by(x: f64) -> Placing {
+    Placing {
+        by: [x, 0.0, 0.0],
+        turn: 0.0,
+        copy: false,
+        swap: Some(0.05),
+        along: Choices::new(),
+    }
+}
+
+/// The side of the body between two places along it.
+fn side_area(car: &Car, y: f64, from: f64, to: f64) -> f64 {
+    let r = Region {
+        lo: [from, y - 0.05, -1.0],
+        hi: [to, y + 0.05, 5.0],
+    };
+    let keep: Choices = car.cm.lods[0]
+        .iter()
+        .map(|m| (m.key(0), m.node_path.ends_with("/body")))
+        .collect();
+    let s = splice::survey(&car.cm.lods[0], &r, &keep);
+    let t: Vec<[V3; 3]> = s
+        .triangles
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| t.map(|p| p.map(f64::from)))
+        .collect();
+    let flat = |t: &&[V3; 3]| t.iter().all(|p| (p[1] - y).abs() < 1e-3);
+    area(&t.iter().filter(flat).copied().collect::<Vec<_>>())
+}
+
+#[test]
+fn a_door_takes_its_opening_along_and_leaves_none() {
+    let (_t, car, _) = cars();
+    let car = with_door(&car);
+    let door = hold(&car, "door_leaf", 3.0);
+    assert_eq!((door.grip, door.kind), (Grip::Part, Kind::Doors));
+    assert_eq!(
+        leaf(&car.mdl.nodes(0)[door.node.unwrap()].node_path),
+        "door_a"
+    );
+    let whole = 3.0 * 2.0;
+    let opening = 0.8 * 1.9;
+    let body = car.triangles(0, "/body");
+    assert!(close(side_area(&car, 1.4, 2.0, 4.0), whole - opening));
+    // Far away, and by less than its own length.
+    for x in [-3.0 - 1.0, 0.3, -0.5] {
+        let (new, _) = car.with(put(&car, std::slice::from_ref(&door), &by(x)).unwrap());
+        let at = 3.0 + x;
+        assert!(
+            close(side_area(&new, 1.4, at - 1.0, at + 1.0), whole - opening),
+            "{x}"
+        );
+        if x < -2.0 {
+            assert!(close(side_area(&new, 1.4, 2.0, 4.0), whole));
+        }
+        let now = new.triangles(0, "/body");
+        assert!(close(area(&now), area(&body)));
+        faces_outwards(&new, "/body");
+        let b = bounds(&new.triangles(0, "door_leaf"));
+        assert!(near(b.lo[0], at - 0.4) && near(b.lo[2], 1.05), "{b:?}");
+        let src = &new.mdl.file.src;
+        assert!(src.contains("open_doors_left") && src.contains("group = 10"));
+        let p = format!("path = {{ {at}, 5, {at}, 0 }}");
+        assert!(src.contains(&p), "{p}");
+        // Back to how it was, for the next one.
+        fs::write(&car.file, &car.mdl.file.src).unwrap();
+    }
+    assert!(put(
+        &car,
+        &[door],
+        &Placing {
+            by: [0.0; 3],
+            ..by(0.0)
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn a_door_goes_to_the_other_side_and_opens_there() {
+    let (_t, car, _) = cars();
+    let car = with_door(&car);
+    let door = hold(&car, "door_leaf", 3.0);
+    let y = door.region.center()[1];
+    let p = Placing {
+        by: [0.0, -2.0 * y, 0.0],
+        turn: 180.0,
+        ..by(0.0)
+    };
+    let (new, _) = car.with(put(&car, std::slice::from_ref(&door), &p).unwrap());
+    assert!(new.mdl.file.src.contains("open_doors_right"));
+    assert!(close(side_area(&new, 1.4, 2.0, 4.0), 6.0));
+    assert!(close(side_area(&new, -1.4, 2.0, 4.0), 6.0 - 0.8 * 1.9));
+    faces_outwards(&new, "/body");
+
+    // A copy leaves the first one and its opening.
+    fs::write(&car.file, &car.mdl.file.src).unwrap();
+    let p = Placing { copy: true, ..p };
+    let (new, _) = car.with(put(&car, &[door], &p).unwrap());
+    let src = &new.mdl.file.src;
+    assert!(src.contains("open_doors_right") && src.contains("open_doors_left"));
+    for y in [1.4, -1.4] {
+        assert!(close(side_area(&new, y, 2.0, 4.0), 6.0 - 0.8 * 1.9), "{y}");
+    }
+    assert_eq!(new.triangles(0, "door_a").len(), 24);
+    // The seat is still on its bogie, which has a new number.
+    let nodes = new.mdl.nodes(0);
+    let at = nodes
+        .iter()
+        .position(|n| n.node_path.ends_with("/bogie_2"))
+        .unwrap();
+    assert_eq!(at, 12);
+    assert!(src.contains("group = 12"));
+}
+
+#[test]
+fn one_pane_of_a_mesh_moves_and_the_other_stays() {
+    let (_t, car, _) = cars();
+    let car = with_door(&car);
+    let pane = hold(&car, "/panes", -4.0);
+    assert_eq!(pane.grip, Grip::Piece);
+    let b = bounds(&car.triangles(0, "/panes"));
+    let p = Placing {
+        swap: None,
+        ..by(-3.0)
+    };
+    let (new, _) = car.with(put(&car, std::slice::from_ref(&pane), &p).unwrap());
+    let now = new.triangles(0, "/panes");
+    assert!(close(area(&now), area(&car.triangles(0, "/panes"))));
+    let n = bounds(&now);
+    assert!(
+        near(n.lo[0], b.lo[0] - 3.0) && near(n.hi[0], b.hi[0]),
+        "{n:?}"
+    );
+    assert!(close(
+        area(&new.triangles(0, "/body")),
+        area(&car.triangles(0, "/body"))
+    ));
+
+    fs::write(&car.file, &car.mdl.file.src).unwrap();
+    let p = Placing { copy: true, ..p };
+    let (new, _) = car.with(put(&car, &[pane], &p).unwrap());
+    let (was, now) = (car.triangles(0, "/panes"), new.triangles(0, "/panes"));
+    assert!(close(area(&now), area(&was) * 1.5));
+}
+
+#[test]
+fn a_bogie_moves_and_a_copy_of_it_turns_its_wheels() {
+    let (_t, car, _) = cars();
+    let car = with_door(&car);
+    let bogie = hold(&car, "axle_1", 7.0);
+    assert_eq!((bogie.grip, bogie.kind), (Grip::Part, Kind::Bogies));
+    let p = Placing {
+        swap: None,
+        ..by(-1.0)
+    };
+    let (new, _) = car.with(put(&car, std::slice::from_ref(&bogie), &p).unwrap());
+    let b = bounds(&new.triangles(0, "axle_1"));
+    assert!(near(b.lo[0], 5.6) && near(b.hi[0], 6.4), "{b:?}");
+
+    fs::write(&car.file, &car.mdl.file.src).unwrap();
+    let p = Placing {
+        copy: true,
+        ..by(-7.0)
+    };
+    let (new, _) = car.with(put(&car, &[bogie], &Placing { swap: None, ..p }).unwrap());
+    assert!(new
+        .mdl
+        .file
+        .src
+        .contains(r#"axles = { "axle_1", "axle_2", "axle_1_2" }"#));
 }

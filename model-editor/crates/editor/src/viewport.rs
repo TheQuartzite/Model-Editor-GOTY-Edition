@@ -24,17 +24,21 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 
 use crate::{surroundings, theme};
+use tpf3_formats::lights::{Aim, Shown, ShownFace};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::Mtl;
 use tpf3_formats::panwell::{DrawnPart, Well};
 use tpf3_formats::scene::{
-    self, ConsistCar, LightKind, LightShape, MaterialLook, ModelLocation, Scene,
+    self, ConsistCar, Label, LightKind, LightShape, MaterialLook, ModelLocation, Scene,
 };
 use tpf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tpf3_formats::workspace::Workspace;
 
 use crate::decals::{self, DecalTool};
+use crate::flare::{self, Batches, Blend, Flare, Outcome, Run};
 use crate::icons::{self, Family, IconKind};
+use crate::placer::{self, Placer};
+use crate::splice_fx;
 use crate::view::{self, ViewMode, ViewSettings};
 
 /// What the tree has selected, so matching parts can be lit up.
@@ -174,6 +178,12 @@ pub struct Viewport {
     pub plate: Option<NamePlate>,
     /// Ctrl + left-drag is moving the sun.
     sun_drag: bool,
+    /// The light effect round the model while it is validated. It starts with
+    /// the first frame drawn after it was asked for.
+    flare: Option<Run>,
+    flare_due: bool,
+    /// The Model Splicer's effect for what it just did.
+    splice_effect: Option<splice_fx::Playing>,
     /// Meshes (by path as the model writes it) left out of the preview.
     pub hidden: std::collections::HashSet<String>,
     /// The cblend/dirt/rust maps of the loaded scene are on the GPU.
@@ -202,6 +212,10 @@ pub struct Viewport {
     pub splice_input: Option<(usize, f64)>,
     /// The handle being dragged, and where along its way it was taken hold of.
     splice_drag: Option<(usize, f64)>,
+    /// Marks and handles of a tool that places things (see [`crate::placer`]).
+    pub placer: Option<Placer>,
+    /// The model's own labels, while others are shown.
+    own_labels: Option<Vec<Label>>,
     /// The last frame's view, to find what's under the mouse.
     last_view_proj: Option<[f32; 16]>,
     /// Clicks pick a spot on the model (into `picked`) while this is on.
@@ -215,6 +229,8 @@ pub struct Viewport {
     /// has been used since.
     /// Shown instead of a playing animation.
     pub lean: Option<LeanPreview>,
+    /// The Lights panel's lights, shown instead of the model's own.
+    lit: Option<LitPreview>,
     pub labels_news: Option<theme::News>,
     pub labels_used: bool,
 }
@@ -270,6 +286,13 @@ pub struct LeanPreview {
     pub nodes: Vec<[f32; 16]>,
 }
 
+/// The lights of the open Lights panel, with changes that aren't saved.
+pub struct LitPreview {
+    pub shown: Shown,
+    /// Materials by the path the model writes, and whether interior lights reach them.
+    pub inside: std::collections::HashMap<String, bool>,
+}
+
 /// Which part of the outline is being dragged.
 #[derive(Clone, Copy, PartialEq)]
 enum WellHandle {
@@ -322,7 +345,7 @@ const ICON_EXPOSURE: f32 = 1.35;
 const MAX_LAMPS: usize = 16;
 
 /// What the Numbers checkbox does, in the Labels row and in Options.
-pub const NUMBERS_HINT: &str = "Highlight every label and show its number: its place in the .mdl's labelList, counted from 1 as Validate and the All values tab do (so ones of type NONE count, though they aren't drawn). Faint ones face away from you. Click a number to see that label's values.";
+pub const NUMBERS_HINT: &str = "Highlight every label and show its number: its place in the .mdl's labelList, counted from 1 as Validate and the All values tab do (so ones of type NONE count, though they aren't drawn). Faint ones face away from you. Click a number to change that label.";
 
 fn ease(t: f64) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -469,6 +492,9 @@ impl Viewport {
             arrive_pending: false,
             plate: None,
             sun_drag: false,
+            flare: None,
+            flare_due: false,
+            splice_effect: None,
             hidden: Default::default(),
             labels_drawn: None,
             clicked_label: None,
@@ -490,12 +516,15 @@ impl Viewport {
             splice: None,
             splice_input: None,
             splice_drag: None,
+            placer: None,
+            own_labels: None,
             last_view_proj: None,
             picking: false,
             picked: None,
             loads: 0,
             emitters: Vec::new(),
             lean: None,
+            lit: None,
             labels_news: None,
             labels_used: false,
         }
@@ -504,6 +533,32 @@ impl Viewport {
     /// The loaded scene (its textures and normals live on the GPU only).
     pub fn scene(&self) -> Option<&Scene> {
         self.anim_scene.as_ref().filter(|_| self.job.is_none())
+    }
+
+    /// Show these labels instead of the model's own, or (`None`) those again.
+    pub fn show_labels(&mut self, labels: Option<Vec<Label>>) {
+        let Some(sc) = &mut self.anim_scene else {
+            return;
+        };
+        let new = match labels {
+            Some(l) => {
+                let own = std::mem::replace(&mut sc.labels, l);
+                self.own_labels.get_or_insert(own);
+                true
+            }
+            None => self.own_labels.take().map(|l| sc.labels = l).is_some(),
+        };
+        if new {
+            self.labels_drawn = None;
+        }
+    }
+
+    /// Metres that look a fifth as high as the view, that far from the eye.
+    pub fn reach_at(&self, p: [f64; 3]) -> f64 {
+        let Some(cam) = &self.camera else { return 1.0 };
+        let eye = cam.eye().map(f64::from);
+        let d = (0..3).map(|k| (eye[k] - p[k]).powi(2)).sum::<f64>().sqrt();
+        d * f64::from(self.view.fov.to_radians() * 0.5).tan() * 0.4
     }
 
     /// Draw these over the model, instead of the ones before.
@@ -574,6 +629,7 @@ impl Viewport {
         if !same {
             self.hidden.clear();
             self.lod = 0;
+            self.splice_effect = None;
         }
         self.lod = self.lod.min(mdl.lods().len().saturating_sub(1));
         self.source = Some(Source::Model(ws, loc, mdl));
@@ -650,6 +706,39 @@ impl Viewport {
         self.intro_pending = false;
     }
 
+    /// How far the model is from a point along a direction, without the parts whose node
+    /// is called `skip` or starts with that and `_`.
+    pub fn depth_along(&self, from: [f64; 3], dir: [f64; 3], skip: Option<&str>) -> Option<f64> {
+        let sc = self.anim_scene.as_ref()?;
+        let (o, d) = (from.map(|v| v as f32), dir.map(|v| v as f32));
+        let skipped = |node: usize| {
+            let name = sc
+                .nodes
+                .get(node)
+                .map(|n| tpf3_formats::parts::leaf(&n.path));
+            let rest = name.zip(skip).and_then(|(n, s)| n.strip_prefix(s));
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('_'))
+        };
+        sc.parts
+            .iter()
+            .filter(|p| !self.hidden.contains(&p.mesh_path) && !skipped(p.node))
+            .filter_map(|p| nearest_hit(o, d, &p.positions))
+            .map(|(_, t)| f64::from(t))
+            .min_by(f64::total_cmp)
+    }
+
+    /// Turn the camera to look at something that faces `aim`, a little from one side.
+    pub fn look_along(&mut self, target: [f64; 3], aim: Aim, size: f64) {
+        self.camera = Some(Camera {
+            target: target.map(|v| v as f32),
+            yaw: (aim.turn as f32 + 25.0).to_radians(),
+            pitch: (aim.tilt as f32 + 12.0).to_radians().clamp(-1.5, 1.5),
+            distance: (size as f32 * 1.8).max(0.6),
+        });
+        self.intro = None;
+        self.intro_pending = false;
+    }
+
     /// Turn the camera to the front of the vehicle, a little to one side.
     pub fn look_at_front(&mut self) {
         let Some(l) = &self.loaded else { return };
@@ -662,6 +751,31 @@ impl Viewport {
         });
         self.intro = None;
         self.intro_pending = false;
+    }
+
+    /// Show these lights instead of the model's own, or (`None`) its own again.
+    pub fn set_lights(&mut self, lit: Option<LitPreview>) {
+        if lit.is_none() && self.lit.is_none() {
+            return;
+        }
+        self.lit = lit;
+        if let (Some(r), Some(gl)) = (&self.renderer, &self.gl) {
+            let faces = self.lit.as_ref().map_or(&[][..], |l| &l.shown.faces);
+            if let Err(e) = r.lock().unwrap().set_lamps(gl, faces) {
+                crashlog::action(format!("3D preview: lights: {e}"));
+            }
+        }
+    }
+
+    /// Whether the scene is darkened.
+    pub fn night(&mut self) -> &mut bool {
+        &mut self.lights.night
+    }
+
+    /// The box round what's loaded.
+    pub fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        let sc = self.scene()?;
+        Some((sc.bb_min.map(f64::from), sc.bb_max.map(f64::from)))
     }
 
     /// Show a well in the loaded model, or (`None`) the model as it is.
@@ -842,9 +956,76 @@ impl Viewport {
         true
     }
 
+    /// Mouse on the marks and handles of a tool that places things. Returns true
+    /// while they have the mouse.
+    fn placer_mouse(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) -> bool {
+        // Ctrl is for moving the sun.
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let Some(mut p) = self
+            .placer
+            .take_if(|p| p.is_dragging() || !(ctrl || self.sun_drag))
+        else {
+            return false;
+        };
+        let mut has = false;
+        if let (Some(vp), Some(cam)) = (self.last_view_proj, &self.camera) {
+            let (eye, cut) = (cam.eye(), p.cut);
+            let surface = |pos: egui::Pos2| {
+                let (mut from, dir) = ray(&vp, rect, pos)?;
+                // From above a cut, look on from where the line goes through it.
+                if let Some(cut) = cut.filter(|c| from[2] > *c) {
+                    let t = (cut - from[2]) / dir[2];
+                    if !t.is_finite() || t <= 0.0 {
+                        return None;
+                    }
+                    from = [0, 1, 2].map(|k| from[k] + dir[k] * t);
+                }
+                let (t, normal, part) = self.surface_along(from, dir)?;
+                let point = [0, 1, 2].map(|k| from[k] + dir[k] * t);
+                let seen = cut.is_none_or(|c| point[2] <= c + 1e-6);
+                seen.then_some(placer::Spot {
+                    point,
+                    normal,
+                    part: Some(part),
+                })
+            };
+            let e = placer::Eye {
+                view_proj: &vp,
+                rect,
+                eye: eye.map(f64::from),
+                surface: &surface,
+            };
+            has = p.mouse(ui, response, &e);
+        }
+        self.placer = Some(p);
+        has
+    }
+
+    /// The nearest surface from `from` along `dir`: how far, which way it faces
+    /// (towards where the line comes from), and the part it belongs to.
+    pub fn surface_along(&self, from: [f64; 3], dir: [f64; 3]) -> Option<(f64, [f64; 3], usize)> {
+        let sc = self.anim_scene.as_ref()?;
+        let (o, d) = (from.map(|v| v as f32), dir.map(|v| v as f32));
+        let (part, tri, t) = sc
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !self.hidden.contains(&p.mesh_path))
+            .filter_map(|(i, p)| nearest_hit(o, d, &p.positions).map(|(tri, t)| (i, tri, t)))
+            .min_by(|a, b| a.2.total_cmp(&b.2))?;
+        let v = &sc.parts[part].positions[tri * 3..tri * 3 + 3];
+        let mut n = face_normal(v[0], v[1], v[2]);
+        if (0..3).map(|k| n[k] * d[k]).sum::<f32>() > 0.0 {
+            n = n.map(|v| -v);
+        }
+        Some((f64::from(t), n.map(f64::from), part))
+    }
+
     /// The splicer's box and handles, drawn over the 3D view.
     fn draw_splice(&self, ui: &egui::Ui, rect: egui::Rect, vp: &[f32; 16]) {
-        let Some(b) = &self.splice else { return };
+        let Some(b) = self.splice.as_ref().filter(|_| !self.effect_plays()) else {
+            return;
+        };
         let colour = if b.ok {
             theme::p().accent
         } else {
@@ -1102,7 +1283,13 @@ impl Viewport {
                 sc.textures.clear();
                 sc.gpu_textures.clear();
                 self.anim_scene = Some(sc);
+                self.own_labels = None;
                 self.loads += 1;
+                if let Some(p) = self.splice_effect.as_mut().filter(|p| p.waits) {
+                    p.waits = false;
+                    // What was lit up before the change is where the effect goes.
+                    self.set_extras(&[]);
+                }
                 self.wear_loaded = false;
                 self.labels_drawn = None;
                 if self.well_preview.is_some() {
@@ -1112,6 +1299,7 @@ impl Viewport {
             Err(e) => {
                 crashlog::action(format!("3D preview: {e}"));
                 self.load_error = Some(e);
+                self.splice_effect = None;
             }
         }
     }
@@ -1143,8 +1331,8 @@ impl Viewport {
         self.auto_lod();
 
         // Toolbar.
-        ui.horizontal(|ui| {
-            ui.strong("3D preview");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "3D preview", true);
             if let Some(l) = &self.loaded {
                 let mut lod = self.lod;
                 let auto = self.view.auto_lod;
@@ -1225,8 +1413,9 @@ if theme::button(ui, "Frame")
             return;
         }
 
-        let on_well =
-            self.well_mouse(ui, rect, &response) || self.splice_mouse(ui, rect, &response);
+        let on_well = self.well_mouse(ui, rect, &response)
+            || self.splice_mouse(ui, rect, &response)
+            || self.placer_mouse(ui, rect, &response);
         let ctrl = ui.input(|i| i.modifiers.ctrl) && !on_well;
         // The decal being placed gets the mouse first.
         let mut on_decal = on_well;
@@ -1294,7 +1483,11 @@ if theme::button(ui, "Frame")
                 }
             }
             // With the well on screen or while picking parts, clicks do that instead.
-            if response.double_clicked() && self.well.is_none() && !self.picking {
+            if response.double_clicked()
+                && self.well.is_none()
+                && !self.picking
+                && self.placer.is_none()
+            {
                 self.camera = None;
                 self.start_load(false);
             }
@@ -1389,19 +1582,23 @@ if theme::button(ui, "Frame")
             let lines = self
                 .anim_scene
                 .as_ref()
-                .map(|sc| view::overlay_lines(&self.view, sc, &self.emitters))
+                .map(|sc| {
+                    let mut v = self.view.clone();
+                    if self.placer.is_some() {
+                        // The tool draws these, where they are now.
+                        (v.seats, v.entrances, v.label_outlines) = (false, false, false);
+                    }
+                    view::overlay_lines(&v, sc, &self.emitters)
+                })
                 .unwrap_or_default();
             // Lights come on once the load animation has built the model.
-            let lamps = if self.view.light_projection && reveal.is_none() {
+            let project_lights = self.view.light_projection || self.lit.is_some();
+            let lamps = if project_lights && reveal.is_none() {
                 self.lamps(&lights, node_pose.as_deref())
             } else {
                 Vec::new()
             };
-            let ground = self.view.light_projection
-                && self
-                    .anim_scene
-                    .as_ref()
-                    .is_some_and(|sc| !sc.lights.is_empty());
+            let ground = project_lights && !self.sources().is_empty();
             let ground_size = self
                 .loaded
                 .as_ref()
@@ -1463,6 +1660,46 @@ if theme::button(ui, "Frame")
             if let (Some(d), Some(gl)) = (&decal, &self.gl) {
                 r.lock().unwrap().set_decal_picture(gl, d);
             }
+            let light = self
+                .view
+                .background
+                .iter()
+                .map(|c| u32::from(*c))
+                .sum::<u32>()
+                > 384;
+            let mut flare = Flare::default();
+            if let Some(sc) = &self.anim_scene {
+                let scenery = flare::Scenery {
+                    view_proj,
+                    eye: cam.eye(),
+                    size: rect.size(),
+                    min: sc.bb_min,
+                    max: sc.bb_max,
+                    light_background: light,
+                };
+                if let Some(run) = &mut self.flare {
+                    if std::mem::take(&mut self.flare_due) {
+                        *run = Run::new(now, run.outcome);
+                    }
+                    match flare::draw(run, now, &scenery) {
+                        Some(f) => flare = f,
+                        None => self.flare = None,
+                    }
+                }
+                // The next click ends it.
+                if self.effect_plays() && ui.input(|i| i.pointer.any_pressed()) {
+                    self.splice_effect = None;
+                }
+                if let Some(p) = &mut self.splice_effect {
+                    match p.draw(now, &scenery) {
+                        Some(f) => flare.add(f),
+                        None => self.splice_effect = None,
+                    }
+                }
+            }
+            if self.flare.is_some() || self.splice_effect.is_some() {
+                ctx.request_repaint();
+            }
             let frame = Frame {
                 hidden: Arc::new({
                     let mut h = self.hidden.clone();
@@ -1487,13 +1724,21 @@ if theme::button(ui, "Frame")
                 label_pose,
                 sun: self.view.sun_dir(),
                 lamps: Arc::new(lamps),
+                inside: Arc::new(
+                    self.lit
+                        .as_ref()
+                        .map(|l| l.inside.clone())
+                        .unwrap_or_default(),
+                ),
                 ground: ground.then_some(ground_size),
                 reveal,
+                cut: self.placer.as_ref().and_then(|p| p.cut).map(|c| c as f32),
                 lights,
                 pose,
                 view: self.view.clone(),
                 lines: Arc::new(lines),
                 ring: Arc::new(ring),
+                flare: Arc::new(flare),
                 view_proj,
                 eye: cam.eye(),
                 flip_v: self.flip_v,
@@ -1501,6 +1746,7 @@ if theme::button(ui, "Frame")
                 highlight: highlight.clone(),
                 time: ui.input(|i| i.time) as f32,
                 see_through: false,
+                no_extras: self.effect_plays(),
                 exposure: 1.0,
                 mask: false,
             };
@@ -1590,6 +1836,7 @@ if theme::button(ui, "Frame")
             if let Some(sc) = self
                 .anim_scene
                 .as_ref()
+                .filter(|_| self.placer.is_none())
                 .filter(|sc| self.view.label_numbers && intro_done && !sc.labels.is_empty())
             {
                 let pose: Vec<[f32; 16]> = sc
@@ -1601,7 +1848,10 @@ if theme::button(ui, "Frame")
                     })
                     .collect();
                 // Tools that work on the model keep the mouse to themselves.
-                let clickable = self.well.is_none() && !self.picking && self.decal_tool.is_none();
+                let clickable = self.well.is_none()
+                    && !self.picking
+                    && self.decal_tool.is_none()
+                    && self.placer.is_none();
                 let hit = crate::label_marks::show(
                     ui,
                     rect,
@@ -1619,6 +1869,15 @@ if theme::button(ui, "Frame")
             }
             self.draw_well(ui, rect, &view_proj);
             self.draw_splice(ui, rect, &view_proj);
+            if let Some(p) = &self.placer {
+                let e = placer::Eye {
+                    view_proj: &view_proj,
+                    rect,
+                    eye: cam.eye().map(f64::from),
+                    surface: &|_| None,
+                };
+                p.paint(ui, &e);
+            }
             if self.sun_drag || (ctrl && response.hovered()) {
                 self.draw_sun(ui, rect, &view_proj, cam);
             }
@@ -1653,6 +1912,36 @@ if theme::button(ui, "Frame")
             self.intro_pending = self.view.load_animation;
             self.arrived = None;
             self.arrive_pending = true;
+        }
+    }
+
+    /// Play the validation effect round the model. Without an outcome its rings
+    /// go on until [`Viewport::flare_result`].
+    pub fn play_flare(&mut self, outcome: Option<Outcome>) {
+        if self.loaded.is_some() {
+            self.flare = Some(Run::new(0.0, outcome));
+            self.flare_due = true;
+        }
+    }
+
+    /// One of the Model Splicer's effects is on screen. The box and what is lit up
+    /// for the next step would cover it.
+    fn effect_plays(&self) -> bool {
+        self.splice_effect.as_ref().is_some_and(|p| !p.waits)
+    }
+
+    /// Play one of the Model Splicer's effects: now, or once the model it changed
+    /// has been read again.
+    pub fn play_splice(&mut self, effect: splice_fx::Effect, after_reload: bool) {
+        self.splice_effect = Some(splice_fx::Playing::new(effect, after_reload));
+    }
+
+    /// What the effect was waiting for, or None if there won't be a result.
+    pub fn flare_result(&mut self, outcome: Option<Outcome>) {
+        match (&mut self.flare, outcome) {
+            (Some(run), Some(_)) => run.outcome = run.outcome.or(outcome),
+            (Some(run), None) if run.outcome.is_none() => self.flare = None,
+            _ => {}
         }
     }
 
@@ -1725,7 +2014,7 @@ if theme::button(ui, "Frame")
             .as_ref()
             .is_none_or(|r| !r.lock().unwrap().is_es);
         ui.horizontal_wrapped(|ui| {
-            ui.label("View");
+            row_name(ui, "View", false);
             let before = self.view.clone();
             for m in ViewMode::ALL {
                 if m == ViewMode::Wire && !wire_ok {
@@ -1780,8 +2069,8 @@ if theme::button(ui, "Frame")
             .keys()
             .map(|k| (k.clone(), sc.animation_length(k)))
             .collect();
-        ui.horizontal(|ui| {
-            ui.label("Animation");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "Animation", false);
             let mut pick = self.anim.event.clone();
             let labels: Vec<String> = std::iter::once("None (at rest)".to_string())
                 .chain(
@@ -1804,26 +2093,24 @@ if theme::button(ui, "Frame")
                 self.anim.time = 0.0;
                 self.anim.playing = self.anim.event.is_some();
             }
-            ui.add_enabled_ui(self.anim.event.is_some(), |ui| {
-                let label = if self.anim.playing { "Pause" } else { "Play" };
-                if theme::button(ui, label).clicked() {
-                    if !self.anim.playing && self.anim.time >= len {
-                        self.anim.time = 0.0;
-                    }
-                    self.anim.playing = !self.anim.playing;
+            let picked = self.anim.event.is_some();
+            let label = if self.anim.playing { "Pause" } else { "Play" };
+            // Play, the slider and Loop stay on one line.
+            let slider = ui.spacing().slider_width + ui.spacing().interact_size.x;
+            keep_together(ui, slider + 150.0);
+            if theme::button_ex(ui, label, theme::Kind::Normal, picked).clicked() {
+                if !self.anim.playing && self.anim.time >= len {
+                    self.anim.time = 0.0;
                 }
-                if ui
-                    .add(
-                        egui::Slider::new(&mut self.anim.time, 0.0..=len.max(1.0))
-                            .suffix(" ms")
-                            .fixed_decimals(0),
-                    )
-                    .dragged()
-                {
-                    self.anim.playing = false;
-                }
-                ui.checkbox(&mut self.anim.looping, "Loop");
-            });
+                self.anim.playing = !self.anim.playing;
+            }
+            let slider = egui::Slider::new(&mut self.anim.time, 0.0..=len.max(1.0))
+                .suffix(" ms")
+                .fixed_decimals(0);
+            if ui.add_enabled(picked, slider).dragged() {
+                self.anim.playing = false;
+            }
+            ui.add_enabled(picked, egui::Checkbox::new(&mut self.anim.looping, "Loop"));
         });
     }
 
@@ -1840,6 +2127,15 @@ if theme::button(ui, "Frame")
         mul(&proj, &look_at(cam.eye(), cam.target, [0.0, 0.0, 1.0]))
     }
 
+    /// The light sources to show: the model's, or those of the Lights panel.
+    fn sources(&self) -> &[scene::LightSource] {
+        match (&self.lit, &self.anim_scene) {
+            (Some(l), _) => &l.shown.sources,
+            (None, Some(sc)) => &sc.lights,
+            (None, None) => &[],
+        }
+    }
+
     /// Which light switches this model has, and whether it has interior surfaces.
     fn has_lights(&self) -> (Vec<LightKind>, bool) {
         let Some(sc) = &self.anim_scene else {
@@ -1849,7 +2145,12 @@ if theme::button(ui, "Frame")
             .parts
             .iter()
             .filter_map(|p| p.light)
-            .chain(sc.lights.iter().map(|l| l.kind))
+            .chain(self.sources().iter().map(|l| l.kind))
+            .chain(
+                self.lit
+                    .iter()
+                    .flat_map(|l| l.shown.faces.iter().filter_map(|f| f.glows)),
+            )
             .collect();
         kinds.sort();
         kinds.dedup();
@@ -1865,8 +2166,8 @@ if theme::button(ui, "Frame")
         let kinds: Vec<String> = sc.labels.iter().map(|l| l.kind.clone()).collect();
         let count = sc.labels.len();
         let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.label("Labels");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "Labels", false);
             if let Some(n) = &self.labels_news {
                 theme::new_tag(ui).on_hover_ui(|ui| {
                     ui.set_max_width(320.0);
@@ -1884,17 +2185,19 @@ if theme::button(ui, "Frame")
                 .checkbox(&mut self.view.label_numbers, "Numbers")
                 .on_hover_text(NUMBERS_HINT)
                 .changed();
-            ui.add_enabled_ui(self.view.labels, |ui| {
-                for (kind, name, text) in self.view.label_texts.fields() {
-                    if kinds.iter().any(|k| k == kind) {
-                        ui.label(name).on_hover_text(kind);
-                        let r = ui.add(egui::TextEdit::singleline(text).desired_width(
-                            if kind == "LINE_NAME" { 50.0 } else { 120.0 },
-                        ));
-                        changed |= r.lost_focus();
-                    }
+            let shown = self.view.labels;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            for (kind, name, text) in self.view.label_texts.fields() {
+                if kinds.iter().any(|k| k == kind) {
+                    let wide = if kind == "LINE_NAME" { 50.0 } else { 120.0 };
+                    let named = theme::text_width(ui, name, &font);
+                    keep_together(ui, named + wide + 24.0);
+                    ui.add_enabled(shown, egui::Label::new(name))
+                        .on_hover_text(kind);
+                    let edit = egui::TextEdit::singleline(text).desired_width(wide);
+                    changed |= ui.add_enabled(shown, edit).lost_focus();
                 }
-            });
+            }
         })
         .response
         .on_hover_text(
@@ -1912,8 +2215,8 @@ if theme::button(ui, "Frame")
         if kinds.is_empty() && !interior {
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label("Lights");
+        ui.horizontal_wrapped(|ui| {
+            row_name(ui, "Lights", false);
             for (i, k) in LightKind::ALL.iter().enumerate() {
                 let shown = kinds.contains(k) || (*k == LightKind::Interior && interior);
                 if shown {
@@ -1923,11 +2226,9 @@ if theme::button(ui, "Frame")
             ui.separator();
             ui.checkbox(&mut self.lights.night, "Night")
                 .on_hover_text("Darken the scene so the lights stand out");
-            let any_sources = self
-                .anim_scene
-                .as_ref()
-                .is_some_and(|sc| !sc.lights.is_empty());
-            if any_sources
+            // The Lights panel always shows what its lights shine on.
+            if self.lit.is_none()
+                && !self.sources().is_empty()
                 && ui
                     .checkbox(&mut self.view.light_projection, "Light projection")
                     .on_hover_text("Let the model's light sources shine on it and the ground, to judge their strength")
@@ -1941,6 +2242,14 @@ if theme::button(ui, "Frame")
     /// Per node: where the playing animation has moved it from rest.
     fn current_node_pose(&self) -> Option<Vec<[f32; 16]>> {
         let sc = self.anim_scene.as_ref()?;
+        if let Some(l) = self.lit.as_ref().filter(|l| !l.shown.moved.is_empty()) {
+            let of = |n: &scene::SceneNode| {
+                let name = tpf3_formats::parts::leaf(&n.path);
+                let m = l.shown.moved.iter().find(|(k, _)| k == name);
+                m.map_or(IDENTITY_F32, |(_, m)| m.map(|v| v as f32))
+            };
+            return Some(sc.nodes.iter().map(of).collect());
+        }
         if let Some(l) = &self.lean {
             let of = |i| l.nodes.get(i).copied().unwrap_or(IDENTITY_F32);
             return Some((0..sc.nodes.len()).map(of).collect());
@@ -1952,16 +2261,13 @@ if theme::button(ui, "Frame")
     /// The light sources that are switched on, placed where the animation has
     /// them, brightest first.
     fn lamps(&self, sw: &LightSwitches, node_pose: Option<&[[f32; 16]]>) -> Vec<Lamp> {
-        let Some(sc) = &self.anim_scene else {
-            return Vec::new();
-        };
-        let mut out: Vec<Lamp> = sc
-            .lights
+        let mut out: Vec<Lamp> = self
+            .sources()
             .iter()
             .filter(|l| sw.is_on(l.kind))
             .filter_map(|l| {
                 let m = match (node_pose, l.node) {
-                    (Some(np), Some(n)) => mul(&np[n], &l.transf),
+                    (Some(np), Some(n)) if n < np.len() => mul(&np[n], &l.transf),
                     _ => l.transf,
                 };
                 let x = [m[0], m[1], m[2]];
@@ -1976,6 +2282,11 @@ if theme::button(ui, "Frame")
                     pos: [m[12], m[13], m[14]],
                     dir: x.map(|v| v / scale),
                     spot: l.shape == LightShape::Spot,
+                    half_length: if l.shape == LightShape::Tube {
+                        l.length * scale / 2.0
+                    } else {
+                        0.0
+                    },
                     color: l.color.map(|c| c * l.strength * scale.min(1.0)),
                     radius: l.radius * scale,
                     cos_outer: outer,
@@ -2120,9 +2431,12 @@ if theme::button(ui, "Frame")
         Frame {
             sun,
             lamps: Arc::new(Vec::new()),
+            inside: Default::default(),
             ground: None,
             reveal: None,
+            cut: None,
             ring: Default::default(),
+            flare: Default::default(),
             view_proj,
             eye,
             flip_v: self.flip_v,
@@ -2144,6 +2458,7 @@ if theme::button(ui, "Frame")
             material: None,
             label_pose: None,
             see_through: true,
+            no_extras: false,
             mask,
             exposure: ICON_EXPOSURE,
         }
@@ -2473,6 +2788,27 @@ fn store_camera(lo: [f32; 3], hi: [f32; 3], aspect: f32) -> ([f32; 16], [f32; 3]
     (mul(&crop, &vp), eye)
 }
 
+/// The name in front of a row above the view, in a column of its own so that the
+/// rows line up.
+fn row_name(ui: &mut egui::Ui, name: &str, strong: bool) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let column = theme::text_width(ui, "3D preview", &font).ceil();
+    let gap = (column - theme::text_width(ui, name, &font)).max(0.0);
+    if strong {
+        ui.strong(name);
+    } else {
+        ui.label(name);
+    }
+    ui.add_space(gap);
+}
+
+/// In a row that wraps, moves to the next line unless `width` still fits on this one.
+fn keep_together(ui: &mut egui::Ui, width: f32) {
+    if ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+}
+
 fn centered_text(ui: &egui::Ui, rect: egui::Rect, text: &str) {
     ui.painter().text(
         rect.center(),
@@ -2491,6 +2827,8 @@ struct Lamp {
     pos: [f32; 3],
     dir: [f32; 3],
     spot: bool,
+    /// Of a tube along `dir`; 0 for the others.
+    half_length: f32,
     /// Colour times strength.
     color: [f32; 3],
     radius: f32,
@@ -2522,9 +2860,13 @@ struct Frame {
     /// Unit vector towards the sun.
     sun: [f32; 3],
     lamps: Arc<Vec<Lamp>>,
+    /// Materials whose `lightMask` is being changed: whether interior lights reach them.
+    inside: Arc<std::collections::HashMap<String, bool>>,
     /// Half-size of the ground plane, when light pools should show on it.
     ground: Option<f32>,
     reveal: Option<Reveal>,
+    /// Nothing above this height is drawn.
+    cut: Option<f32>,
     view_proj: [f32; 16],
     eye: [f32; 3],
     flip_v: bool,
@@ -2540,6 +2882,8 @@ struct Frame {
     /// Triangles of the ring behind the model, in the same layout, added to
     /// what is already drawn.
     ring: Arc<Vec<f32>>,
+    /// The effect Validate plays round the model.
+    flare: Arc<Flare>,
     /// Meshes the model tree has hidden.
     hidden: Arc<std::collections::HashSet<String>>,
     /// Per label: where the playing animation has moved it. None hides labels.
@@ -2555,6 +2899,8 @@ struct Frame {
     material: Option<(PathBuf, MaterialLook)>,
     /// Icons: clear to fully see-through instead of the background colour.
     see_through: bool,
+    /// Leave out the triangles lit up over the model.
+    no_extras: bool,
     /// Icons: draw the recolour mask instead of the model's colours.
     mask: bool,
 }
@@ -2629,6 +2975,8 @@ struct GpuExtra {
 pub struct Renderer {
     program: glow::Program,
     extras: Vec<GpuExtra>,
+    /// Faces of the Lights panel's lights.
+    lamp_parts: Vec<GpuPart>,
     labels: Vec<GpuLabel>,
     white: glow::Texture,
     /// What shiny surfaces reflect (see [`crate::surroundings`]).
@@ -2713,7 +3061,8 @@ uniform vec3 u_extra;
 uniform vec3 u_eye;
 uniform vec3 u_sun_dir;
 // Light sources: position + shape (0 spot, 1 point), direction + cos(outer),
-// colour * strength + reach, cos(inner) + interior-only + back-face-lit.
+// colour * strength + reach, cos(inner) + interior-only + back-face-lit + half the
+// length of a tube along the direction.
 uniform int u_nlamps;
 uniform vec4 u_lpos[16];
 uniform vec4 u_ldir[16];
@@ -2769,6 +3118,9 @@ vec3 lamps(vec3 p, vec3 n, Surface s, inout vec3 shine) {
     for (int i = 0; i < u_nlamps; i++) {
         if (u_lopt[i].y > 0.5 && u_interior < 0.5) continue;
         vec3 to_l = u_lpos[i].xyz - p;
+        // From the nearest point of a tube.
+        float along = clamp(-dot(to_l, u_ldir[i].xyz), -u_lopt[i].w, u_lopt[i].w);
+        to_l += u_ldir[i].xyz * along;
         float d = length(to_l);
         vec3 l = to_l / max(d, 0.0001);
         float f = clamp(1.0 - d / u_lcol[i].w, 0.0, 1.0);
@@ -2801,9 +3153,10 @@ vec3 bumped(vec3 n) {
 }
 
 void main() {
-    // Overlay lines carry their colour where a normal would be.
+    // Overlays carry their colour where a normal would be, and how see-through
+    // they are where a texture coordinate would.
     if (u_vcol > 0.5) {
-        out_color = vec4(v_nrm, 1.0);
+        out_color = vec4(v_nrm, 1.0 - v_uv.x);
         return;
     }
     float ahead = u_clip.w - dot(u_clip.xyz, v_pos);
@@ -2964,6 +3317,7 @@ impl Renderer {
             let mut r = Renderer {
                 program,
                 extras: Vec::new(),
+                lamp_parts: Vec::new(),
                 labels: Vec::new(),
                 white,
                 surroundings: None,
@@ -3168,7 +3522,7 @@ impl Renderer {
             }
         }
         unsafe {
-            for p in self.parts.drain(..) {
+            for p in self.parts.drain(..).chain(self.lamp_parts.drain(..)) {
                 gl.delete_vertex_array(p.vao);
                 gl.delete_buffer(p.vbo);
                 for (vao, vbo, _) in [p.normal_lines, p.tangent_lines].into_iter().flatten() {
@@ -3180,6 +3534,58 @@ impl Renderer {
                 gl.delete_texture(t);
             }
         }
+    }
+
+    /// Show the faces of these lights, instead of the ones before.
+    fn set_lamps(&mut self, gl: &glow::Context, faces: &[ShownFace]) -> Result<(), String> {
+        for p in self.lamp_parts.drain(..) {
+            unsafe {
+                gl.delete_vertex_array(p.vao);
+                gl.delete_buffer(p.vbo);
+            }
+        }
+        for f in faces.iter().filter(|f| f.shell.positions.len() >= 3) {
+            let key = PathBuf::from(format!("lamp {}", f.picture));
+            if !self.textures.contains_key(&key) {
+                let t = unsafe { upload_texture(gl, &f.image)? };
+                self.textures.insert(key.clone(), t);
+            }
+            let s = &f.shell;
+            let (vao, vbo) =
+                unsafe { make_vao(gl, &interleave(&s.positions, &s.normals, &s.uvs))? };
+            self.lamp_parts.push(GpuPart {
+                vao,
+                vbo,
+                vertices: s.positions.len() as i32,
+                texture: Some(key),
+                transparent: false,
+                cutout: false,
+                part: LAMP_PART,
+                light: f.glows,
+                interior: false,
+                mga: None,
+                normal: None,
+                gloss_in_alpha: false,
+                look: match f.glows {
+                    Some(_) => MaterialLook {
+                        emissive_color: f.color,
+                        ..Default::default()
+                    },
+                    None => MaterialLook {
+                        albedo_scale: f.color,
+                        ..Default::default()
+                    },
+                },
+                material_file: None,
+                cblend: None,
+                normal_lines: None,
+                tangent_lines: None,
+                mesh_path: String::new(),
+                material_path: None,
+                centre: s.positions[0],
+            });
+        }
+        Ok(())
     }
 
     fn set_extras(&mut self, gl: &glow::Context, extras: &[Extra]) -> Result<(), String> {
@@ -3488,6 +3894,125 @@ impl Renderer {
         gl.uniform_3_f32(u("u_finish").as_ref(), finish[0], finish[1], finish[2]);
     }
 
+    /// Part of the effect Validate plays: colours already placed on the view. It
+    /// leaves no depth. With `depth`, what is behind the model stays hidden.
+    unsafe fn paint_flare(&self, gl: &glow::Context, f: &Frame, batches: &Batches, depth: bool) {
+        let (Some((vao, vbo)), false) = (&self.lines, batches.is_empty()) else {
+            return;
+        };
+        let u = |n: &'static str| self.uniform(gl, n);
+        if !depth {
+            gl.disable(glow::DEPTH_TEST);
+        }
+        gl.depth_mask(false);
+        gl.enable(glow::BLEND);
+        gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
+        gl.uniform_1_f32(u("u_flip").as_ref(), 0.0);
+        gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &IDENTITY_F32);
+        gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &IDENTITY_F32);
+        gl.bind_vertex_array(Some(*vao));
+        for (blend, v) in batches {
+            let onto = match blend {
+                Blend::Add => glow::ONE,
+                Blend::Mix => glow::ONE_MINUS_SRC_ALPHA,
+            };
+            gl.blend_func_separate(glow::SRC_ALPHA, onto, glow::ZERO, glow::ONE);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(*vbo));
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.draw_arrays(glow::TRIANGLES, 0, (v.len() / 8) as i32);
+        }
+        gl.disable(glow::BLEND);
+        gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
+        gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &f.view_proj);
+        gl.depth_mask(true);
+        gl.enable(glow::DEPTH_TEST);
+    }
+
+    /// Every shown part in one colour. The caller sets the depth, stencil and
+    /// blending; the uniforms the parts share are put back.
+    unsafe fn paint_silhouette(&self, gl: &glow::Context, f: &Frame, c: [f32; 3], alpha: f32) {
+        let u = |n: &'static str| self.uniform(gl, n);
+        gl.uniform_1_i32(u("u_mode").as_ref(), 0);
+        gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_real").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_glass").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+        self.plain_material(gl, PLAIN_FINISH);
+        // The sweep's edge colour, as if every pixel were right on the edge.
+        gl.uniform_4_f32(u("u_clip").as_ref(), 0.0, 0.0, 0.0, 0.0);
+        gl.uniform_1_f32(u("u_edge").as_ref(), 1.0);
+        gl.uniform_3_f32(u("u_edge_col").as_ref(), c[0], c[1], c[2]);
+        gl.uniform_4_f32(u("u_tint").as_ref(), 1.0, 1.0, 1.0, alpha);
+        gl.active_texture(glow::TEXTURE0);
+        let shown = |p: &&GpuPart| !f.hidden.contains(&p.mesh_path);
+        for p in self.parts.iter().filter(shown) {
+            // Cut-outs keep their holes; elsewhere the texture's alpha isn't shape.
+            let holes = p.texture.as_ref().filter(|_| p.cutout);
+            let tex = holes.and_then(|t| self.textures.get(t)).copied();
+            let least = if tex.is_some() { 0.5 * alpha } else { -1.0 };
+            gl.uniform_1_f32(u("u_alpha_min").as_ref(), least);
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
+            let pose = f.pose.as_ref().and_then(|ps| ps.get(p.part)).copied();
+            let pose = pose.unwrap_or(IDENTITY_F32);
+            gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose);
+            gl.bind_vertex_array(Some(p.vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
+        }
+        let a = theme::p().accent;
+        let accent = [a.r(), a.g(), a.b()].map(|x| x as f32 / 255.0);
+        gl.uniform_3_f32(u("u_edge_col").as_ref(), accent[0], accent[1], accent[2]);
+        gl.uniform_4_f32(u("u_clip").as_ref(), 0.0, 0.0, 0.0, 1.0);
+        gl.uniform_1_f32(u("u_edge").as_ref(), 0.0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+    }
+
+    /// The outline round the model: the model itself, drawn again a little to
+    /// every side. The stencil keeps it off the model and off itself.
+    unsafe fn paint_outline(&self, gl: &glow::Context, f: &Frame) {
+        let Some((c, alpha, wide)) = f.flare.outline else {
+            return;
+        };
+        let u = |n: &'static str| self.uniform(gl, n);
+        gl.disable(glow::DEPTH_TEST);
+        gl.depth_mask(false);
+        gl.stencil_mask(0xff);
+        gl.clear_stencil(0);
+        gl.clear(glow::STENCIL_BUFFER_BIT);
+        gl.enable(glow::STENCIL_TEST);
+        gl.stencil_func(glow::EQUAL, 0, 0xff);
+        gl.stencil_op(glow::KEEP, glow::KEEP, glow::INCR);
+        gl.color_mask(false, false, false, false);
+        self.paint_silhouette(gl, f, c, 1.0);
+        gl.color_mask(true, true, true, true);
+        gl.enable(glow::BLEND);
+        gl.blend_func_separate(
+            glow::SRC_ALPHA,
+            glow::ONE_MINUS_SRC_ALPHA,
+            glow::ZERO,
+            glow::ONE,
+        );
+        for i in 0..8 {
+            let (s, k) = (std::f32::consts::TAU * i as f32 / 8.0).sin_cos();
+            let mut aside = IDENTITY_F32;
+            aside[12] = k * wide[0];
+            aside[13] = s * wide[1];
+            let m = mul(&aside, &f.view_proj);
+            gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &m);
+            self.paint_silhouette(gl, f, c, alpha);
+        }
+        gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &f.view_proj);
+        gl.disable(glow::BLEND);
+        gl.disable(glow::STENCIL_TEST);
+        gl.depth_mask(true);
+        gl.enable(glow::DEPTH_TEST);
+    }
+
     fn paint(&self, gl: &glow::Context, f: &Frame) {
         unsafe {
             // Options › Environment › Background (theme::p().viewport by default).
@@ -3559,7 +4084,7 @@ impl Renderer {
                         l.cos_inner,
                         b(l.interior_only),
                         b(l.back_face_lit),
-                        0.0,
+                        l.half_length,
                     ]);
                 }
                 gl.uniform_4_f32_slice(u("u_lpos[0]").as_ref(), &pos);
@@ -3571,6 +4096,7 @@ impl Renderer {
             let clip_off = |which: Option<f32>| {
                 let (nrm, w) = match (f.reveal, which) {
                     (Some(r), Some(w)) => (r.normal, w),
+                    (None, Some(w)) => ([0.0, 0.0, 1.0], w),
                     _ => ([0.0, 0.0, 0.0], 1.0),
                 };
                 gl.uniform_4_f32(u("u_clip").as_ref(), nrm[0], nrm[1], nrm[2], w);
@@ -3658,6 +4184,7 @@ impl Renderer {
             }
 
             let shown = |p: &GpuPart| !f.hidden.contains(&p.mesh_path);
+            let all = || self.parts.iter().chain(&self.lamp_parts);
             let pose_of = |p: &GpuPart| {
                 f.pose
                     .as_ref()
@@ -3676,7 +4203,7 @@ impl Renderer {
                 f.view.mode,
                 ViewMode::Lit | ViewMode::Geometry | ViewMode::Flat
             );
-            clip_off(f.reveal.map(|r| r.solid));
+            clip_off(f.reveal.map(|r| r.solid).or(f.cut));
             if f.view.shadow && shaded {
                 let (lx, ly) = (f.sun[0], f.sun[1]);
                 // A very low sun would throw the shadow off to the horizon.
@@ -3720,7 +4247,7 @@ impl Renderer {
                 gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
                 let a = if f.lights.night { 0.2 } else { 0.5 };
                 gl.uniform_4_f32(u("u_tint").as_ref(), 0.0, 0.0, 0.0, a);
-                for p in self.parts.iter().filter(|p| p.light.is_none() && shown(p)) {
+                for p in all().filter(|p| p.light.is_none() && shown(p)) {
                     let m = mul(&flatten, &pose_of(p));
                     gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &m);
                     gl.bind_vertex_array(Some(p.vao));
@@ -3732,6 +4259,10 @@ impl Renderer {
                 gl.disable(glow::BLEND);
             }
 
+            self.paint_flare(gl, f, &f.flare.under, false);
+            self.paint_outline(gl, f);
+            clip_off(f.reveal.map(|r| r.solid));
+            gl.uniform_1_f32(u("u_real").as_ref(), if real { 1.0 } else { 0.0 });
             let mode = if f.mask { 8 } else { f.view.mode.code() };
             gl.uniform_1_i32(u("u_mode").as_ref(), mode);
             let wire = f.view.mode == ViewMode::Wire && !self.is_es;
@@ -3753,6 +4284,8 @@ impl Renderer {
                     .and_then(|t| self.textures.get(t))
                     .copied()
             };
+            // With real light sources inside, the plain interior light would drown them.
+            let sources_inside = f.lamps.iter().any(|l| l.interior_only);
             // `alpha` is (min, max) of the texture alpha drawn in this pass.
             let draw = |p: &GpuPart, alpha: (f32, f32)| {
                 let lit_up = match &f.highlight {
@@ -3771,6 +4304,12 @@ impl Renderer {
                     (false, false) => [0.75, 0.75, 0.75, 1.0],
                     (false, true) => [0.6, 0.65, 0.7, 1.0],
                 };
+                let interior = p
+                    .material_path
+                    .as_ref()
+                    .and_then(|m| f.inside.get(m))
+                    .copied()
+                    .unwrap_or(p.interior);
                 let mut lit = 1.0;
                 let mut extra = [0.0f32; 3];
                 if let Some(k) = p.light {
@@ -3783,7 +4322,7 @@ impl Renderer {
                     } else {
                         [0.12, 0.12, 0.13, 1.0]
                     };
-                } else if p.interior && f.lights.is_on(LightKind::Interior) {
+                } else if interior && !sources_inside && f.lights.is_on(LightKind::Interior) {
                     extra = if f.lights.night {
                         [0.85, 0.8, 0.65]
                     } else {
@@ -3791,7 +4330,7 @@ impl Renderer {
                     };
                 }
                 gl.uniform_1_f32(u("u_lit").as_ref(), lit);
-                gl.uniform_1_f32(u("u_interior").as_ref(), if p.interior { 1.0 } else { 0.0 });
+                gl.uniform_1_f32(u("u_interior").as_ref(), if interior { 1.0 } else { 0.0 });
                 gl.uniform_3_f32(u("u_extra").as_ref(), extra[0], extra[1], extra[2]);
                 gl.uniform_4_f32(u("u_tint").as_ref(), tint[0], tint[1], tint[2], tint[3]);
                 let mga = p.mga.as_ref().and_then(|t| self.textures.get(t)).copied();
@@ -3878,7 +4417,7 @@ impl Renderer {
             }
             gl.disable(glow::BLEND);
             gl.uniform_1_f32(u("u_opaque").as_ref(), 1.0);
-            for p in self.parts.iter().filter(|p| shown(p)) {
+            for p in all().filter(|p| shown(p)) {
                 let range = match (p.transparent, tex_of(p).is_some()) {
                     (true, true) => (0.98, 2.0),
                     _ if p.cutout && tex_of(p).is_some() => (0.5, 2.0),
@@ -4027,7 +4566,7 @@ impl Renderer {
 
             // Overlays: vertex normals (with depth), then guides on top of everything.
             clip_off(None);
-            if !self.extras.is_empty() && !f.see_through {
+            if !self.extras.is_empty() && !f.see_through && !f.no_extras {
                 self.paint_extras(gl);
             }
             gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
@@ -4060,6 +4599,22 @@ impl Renderer {
                 gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 8) as i32);
             }
             gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
+            if let Some((c, alpha)) = f.flare.wash {
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_mask(false);
+                gl.enable(glow::BLEND);
+                gl.blend_func_separate(
+                    glow::SRC_ALPHA,
+                    glow::ONE_MINUS_SRC_ALPHA,
+                    glow::ZERO,
+                    glow::ONE,
+                );
+                self.paint_silhouette(gl, f, c, alpha);
+                gl.disable(glow::BLEND);
+            }
+            gl.enable(glow::DEPTH_TEST);
+            self.paint_flare(gl, f, &f.flare.around, true);
+            self.paint_flare(gl, f, &f.flare.over, false);
 
             gl.depth_mask(true);
             gl.disable(glow::DEPTH_TEST);
@@ -4081,6 +4636,8 @@ const PLAIN_FINISH: [f32; 3] = [0.0, 0.5, 1.0];
 
 /// The part number of a well that isn't in the scene.
 const WELL_PART: usize = usize::MAX;
+/// The part number of a face that isn't in the scene.
+const LAMP_PART: usize = usize::MAX - 1;
 
 /// Where the outline's edge handles sit: -x, +x, -y, +y.
 fn well_handles(o: &WellOutline) -> [[f32; 3]; 4] {
@@ -4090,7 +4647,11 @@ fn well_handles(o: &WellOutline) -> [[f32; 3]; 4] {
 }
 
 /// The ray through a point of the view: where it starts and which way it goes.
-fn ray(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2) -> Option<([f64; 3], [f64; 3])> {
+pub(crate) fn ray(
+    vp: &[f32; 16],
+    rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<([f64; 3], [f64; 3])> {
     let inv = scene::invert(&vp.map(f64::from))?;
     let x = ((pos.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
     let y = (1.0 - (pos.y - rect.top()) / rect.height() * 2.0) as f64;
@@ -4107,7 +4668,12 @@ fn ray(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2) -> Option<([f64; 3], [
 
 /// How far along the line through `at` the nearest point to a ray is. None if they
 /// run nearly the same way.
-fn along_line(at: [f64; 3], dir: [f64; 3], from: [f64; 3], ray: [f64; 3]) -> Option<f64> {
+pub(crate) fn along_line(
+    at: [f64; 3],
+    dir: [f64; 3],
+    from: [f64; 3],
+    ray: [f64; 3],
+) -> Option<f64> {
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let w = [0, 1, 2].map(|k| at[k] - from[k]);
     let b = dot(dir, ray);

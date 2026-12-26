@@ -66,7 +66,7 @@ To run without Flatpak: `cargo run --release -p tpf3-model-editor`.
 Download `Modular-Creation-Engine.exe` from the Releases page and run it; see the
 [main README](../README.md#download) for the first start. Differences from Linux:
 
-- Settings are in `%APPDATA%\tpf3-model-editor`; crash logs, backups, autosaves and
+- Settings are in `%APPDATA%\tpf3-model-editor`; crash logs, backups and
   unpacked game archives in `%LOCALAPPDATA%\tpf3-model-editor`.
 - The game is found in every Steam library, and where GOG and Epic install by default.
 - For **Art app command** in Settings, **Browse…** picks the program, e.g. `Malen.org.exe`.
@@ -135,17 +135,22 @@ error.
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
 
-1. **Vehicle.** Pick a vehicle from the base game or any installed mod, with search,
-   or browse for a `.mdl`.
-2. **Name.** The in-game name, file name (filled in for you), optional years, your
-   name, and the repaint mod's folder. A new mod gets a mod id and name. Picking an
-   existing repaint mod adds the livery to it.
-3. **Textures.** Every material the vehicle uses, with each texture in plain words
-   (Base colour, Normal, Metal / gloss / AO, Recolour mask). Pick new `.dds`/`.tga`
-   files for the maps you want to change. Everything else keeps using the original.
-4. **Review.** Every file that will be written, marked new / replace / same, with
-   notes. Nothing is written until you press **Write files**. Replacing an existing
-   file needs a tick, and the old copy goes to the backups folder.
+A panel beside the 3D view makes a new livery of the open vehicle. It's also the way to
+get a vehicle from the base game into a mod of your own, for decals or new parts.
+
+1. **Vehicle.** The one that's open. **Change…** finds another in the base game or any
+   installed mod, with search, or opens an `.mdl` file.
+2. **Tick what to repaint.** A ticked material gets a copy of its base colour in your mod,
+   ready to paint over. If you have a painted `.dds` or `.tga` already, choose **Use a
+   file…** instead. *Other textures* has the rest, such as the normal map. Everything
+   else keeps using the original. With nothing ticked, only the model is copied.
+3. **Name it.** Type the livery's name. The mod's name, its id and the file names follow
+   from it until you change them (*More* has those and the years). It goes in a new mod in
+   your staging area, or in a mod you choose at **Add to**.
+
+**Create livery** writes the files, opens the new model, validates the mod, and opens the
+copied textures in your art app if that box is ticked. A file that exists already is only
+replaced once you tick it, and the old one goes to the backups folder.
 
 It writes:
 
@@ -154,19 +159,16 @@ It writes:
   the new name; and any new years;
 - a copy of each repainted `.mtl`, with untouched maps pointing at the original and
   the new ones at your textures (`tex/<file>_<material>_alb.dds` and so on);
-- your textures, copied into the mod;
+- those textures;
 - `mod.json` with a dependency on the original mod (merged if the mod exists);
 - `_metadata/modinfo.json` crediting you as creator and the original author as
   `BASED_ON` (only for a new mod).
 
-Afterwards the new model opens and the mod is validated. Press **Screenshot** to make
-its in-game icons (see [Icon Maker](#icon-maker-in-game-icons)).
+Press **Screenshot** to make the vehicle's in-game icons (see
+[Icon Maker](#icon-maker-in-game-icons)). `tpf3-model-editor --wizard` opens the panel
+directly.
 
-The wizard's form is autosaved every few seconds. If the editor closes or crashes,
-the next start offers to resume it. `tpf3-model-editor --wizard` opens it directly.
-
-![Livery Wizard, textures step](docs/screenshots/livery-wizard-textures.png)
-![Livery Wizard, review step](docs/screenshots/livery-wizard-review.png)
+![Livery Wizard](docs/screenshots/livery-wizard.png)
 
 ## Mods from the Mod Hub (mod.io)
 
@@ -303,7 +305,7 @@ drop the pixels their alpha switches off.
   ![Moving the sun](docs/screenshots/sun-drag.png)
 - **Load animation:** a freshly opened model sweeps in as a wireframe, then its
   surfaces build over it (about a second). Reloads after a save don't replay it.
-  Turn it off in *Options › Graphics* or *Settings › Embellishments*.
+  Turn it off in *Options › Graphics* or *Help › Settings › Embellishments*.
 
   ![Load animation](docs/screenshots/load-animation.gif)
 - **LOD:** pick any LOD from the list at the top.
@@ -370,7 +372,7 @@ drop the pixels their alpha switches off.
   in Validate's messages and on the All values tab. Entries of type `NONE` count
   too, though they aren't drawn. Labels behind or inside the body show through it,
   and ones whose text faces away from you are faint. Point at a number for the
-  label's type and size, or click it to open Edit model at that label's values. In a
+  label's type and size, or click it to change it in Labels and seats. In a
   multiple unit, each car's labels are counted in that car's own model.
 
   ![Every label highlighted, with its number](docs/screenshots/label-numbers.png)
@@ -530,23 +532,51 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 **Tools › Model Splicer** (Ctrl+Shift+X, or `--splice` on the command line) cuts or
 copies a piece of the open model and pastes it elsewhere on it, or onto another model.
-It also deletes pieces, and makes a vehicle shorter.
+It also deletes pieces, moves single doors, windows and bogies, and makes a vehicle
+shorter.
 A model that can't be edited where it is can still be copied from.
 
 ![A cab from another locomotive being placed](docs/screenshots/model-splicer.png)
 
-**Cut or copy**
+**Cut**
 
 - **Put the box round the piece.** Drag its square handles, click a part to put it round
   that part, or type the numbers. *Front*, *Middle*, *Back* and *Everything* are starting
   points. What the box takes is lit up.
 - **Tick the parts to take.** Parts that reach out of the box are cut through at it, and
   are open there. Parts wholly inside come along as they are, with their animations and
-  lights.
+  lights. They are in groups, such as Doors, Interior or Bogies and wheels, with one tick
+  for each group. Open a group for its parts, and those for the names in the files. The
+  groups go by the words in the names, so an oddly named part is under *Everything else*.
   *Only the one I clicked* leaves out what is around a coupler or a gangway.
 - **Copy** or **Cut** puts the piece in the clipboard, with every LOD. Pieces stay there
   after the app is closed (`~/.local/state/tpf3-model-editor/clipboard/`).
 - **Delete** takes the piece out of the model and leaves the clipboard as it is.
+
+**Move**
+
+Takes hold of one door, window, bogie or other part, and puts it, or a copy of it, elsewhere
+on the vehicle, in every LOD that has it (`--splice-move`).
+
+![A window on its way to another place in the bodyside](docs/screenshots/model-splicer-move.png)
+
+- **Click what to move.** Hold Shift to add another, such as the second half of a double
+  door. A part of its own keeps its name, animations, lights and wheels. A separate piece
+  of a larger mesh, such as one pane, is lifted out of it. Where a window is of one piece
+  with the body, the box round it is moved with all that is in it. The editor finds the
+  window's edges from the frame inside it, if there is one. If not, set the box by number.
+- **Place it** by dragging the arrows or typing. *Other side* takes it straight across,
+  facing outwards, and doors then open with that side's. *Other end* takes it as far from
+  the middle at the other end.
+- **Swap the bodyside** takes the bodyside round it along, with its opening, and fills the
+  old place with what was in the new one, so no hole is left. Its paint comes with it, so
+  stripes and lettering may not line up. *Round it* says how much goes along. For a copy,
+  the bodyside there makes room for the one round the copy.
+- **What is in the way there**, such as another door that the box only partly reaches, stays
+  whole and is named in the panel.
+- **What goes along:** light sources and labels in the box, the path passengers take to a
+  door, and the bogie points of parts that a bogie carries. A copied bogie's axles are added
+  to the vehicle's, so that they turn.
 
 **Shorten**
 
@@ -581,8 +611,12 @@ every LOD (`--splice-shorten`). Both ends move by half of it, so the middle stay
 - **Keep this model's bogies and wheels** leaves the piece's out, because the game turns
   only the wheels that the vehicle's details name. A bogie that was cut out of the same
   model goes back under its own name.
-- **Attach to** makes the piece move with another part, such as the leaning body of a
-  train that tilts.
+- **Attach to** is the part the piece moves with. It starts at the body there: the
+  game sets the body on the track by its bogies, and a piece attached to the vehicle
+  itself stays behind on slopes and in curves. On a tilting train it is the leaning
+  body.
+- A piece pasted before that isn't attached to the body gets a warning above the
+  buttons, with **Attach to the body**. It stays where it is.
 
 **Wall**
 
@@ -666,10 +700,9 @@ needs its own tilt.
   (`ani/tilt_6.ani`), so that needs the game folder in Settings.
 - **Faster through curves** sets `curveSpeedScale` to 1.25, as two of the game's tilting
   trains have. The modding docs don't explain that setting.
-- **Pantographs** stay on the wire, which is drawn in yellow. The base and the arms lean
-  with the roof, and only the head stays level at the height of the wire. The arms reach a
-  few centimetres further as the roof carries them away from it, and where the wire would
-  run off the end of the head, the head slides along to keep it on. A folded pantograph
+- **Pantographs** stay on the wire, which is drawn in yellow. The base leans with
+  the roof. The arms swing back on the foot of the lower one and reach a few centimetres
+  further, so the head stays level with its middle on the wire. A folded pantograph
   lies on the roof. **Lean with the body** shows how far the head would swing off the wire.
 - For that a pantograph has to be split into parts, which the Pantographs tool does. One
   that isn't stays upright as a whole: in the `.mdl` it moves out to beside the leaning
@@ -716,6 +749,40 @@ the pantograph's head is from it as it was modelled. **Fit it to the wire next**
 Pantographs tool (below) on it once it's added.
 
 ![The Pantograph tab](docs/screenshots/pantograph.png)
+
+## Labels, seats and entry points
+
+**Tools › Labels and seats** (Ctrl+Shift+N, or `--labels`, `--seats` and
+`--entry-points`) places these in the 3D view. Click where a new one goes. Click one
+that is there to choose it, then drag it, pull its arrows, or turn it by its ring.
+Shift-click chooses more, and Shift-drag draws a box round them. What is chosen can be
+copied, put on the other side or at the other end, repeated at even distances, or
+removed. The numbers can be typed too.
+
+![Placing a label](docs/screenshots/labels-seats.png)
+
+- **Labels** lie flat on the surface you click. Pull a corner to change the size. The
+  panel sets what the label shows (line name, next stop, vehicle, company or station
+  name), whether only the digits or only the letters of it, how it's lined up, what
+  happens to a text that is too long, its colour, and whether it glows. **Lay on the
+  surface** puts a label back on the bodywork after its numbers were changed.
+- **Seats** are for passengers or for a driver. **Cut the model open** hides the roof, in
+  the view only, so that the seats inside can be clicked. With **Fit to the seat I click**
+  a person is set in front of the backrest and turned the way it faces. **Rows of seats**
+  fills a coach at once: rows, distance, seats on either side of the aisle, and facing
+  forwards, backwards or each other.
+- **Entry points** are the ways passengers walk in and out. **Put one at each door** finds
+  the doors by their opening animations. The file has no link between an entry point and
+  a door, so when a door moves, its entry point has to be moved too.
+
+Saving changes only the values that were changed and leaves the rest of the `.mdl` as it
+was. Seats are only where people are seen: how many fit is the capacity in Model details.
+
+The official docs leave some of this open. They don't say which way a seat faces or how
+high it stands, so both were measured on finished vehicles: a seat's place is on the floor,
+with the person facing its front. They don't say either whether `cargoEntry.seats` counts
+from 0 or from 1, or what happens to passengers without a seat, and they don't describe
+the entry points.
 
 ## Pantographs
 
@@ -771,14 +838,14 @@ Settings).
 
 ### Discord
 
-*Settings › Discord* can show MCE on your Discord profile. It is off until you switch it
+*Help › Settings › Discord* can show MCE on your Discord profile. It is off until you switch it
 on, and then you choose what is shown: what you're doing, the names of the file and mod
 (off until you tick it), the time, and a button to the GitHub page. MCE talks only to the
 Discord on the same computer.
 
 ### Embellishments
 
-*Settings › Embellishments* has a switch for every animation. Changes show at once
+*Help › Settings › Embellishments* has a switch for every animation. Changes show at once
 and are saved as you click; none of them changes what the editor does.
 
 - **Buttons:** small triangles that cross a button when you point at it or click it,
@@ -792,6 +859,15 @@ and are saved as you click; none of them changes what the editor does.
 - **3D preview:** the wireframe phase, the name plate (model name, contents, and how
   the whole mod last validated) and a ring that passes behind a loaded model (off to
   begin with). **Play model loading** shows them again.
+- **Validation effect:** press *Validate* and rings of light turn on the ground and climb
+  the open model while the whole mod is checked. A pillar of light then goes up, gold for
+  a clean mod and violet for one with warnings. With errors the rings turn red and fall
+  away as sand, and a warning sign shows above the model. The results don't wait for it.
+  **Clean**, **Warnings** and **Errors** play each ending without validating.
+- **Splicer effects:** each action of the *Model Splicer* plays its own effect over the
+  piece, about a second long. A deleted piece falls away as sand, for example, a pasted
+  one is built up behind a sheet of light, and *Attach to the body* sends a welding arc
+  round the model at the join. The next click ends it.
 
 ![Embellishments](docs/screenshots/embellishments.png)
 
@@ -887,6 +963,9 @@ light parts stand out. **Stands out** switches that to the dark parts or to noth
   plate. **Metal** and **Shine** are set apart for the two.
 - The plate is flat and leans with the side. Where the side curves away, its edges reach
   back to it. **Bend with the bodyside** curves the plate evenly along instead.
+- **Fidelity** takes out triangles, with their number under it. Lower down, curves get
+  coarser corners, but strokes keep their width, so letters stay readable. At 100 % the
+  outlines are followed to about a pixel of the picture.
 - It's one piece on the part of the model that most of it lies on, so it isn't split
   over a door.
 - LODs after the first get a simpler plate without raised parts; its texture still shows
@@ -906,6 +985,8 @@ before 7.1.0 keep their old mesh until you save them again (**Change…**, then 
 the model**).
 
 ![The triangles of a nameplate and a plaque, before and after 7.1.0](docs/screenshots/decal-mesh.png)
+
+![A nameplate and a plaque at four settings of Fidelity](docs/screenshots/decal-fidelity.png)
 
 ![A nameplate with raised letters](docs/screenshots/nameplate.png)
 
@@ -1101,6 +1182,7 @@ puts bits of other models on it. Click things in the 3D view; hold Shift for sev
 Each light becomes a glowing disc on its lens (`msh/lamp_*.msh`, `mat/lamp_*.mtl`), and a
 headlight also gets a beam in `lightSourceList`. On trains, headlights and marker lights
 are lit at the leading end and taillights at the last end, whichever way the train runs.
+The Lights tool (below) changes them later, or adds one without a part.
 
 ![Setting up the lights of a light cluster](docs/screenshots/parts-lights.png)
 
@@ -1114,6 +1196,45 @@ and taking a fused piece out of another model.
 
 ![Removing headlights](docs/screenshots/parts-remove.png)
 ![Adding a part from another model](docs/screenshots/parts-add.png)
+
+### Lights
+
+**Tools → Lights…** (Ctrl+Shift+H, or `--lights`) adds lights to the open model, changes
+the ones it has, and lights its inside. The 3D view shows them while you work, with what
+they shine on; **Show it at night** darkens it.
+
+1. **Add a light, or choose one.** Headlight, marker light and taillight have a lamp to
+   place on the outside. Saloon light and cab light only light the inside. The list holds
+   the lights the model has; clicking one in the 3D view chooses it too.
+2. **Place it.** Click the model where it goes. The arrows move it, and a lamp slides over
+   the surface it's on. A new light can go on the other side and the other end as well,
+   with the events for that end of the train.
+3. **Its lamp.** *Halogen* is a bulb in a faceted reflector, *LED matrix* a grid of as many
+   points as you like, *Plain* an even glow. Round or square, in any size. The lens and
+   housing are a second part, which is there when the light is off.
+4. **The light it casts.** A beam, a ball or a tube, with its strength, reach, width and
+   direction, for everything outside or only the inside.
+5. **Colour and when it's lit.** By the end of the train and its direction, and on road
+   vehicles by braking and the indicators; in the dark, all day or between two hours.
+
+![A headlight with an LED matrix](docs/screenshots/lights.png)
+
+Interior lights shine only on materials whose `lightMask` has the interior bit (32).
+**What interior lights reach** lists the materials of the mod and sets that for each:
+*Outside*, *Inside* or *Both*. It changes the `.mtl`, so every model that uses it follows.
+
+**Save the lights** writes them into every LOD, with new files beside the model
+(`msh/lamp_*`, `mat/lamp_*`). The parts and materials the lamps had stay as they are.
+**Undo** in the status bar takes it all back.
+
+Good to know:
+
+- A lens that is part of a larger mesh isn't in the list. Put a new light over it, without
+  the housing.
+- TPF3's docs have no event for lights that come on when the doors open.
+- The docs don't say which way a tube lies. It's written along its local X, the way beams
+  point.
+- The strength in the 3D view is an estimate. Judge it in the game.
 
 ### Sound sets
 
@@ -1198,6 +1319,8 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - animations (`.ani` files and inline keyframes) have as many times as matrices,
   at least one keyframe, and start at 0;
 - the bounding box encloses the lights;
+- parts at the body are attached to it, and don't hang from the vehicle itself beside
+  it, where the game would leave them behind on slopes; **Fix** attaches them;
 - a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
   48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);
@@ -1227,6 +1350,8 @@ can be changed in Settings → Keyboard shortcuts.
 | Recess Cutter | Ctrl+Shift+W |
 | Tilt | Ctrl+Shift+K |
 | Pantographs | Ctrl+Shift+U |
+| Labels and seats | Ctrl+Shift+N |
+| Lights | Ctrl+Shift+H |
 | Sound sets | Ctrl+Shift+S |
 | Asset menus | Ctrl+Shift+A |
 | Validate | F5 |
@@ -1234,7 +1359,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 
-Settings (game folder, mods folders, Mod Hub folders, both staging areas, your name, art app, shortcuts) are saved to
+Help › Settings (game folder, mods folders, Mod Hub folders, both staging areas, your name, art app, shortcuts) are saved to
 `~/.config/tpf3-model-editor/config.json`. The game folder is found automatically in
 the usual Steam locations, including Flatpak Steam.
 
@@ -1317,7 +1442,8 @@ model-editor/
   crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), sound sets (soundset.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), labels, seats and
+                        entry points (places.rs), lights (lights.rs), sound sets (soundset.rs)
                         and sound files (audio.rs), asset menus (asset_menu.rs) and
                         copies with other lights (asset_lights.rs)
   crates/tpf3me/         command-line tool

@@ -15,6 +15,7 @@ pub enum ToolIcon {
     Well,
     Tilt,
     Pantograph,
+    Lamp,
     Camera,
     Page,
     Linked,
@@ -46,6 +47,7 @@ pub enum ToolIcon {
     Timeline,
     Shelf,
     Scissors,
+    Seat,
 }
 
 impl ToolIcon {
@@ -78,6 +80,13 @@ impl ToolIcon {
                     dot((5.0, y), 2.6);
                     line(&[(10.5, y), (22.0, y)]);
                 }
+            }
+            ToolIcon::Seat => {
+                // Someone sitting, and a label above.
+                dot((8.5, 4.5), 2.6);
+                line(&[(7.5, 8.5), (8.5, 15.5), (15.5, 15.5), (16.5, 21.5)]);
+                line(&[(3.0, 7.5), (4.5, 20.0), (12.0, 20.0)]);
+                outline(&[(14.5, 3.0), (22.0, 3.0), (22.0, 7.5), (14.5, 7.5)]);
             }
             ToolIcon::Scissors => {
                 line(&[(5.0, 2.0), (15.5, 16.5)]);
@@ -191,6 +200,22 @@ impl ToolIcon {
                 line(&[(2.0, 21.5), (20.0, 21.5)]);
                 line(&[(6.0, 21.5), (20.0, 14.0), (11.5, 5.0)]);
                 line(&[(1.5, 7.5), (4.5, 4.0), (18.5, 4.0), (21.5, 7.5)]);
+            }
+            ToolIcon::Lamp => {
+                // A headlight from the side, with its beam to the left.
+                outline(&[
+                    (12.0, 4.5),
+                    (15.5, 5.0),
+                    (19.0, 7.5),
+                    (20.5, 12.0),
+                    (19.0, 16.5),
+                    (15.5, 19.0),
+                    (12.0, 19.5),
+                    (13.5, 12.0),
+                ]);
+                line(&[(9.0, 6.0), (2.5, 8.0)]);
+                line(&[(10.0, 12.0), (2.5, 14.0)]);
+                line(&[(9.0, 18.0), (2.5, 20.0)]);
             }
             ToolIcon::Camera => {
                 outline(&[
@@ -483,7 +508,12 @@ pub fn numbers(
     let w = (row.width() - gap * (n - 1.0)) / n;
     let mut changed = false;
     for (i, (before, v, speed, range, after)) in fields.iter_mut().enumerate() {
-        let decimals = if *after == "°" { 1 } else { 3 };
+        let decimals = match *after {
+            " more" | " stops" | " rows" | " left" | " right" => 0,
+            "°" => 1,
+            " along" | " across" | " high" => 2,
+            _ => 3,
+        };
         let drag = eframe::egui::DragValue::new(*v)
             .speed(*speed)
             .range(range.clone())

@@ -403,12 +403,12 @@ impl TiltWindow {
         if !self.heads.is_empty() {
             let saved = self.heads.iter().all(|p| {
                 self.mdl_src
-                    .contains(&format!("\"pantograph{}_level\"", p.number))
+                    .contains(&format!("\"pantograph{}_swing\"", p.number))
             });
             if matches!(self.now, Now::Ours { .. }) && !self.pantographs_lean && !saved {
-                ui.colored_label(theme::p().warn, "In the saved model the whole pantograph stays upright. Save the changes for its base and arms to lean with the roof.");
+                ui.colored_label(theme::p().warn, "The saved model has this as an earlier version made it. Save the changes for the base to lean with the roof and the head to stay in the middle.");
             }
-            ui.colored_label(dim, "The base and the arms lean with the roof. The head stays level on the wire, drawn in yellow, and the arms reach a little further for it.");
+            ui.colored_label(dim, "The base leans with the roof. The arms swing back on it, so the head stays level, with its middle on the wire, drawn in yellow.");
         }
         if self.heads.len() < self.pantographs.len() {
             let which = if self.heads.is_empty() {

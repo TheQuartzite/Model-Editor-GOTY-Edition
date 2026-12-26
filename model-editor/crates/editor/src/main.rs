@@ -24,6 +24,7 @@ mod label_marks;
 mod labels;
 mod lights_window;
 mod material_window;
+mod memory;
 mod mod_details;
 mod model_details;
 mod model_edit;
@@ -52,6 +53,7 @@ mod welcome;
 mod wizard;
 
 fn main() -> eframe::Result {
+    memory::set_up();
     crashlog::install("tpf3-model-editor", env!("CARGO_PKG_VERSION"), None);
     crashlog::action("start");
     desktop::refresh();

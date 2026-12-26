@@ -882,6 +882,7 @@ impl App {
                 self.validated_at += 1;
                 self.show_problems = true;
                 self.validating = None;
+                crate::memory::give_back();
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));

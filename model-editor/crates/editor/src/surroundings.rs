@@ -5,7 +5,7 @@
 //! next, so a surface's roughness picks how sharp its reflections are. The sun
 //! isn't in it: it can be moved, so the shader adds it.
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 /// Pixels along a side of the sharpest level.
 const SIDE: usize = 256;
@@ -20,10 +20,14 @@ pub struct Level {
     pub faces: Vec<Vec<Rgb>>,
 }
 
-/// The surroundings, made once. Takes a moment the first time.
-pub fn levels() -> &'static [Level] {
-    static MADE: OnceLock<Vec<Level>> = OnceLock::new();
-    MADE.get_or_init(make)
+/// Made ahead of time, until they're taken.
+static MADE: Mutex<Option<Vec<Level>>> = Mutex::new(None);
+
+/// The surroundings. They aren't kept: the graphics card has them from then on. Takes
+/// a moment if [`prepare`] wasn't called, or isn't done.
+pub fn take() -> Vec<Level> {
+    let made = MADE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    made.unwrap_or_else(make)
 }
 
 /// Make them in the background, so they're ready when the first model is.
@@ -31,7 +35,12 @@ pub fn prepare() {
     let _ = std::thread::Builder::new()
         .name("surroundings".into())
         .spawn(|| {
-            levels();
+            // Locked while they're made, so that `take` waits for them.
+            let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+            *made = Some(make());
+            drop(made);
+            // What the blurring needed on the way.
+            crate::memory::give_back();
         });
 }
 
@@ -273,7 +282,7 @@ mod tests {
 
     #[test]
     fn blurs_more_with_each_level_and_keeps_the_sky_above() {
-        let l = levels();
+        let l = take();
         assert_eq!(l.len(), LEVELS);
         // How much the pixels of a level differ from one another.
         let spread = |l: &Level| {

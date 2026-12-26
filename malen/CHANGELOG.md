@@ -7,6 +7,10 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.2 (2026-12-26)
+
+- **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. The new version of Modular Creation Engine uses less memory after opening models.
+
 ## 7.1.1 (2026-12-26)
 
 - **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. What is new in Modular Creation Engine is listed in its own Help menu.

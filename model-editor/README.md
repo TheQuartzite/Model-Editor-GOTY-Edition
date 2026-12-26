@@ -532,23 +532,51 @@ isn't documented, so it's a guess, and buses and trucks get no road under them.
 
 **Tools › Model Splicer** (Ctrl+Shift+X, or `--splice` on the command line) cuts or
 copies a piece of the open model and pastes it elsewhere on it, or onto another model.
-It also deletes pieces, and makes a vehicle shorter.
+It also deletes pieces, moves single doors, windows and bogies, and makes a vehicle
+shorter.
 A model that can't be edited where it is can still be copied from.
 
 ![A cab from another locomotive being placed](docs/screenshots/model-splicer.png)
 
-**Cut or copy**
+**Cut**
 
 - **Put the box round the piece.** Drag its square handles, click a part to put it round
   that part, or type the numbers. *Front*, *Middle*, *Back* and *Everything* are starting
   points. What the box takes is lit up.
 - **Tick the parts to take.** Parts that reach out of the box are cut through at it, and
   are open there. Parts wholly inside come along as they are, with their animations and
-  lights.
+  lights. They are in groups, such as Doors, Interior or Bogies and wheels, with one tick
+  for each group. Open a group for its parts, and those for the names in the files. The
+  groups go by the words in the names, so an oddly named part is under *Everything else*.
   *Only the one I clicked* leaves out what is around a coupler or a gangway.
 - **Copy** or **Cut** puts the piece in the clipboard, with every LOD. Pieces stay there
   after the app is closed (`~/.local/state/tpf3-model-editor/clipboard/`).
 - **Delete** takes the piece out of the model and leaves the clipboard as it is.
+
+**Move**
+
+Takes hold of one door, window, bogie or other part, and puts it, or a copy of it, elsewhere
+on the vehicle, in every LOD that has it (`--splice-move`).
+
+![A window on its way to another place in the bodyside](docs/screenshots/model-splicer-move.png)
+
+- **Click what to move.** Hold Shift to add another, such as the second half of a double
+  door. A part of its own keeps its name, animations, lights and wheels. A separate piece
+  of a larger mesh, such as one pane, is lifted out of it. Where a window is of one piece
+  with the body, the box round it is moved with all that is in it. The editor finds the
+  window's edges from the frame inside it, if there is one. If not, set the box by number.
+- **Place it** by dragging the arrows or typing. *Other side* takes it straight across,
+  facing outwards, and doors then open with that side's. *Other end* takes it as far from
+  the middle at the other end.
+- **Swap the bodyside** takes the bodyside round it along, with its opening, and fills the
+  old place with what was in the new one, so no hole is left. Its paint comes with it, so
+  stripes and lettering may not line up. *Round it* says how much goes along. For a copy,
+  the bodyside there makes room for the one round the copy.
+- **What is in the way there**, such as another door that the box only partly reaches, stays
+  whole and is named in the panel.
+- **What goes along:** light sources and labels in the box, the path passengers take to a
+  door, and the bogie points of parts that a bogie carries. A copied bogie's axles are added
+  to the vehicle's, so that they turn.
 
 **Shorten**
 

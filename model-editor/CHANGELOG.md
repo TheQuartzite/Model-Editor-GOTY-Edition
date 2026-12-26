@@ -25,6 +25,10 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Changed · Livery Wizard · One panel beside the 3D view.** It replaces the four-step window and works on the open vehicle: tick what to repaint, name it, create.
 - **New · Livery Wizard · Textures copied to paint over.** A ticked material gets a copy of its original texture in your mod, opened in your art app. A painted file can be used instead.
 - **New · Livery Wizard · Copy just the model.** With nothing ticked, only the model goes into your mod, ready for new decals or parts. Works for base game vehicles too.
+- **New · Model Splicer · Move single parts.** The Move tab takes one door, window or bogie by a click and moves it about the vehicle. Doors keep their animations, bogies their wheels.
+- **New · Model Splicer · Copies and swapped bodyside.** Place a copy instead, or let the bodyside round a door or window change places with the one at the new place.
+- **Changed · Model Splicer · Grouped parts lists.** Parts are listed by kind, such as Doors or Interior, with one tick for each group. "Cut or copy" is now called "Cut".
+- **Fixed · Add or remove parts · Node numbers.** Seats and other details that name a part by its number stay with that part when parts are added or removed.
 
 ## 7.1.0 (2026-12-25)
 

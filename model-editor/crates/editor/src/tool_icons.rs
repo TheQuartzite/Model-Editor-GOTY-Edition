@@ -46,6 +46,7 @@ pub enum ToolIcon {
     Timeline,
     Shelf,
     Scissors,
+    Seat,
 }
 
 impl ToolIcon {
@@ -78,6 +79,13 @@ impl ToolIcon {
                     dot((5.0, y), 2.6);
                     line(&[(10.5, y), (22.0, y)]);
                 }
+            }
+            ToolIcon::Seat => {
+                // Someone sitting, and a label above.
+                dot((8.5, 4.5), 2.6);
+                line(&[(7.5, 8.5), (8.5, 15.5), (15.5, 15.5), (16.5, 21.5)]);
+                line(&[(3.0, 7.5), (4.5, 20.0), (12.0, 20.0)]);
+                outline(&[(14.5, 3.0), (22.0, 3.0), (22.0, 7.5), (14.5, 7.5)]);
             }
             ToolIcon::Scissors => {
                 line(&[(5.0, 2.0), (15.5, 16.5)]);
@@ -483,7 +491,12 @@ pub fn numbers(
     let w = (row.width() - gap * (n - 1.0)) / n;
     let mut changed = false;
     for (i, (before, v, speed, range, after)) in fields.iter_mut().enumerate() {
-        let decimals = if *after == "°" { 1 } else { 3 };
+        let decimals = match *after {
+            " more" | " stops" | " rows" | " left" | " right" => 0,
+            "°" => 1,
+            " along" | " across" | " high" => 2,
+            _ => 3,
+        };
         let drag = eframe::egui::DragValue::new(*v)
             .speed(*speed)
             .range(range.clone())

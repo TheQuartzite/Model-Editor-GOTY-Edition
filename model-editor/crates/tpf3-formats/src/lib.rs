@@ -33,6 +33,7 @@
 //! - [`panto`]: finding pantographs in other models, and the settings that raise them.
 //! - [`panwell`]: cutting a pantograph well (a box-shaped recess) into a roof.
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
+//! - [`places`]: labels, seats and entrances: reading, moving, adding and saving them.
 //! - [`rise`]: making a pantograph fold and rise to the overhead wire.
 //! - [`splice`]: cutting a piece out of a model with a box, and pasting it elsewhere.
 //! - [`sync`]: keeping your staging area and the game's the same, file by file.
@@ -73,6 +74,7 @@ pub mod panwell;
 pub mod particles;
 pub mod parts;
 pub mod path;
+pub mod places;
 #[cfg(feature = "port")]
 pub mod port;
 pub mod repair;

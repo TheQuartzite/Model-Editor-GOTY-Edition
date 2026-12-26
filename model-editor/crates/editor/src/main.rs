@@ -32,6 +32,8 @@ mod pan_well;
 mod pantographs;
 mod part_groups;
 mod parts_window;
+mod place_window;
+mod placer;
 mod port_window;
 mod sound_sets;
 mod splice_window;

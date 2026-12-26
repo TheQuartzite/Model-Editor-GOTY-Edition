@@ -476,7 +476,10 @@ pub fn segments(
         )
     };
     ui.painter().rect_filled(rect, CORNER, BLIND);
-    ui.painter().rect_filled(cell(at).shrink(2.0), CORNER, LIT);
+    // With an index past the last, none of them is the choice.
+    if current < options.len() {
+        ui.painter().rect_filled(cell(at).shrink(2.0), CORNER, LIT);
+    }
     let mut picked = None;
     for (i, name) in options.iter().enumerate() {
         let r = cell(i as f32);

@@ -9,6 +9,14 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.1 (2026-12-26)
+
+- **Fixed · Model Splicer · Pieces stay with the body.** A pasted piece now hangs on the body, which the game sets on its bogies. Before, it could part from it on slopes and in curves.
+- **New · Model Splicer · Attach to the body.** Shown when a piece pasted earlier hangs beside the body. It attaches the piece without moving it.
+- **New · Validate · Parts that aren't attached to the body.** A warning names them, and Fix attaches them all, keeping a backup.
+- **Changed · Add or remove parts · Attach to starts at the body.** Added parts go along with it on slopes and in curves, unless you choose another part.
+- **New · Decals · Fidelity for raised plates.** A slider that takes triangles out of a nameplate or plaque: curves get coarser, letters stay readable. The count shows under it.
+
 ## 7.1.0 (2026-12-25)
 
 - **Changed · Updates · New name: Modular Creation Engine.** MCE for short. It was called TPF3 Model Editor. Your settings, staging areas, clipboard and recent files stay as they are.

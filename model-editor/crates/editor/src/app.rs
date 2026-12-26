@@ -32,6 +32,7 @@ use crate::model_tree;
 use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::pantographs::{PantoEvent, PantographWindow};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
+use crate::place_window::{self, PlaceEvent, PlaceWindow};
 use crate::port_window::{PortEvent, PortWindow};
 use crate::sound_sets::{self, SoundEvent, SoundSetsWindow};
 use crate::splice_window::{self, SpliceEvent, SpliceWindow};
@@ -117,6 +118,9 @@ pub struct App {
     /// The Pan well panel (cutting a recess into the roof).
     pan_well: Option<PanWellWindow>,
     tilt: Option<TiltWindow>,
+    places: Option<PlaceWindow>,
+    /// Closed with changes that weren't saved: opened again as it was.
+    places_kept: Option<PlaceWindow>,
     /// The Import FBX panel.
     fbx: Option<FbxWindow>,
     /// The Port a mod window.
@@ -313,6 +317,8 @@ impl App {
             model_edit: None,
             pan_well: None,
             tilt: None,
+            places: None,
+            places_kept: None,
             fbx: None,
             port: None,
             pantographs: None,
@@ -396,6 +402,12 @@ impl App {
                 }
             } else if arg == "--pan-well" {
                 app.run(Cmd::PanWell, &cc.egui_ctx);
+            } else if arg == "--labels" {
+                app.open_places(place_window::Tab::Labels);
+            } else if arg == "--seats" {
+                app.open_places(place_window::Tab::Seats);
+            } else if arg == "--entry-points" {
+                app.open_places(place_window::Tab::Entrances);
             } else if arg == "--tilt" {
                 app.open_tilt();
             } else if arg == "--import-fbx" || arg.starts_with("--import-fbx=") {
@@ -645,6 +657,7 @@ impl App {
             Cmd::Materials => self.open_materials(None),
             Cmd::PanWell => self.open_pan_well(),
             Cmd::Tilt => self.open_tilt(),
+            Cmd::Places => self.open_places(place_window::Tab::Labels),
             Cmd::ImportFbx => self.open_fbx(ctx, None),
             Cmd::PortMod => self.open_port(ctx, None),
             Cmd::Pantographs => self.open_pantographs(Vec::new()),
@@ -2484,9 +2497,16 @@ if theme::button(ui, "Rename…")
             self.viewport.plate = self.name_plate().filter(|_| !own);
             self.viewport.show(ui, &highlight);
             if let Some(n) = self.viewport.clicked_label.take() {
-                self.open_model_edit();
-                if let Some(w) = self.model_edit.as_mut() {
-                    w.open_label(n);
+                if self.editable_model() {
+                    self.open_places(place_window::Tab::Labels);
+                    if let Some(w) = self.places.as_mut() {
+                        w.choose_label(n);
+                    }
+                } else {
+                    self.open_model_edit();
+                    if let Some(w) = self.model_edit.as_mut() {
+                        w.open_label(n);
+                    }
                 }
             }
         });
@@ -2553,6 +2573,7 @@ if theme::button(ui, "Rename…")
             || self.pantographs.is_some()
             || self.materials.is_some()
             || self.tilt.is_some()
+            || self.places.is_some()
             || self.fbx.is_some();
         if self.selection == Selection::None || self.model.is_none() || taken {
             return;
@@ -2751,6 +2772,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_pantographs();
         self.materials = None;
@@ -3116,6 +3138,7 @@ if theme::button(ui, "Rename…")
             (self.splice.is_some(), Cmd::Splice),
             (self.pan_well.is_some(), Cmd::PanWell),
             (self.tilt.is_some(), Cmd::Tilt),
+            (self.places.is_some(), Cmd::Places),
             (self.fbx.is_some(), Cmd::ImportFbx),
             (self.port.is_some(), Cmd::PortMod),
             (self.pantographs.is_some(), Cmd::Pantographs),
@@ -3357,6 +3380,7 @@ if theme::button(ui, "Rename…")
         self.pan_well = Some(PanWellWindow::new(&self.ws, m.file.clone(), mdl));
         // They all take the same place, and most the same clicks.
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_parts();
         self.close_pantographs();
@@ -3431,6 +3455,7 @@ if theme::button(ui, "Rename…")
         }
         crashlog::action(format!("tilt panel: {}", m.file.display()));
         self.tilt = Some(TiltWindow::new(&self.ws, m.file.clone(), mdl));
+        self.close_places();
         self.close_fbx();
         self.close_parts();
         self.close_pan_well();
@@ -3445,6 +3470,7 @@ if theme::button(ui, "Rename…")
             self.close_parts();
             self.close_pan_well();
             self.close_tilt();
+            self.close_places();
             self.close_pantographs();
             self.materials = None;
             self.viewport.decal_tool = None;
@@ -3523,6 +3549,92 @@ if theme::button(ui, "Rename…")
         }
     }
 
+    /// Open the Labels and seats panel.
+    fn open_places(&mut self, tab: place_window::Tab) {
+        if let Some(w) = &mut self.places {
+            w.go_to(tab);
+            return;
+        }
+        let Some(m) = &self.model else {
+            self.status = if self.unit.is_some() {
+                "A whole train set is open. Open the vehicle you want from it, then place its labels and seats.".into()
+            } else {
+                "Open a vehicle model first, then place its labels and seats.".into()
+            };
+            return;
+        };
+        let Ok(mdl) = &m.mdl else {
+            self.status =
+                "This model can't be read, so its labels and seats can't be changed.".into();
+            return;
+        };
+        if !self.editable_model() {
+            self.status = "This model is in the game or Mod Hub files, which the editor never writes to. Copy it to your staging area first (Livery Wizard or Copy to edit), then change the copy.".into();
+            return;
+        }
+        crashlog::action(format!("labels and seats: {}", m.file.display()));
+        let kept = self.places_kept.take();
+        let kept = kept.filter(|w| w.file == m.file && w.is_of(mdl));
+        if kept.is_some() {
+            self.status = "Your changes from before are still here, not saved yet.".into();
+        }
+        let mut w = kept.unwrap_or_else(|| PlaceWindow::new(m.file.clone(), mdl, tab));
+        w.go_to(tab);
+        // These take the same place and the same clicks.
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.close_fbx();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        self.places = Some(w);
+    }
+
+    fn close_places(&mut self) {
+        let Some(mut w) = self.places.take() else {
+            return;
+        };
+        w.leave(&mut self.viewport);
+        if w.is_changed() {
+            self.status = "Labels and seats: your changes aren't saved yet. Open it again to go on with them.".into();
+            self.places_kept = Some(w);
+        }
+    }
+
+    fn places_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.places.as_mut() else {
+            return;
+        };
+        let mdl = self
+            .model
+            .as_ref()
+            .filter(|m| m.file == w.file)
+            .and_then(|m| m.mdl.as_ref().ok());
+        let Some(mdl) = mdl else {
+            self.close_places();
+            return;
+        };
+        match w.show(
+            ui,
+            mdl,
+            &mut self.viewport,
+            self.cfg.protected_dirs(),
+            config::backup_dir(),
+        ) {
+            PlaceEvent::None => {}
+            PlaceEvent::Close => self.close_places(),
+            PlaceEvent::Saved(done) => {
+                self.status = done.message.clone();
+                self.last_file_op = Some(done);
+                self.after_file_change(None);
+                self.validate();
+                // Its numbers are out of date.
+                self.model_edit = None;
+            }
+        }
+    }
+
     fn close_tilt(&mut self) {
         if self.tilt.take().is_some() {
             self.viewport.set_extras(&[]);
@@ -3589,6 +3701,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.materials = None;
         self.viewport.decal_tool = None;
@@ -3657,6 +3770,7 @@ if theme::button(ui, "Rename…")
             self.viewport.decal_tool = None;
             self.close_pan_well();
             self.close_tilt();
+            self.close_places();
             self.close_fbx();
             self.close_pantographs();
             self.materials = None;
@@ -3691,6 +3805,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_pantographs();
         self.materials = None;
@@ -3844,6 +3959,7 @@ if theme::button(ui, "Rename…")
         self.close_parts();
         self.close_pan_well();
         self.close_tilt();
+        self.close_places();
         self.close_fbx();
         self.close_pantographs();
     }
@@ -4601,6 +4717,7 @@ impl eframe::App for App {
         } else {
             self.pan_well_panel(ui);
             self.tilt_panel(ui);
+            self.places_panel(ui);
             self.fbx_panel(ui);
             self.pantograph_panel(ui);
             self.parts_panel(ui);

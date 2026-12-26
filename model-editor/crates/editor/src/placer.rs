@@ -495,15 +495,20 @@ impl Placer {
                 (false, true) => 0.35,
             };
             let ink = if m.chosen { p.accent } else { m.colour };
-            if m.chosen || hot {
-                let face: Vec<Pos2> = m.face.iter().filter_map(|q| e.spot(*q)).collect();
-                if face.len() == m.face.len() && face.len() > 2 {
-                    painter.add(egui::Shape::convex_polygon(
-                        face,
-                        ink.gamma_multiply(0.25),
-                        Stroke::NONE,
-                    ));
-                }
+            let face: Vec<Pos2> = m.face.iter().filter_map(|q| e.spot(*q)).collect();
+            let whole = face.len() == m.face.len() && face.len() > 2;
+            // Something flat has a text or a picture on it: its name stays off that.
+            let beside = (whole && m.faces.is_some()).then(|| {
+                let b = Rect::from_points(&face);
+                b.left_center()
+            });
+            if (m.chosen || hot) && whole {
+                let fill = if m.faces.is_some() { 0.12 } else { 0.25 };
+                painter.add(egui::Shape::convex_polygon(
+                    face,
+                    ink.gamma_multiply(fill),
+                    Stroke::NONE,
+                ));
             }
             let segs: Vec<[Pos2; 2]> = m
                 .lines
@@ -524,7 +529,9 @@ impl Placer {
             }
             if let Some(at) = e.spot(m.at) {
                 let g = painter.layout_no_wrap(m.name.clone(), font.clone(), ink);
-                let r = Rect::from_center_size(at, g.size() + egui::vec2(8.0, 2.0));
+                let size = g.size() + egui::vec2(8.0, 2.0);
+                let at = beside.map_or(at, |b| b - egui::vec2(size.x / 2.0 + 7.0, 0.0));
+                let r = Rect::from_center_size(at, size);
                 painter.rect_filled(r, 2.0, p.viewport.gamma_multiply(0.75 * strength));
                 painter.galley(r.min + egui::vec2(4.0, 1.0), g, ink);
             }

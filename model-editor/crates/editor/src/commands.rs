@@ -27,6 +27,7 @@ pub enum Cmd {
     PanWell,
     Tilt,
     Pantographs,
+    Places,
     Decals,
     Parts,
     Splice,
@@ -66,6 +67,7 @@ impl Cmd {
         Cmd::PanWell,
         Cmd::Tilt,
         Cmd::Pantographs,
+        Cmd::Places,
         Cmd::ModelDetails,
         Cmd::SoundSets,
         Cmd::AssetMenus,
@@ -106,6 +108,7 @@ impl Cmd {
             Cmd::PanWell => "pan_well",
             Cmd::Tilt => "tilt",
             Cmd::Pantographs => "pantographs",
+            Cmd::Places => "places",
             Cmd::Decals => "decals",
             Cmd::Parts => "parts",
             Cmd::Splice => "splice",
@@ -146,6 +149,7 @@ impl Cmd {
             Cmd::PanWell => "Recess Cutter…",
             Cmd::Tilt => "Tilt…",
             Cmd::Pantographs => "Pantographs…",
+            Cmd::Places => "Labels and seats…",
             Cmd::Decals => "Decals…",
             Cmd::Parts => "Add or remove parts…",
             Cmd::Splice => "Model Splicer…",
@@ -181,6 +185,7 @@ impl Cmd {
             Cmd::PanWell => "cut a pan well into the roof",
             Cmd::Tilt => "tilting train lean into curves",
             Cmd::Pantographs => "raise lower fold overhead wire catenary animation",
+            Cmd::Places => "line number destination text driver crew passengers entry points entrances doors rows",
             Cmd::MakeIcons => "in-game store list icons screenshot",
             Cmd::ModelDetails => "name years power capacity particles",
             Cmd::SoundSets => "engine horn doors audio wav",
@@ -245,6 +250,9 @@ impl Cmd {
             Cmd::Pantographs => {
                 "Make a pantograph rise to the overhead wire and fold away without one."
             }
+            Cmd::Places => {
+                "Place text, drivers, passengers and the ways in and out in the 3D view."
+            }
             Cmd::Decals => {
                 "Put an image on the model's surface, or a nameplate or badge with depth."
             }
@@ -284,6 +292,7 @@ impl Cmd {
             Cmd::PanWell => ToolIcon::Well,
             Cmd::Tilt => ToolIcon::Tilt,
             Cmd::Pantographs => ToolIcon::Pantograph,
+            Cmd::Places => ToolIcon::Seat,
             Cmd::MakeIcons => ToolIcon::Camera,
             Cmd::ModelDetails => ToolIcon::Vehicle,
             Cmd::SoundSets => ToolIcon::Speaker,
@@ -367,6 +376,7 @@ impl Cmd {
             Cmd::PanWell,
             Cmd::Tilt,
             Cmd::Pantographs,
+            Cmd::Places,
         ],
         &[
             Cmd::ModDetails,
@@ -400,6 +410,7 @@ impl Cmd {
             Cmd::PanWell => "Ctrl+Shift+W",
             Cmd::Tilt => "Ctrl+Shift+K",
             Cmd::Pantographs => "Ctrl+Shift+U",
+            Cmd::Places => "Ctrl+Shift+N",
             Cmd::Decals => "Ctrl+Shift+L",
             Cmd::Parts => "Ctrl+Shift+P",
             Cmd::Splice => "Ctrl+Shift+X",

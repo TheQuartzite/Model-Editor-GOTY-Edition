@@ -370,7 +370,7 @@ drop the pixels their alpha switches off.
   in Validate's messages and on the All values tab. Entries of type `NONE` count
   too, though they aren't drawn. Labels behind or inside the body show through it,
   and ones whose text faces away from you are faint. Point at a number for the
-  label's type and size, or click it to open Edit model at that label's values. In a
+  label's type and size, or click it to change it in Labels and seats. In a
   multiple unit, each car's labels are counted in that car's own model.
 
   ![Every label highlighted, with its number](docs/screenshots/label-numbers.png)
@@ -716,6 +716,38 @@ the pantograph's head is from it as it was modelled. **Fit it to the wire next**
 Pantographs tool (below) on it once it's added.
 
 ![The Pantograph tab](docs/screenshots/pantograph.png)
+
+## Labels, seats and entry points
+
+**Tools › Labels and seats** (Ctrl+Shift+N, or `--labels`, `--seats` and
+`--entry-points`) places these in the 3D view. Click where a new one goes. Click one
+that is there to choose it, then drag it, pull its arrows, or turn it by its ring.
+Shift-click chooses more, and Shift-drag draws a box round them. What is chosen can be
+copied, put on the other side or at the other end, repeated at even distances, or
+removed. The numbers can be typed too.
+
+- **Labels** lie flat on the surface you click. Pull a corner to change the size. The
+  panel sets what the label shows (line name, next stop, vehicle, company or station
+  name), whether only the digits or only the letters of it, how it's lined up, what
+  happens to a text that is too long, its colour, and whether it glows. **Lay on the
+  surface** puts a label back on the bodywork after its numbers were changed.
+- **Seats** are for passengers or for a driver. **Cut the model open** hides the roof, in
+  the view only, so that the seats inside can be clicked. With **Fit to the seat I click**
+  a person is set in front of the backrest and turned the way it faces. **Rows of seats**
+  fills a coach at once: rows, distance, seats on either side of the aisle, and facing
+  forwards, backwards or each other.
+- **Entry points** are the ways passengers walk in and out. **Put one at each door** finds
+  the doors by their opening animations. The file has no link between an entry point and
+  a door, so when a door moves, its entry point has to be moved too.
+
+Saving changes only the values that were changed and leaves the rest of the `.mdl` as it
+was. Seats are only where people are seen: how many fit is the capacity in Model details.
+
+The official docs leave some of this open. They don't say which way a seat faces or how
+high it stands, so both were measured on finished vehicles: a seat's place is on the floor,
+with the person facing its front. They don't say either whether `cargoEntry.seats` counts
+from 0 or from 1, or what happens to passengers without a seat, and they don't describe
+the entry points.
 
 ## Pantographs
 
@@ -1227,6 +1259,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Recess Cutter | Ctrl+Shift+W |
 | Tilt | Ctrl+Shift+K |
 | Pantographs | Ctrl+Shift+U |
+| Labels and seats | Ctrl+Shift+N |
 | Sound sets | Ctrl+Shift+S |
 | Asset menus | Ctrl+Shift+A |
 | Validate | F5 |
@@ -1317,7 +1350,8 @@ model-editor/
   crates/tpf3-formats/   library: Lua data files, paths, mod.json, validator, safe saving,
                         mesh/texture reading and model assembly for the preview,
                         dependencies (deps.rs), clean export (export.rs), removing and
-                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), sound sets (soundset.rs)
+                        adding model parts (parts.rs), pantographs (panto.rs, rise.rs), labels, seats and
+                        entry points (places.rs), sound sets (soundset.rs)
                         and sound files (audio.rs), asset menus (asset_menu.rs) and
                         copies with other lights (asset_lights.rs)
   crates/tpf3me/         command-line tool

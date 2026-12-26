@@ -9,6 +9,10 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.1 (2026-12-26)
+
+- **New · 3D preview · Validation effect.** Validate plays rings of light round the model: gold if the mod is clean, violet for warnings, red for errors. Settings › Embellishments.
+
 ## 7.1.0 (2026-12-25)
 
 - **Changed · Updates · New name: Modular Creation Engine.** MCE for short. It was called TPF3 Model Editor. Your settings, staging areas, clipboard and recent files stay as they are.

@@ -34,6 +34,7 @@ use tpf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tpf3_formats::workspace::Workspace;
 
 use crate::decals::{self, DecalTool};
+use crate::flare::{self, Batches, Blend, Flare, Outcome, Run};
 use crate::icons::{self, Family, IconKind};
 use crate::view::{self, ViewMode, ViewSettings};
 
@@ -174,6 +175,10 @@ pub struct Viewport {
     pub plate: Option<NamePlate>,
     /// Ctrl + left-drag is moving the sun.
     sun_drag: bool,
+    /// The light effect round the model while it is validated. It starts with
+    /// the first frame drawn after it was asked for.
+    flare: Option<Run>,
+    flare_due: bool,
     /// Meshes (by path as the model writes it) left out of the preview.
     pub hidden: std::collections::HashSet<String>,
     /// The cblend/dirt/rust maps of the loaded scene are on the GPU.
@@ -469,6 +474,8 @@ impl Viewport {
             arrive_pending: false,
             plate: None,
             sun_drag: false,
+            flare: None,
+            flare_due: false,
             hidden: Default::default(),
             labels_drawn: None,
             clicked_label: None,
@@ -1463,6 +1470,37 @@ if theme::button(ui, "Frame")
             if let (Some(d), Some(gl)) = (&decal, &self.gl) {
                 r.lock().unwrap().set_decal_picture(gl, d);
             }
+            let light = self
+                .view
+                .background
+                .iter()
+                .map(|c| u32::from(*c))
+                .sum::<u32>()
+                > 384;
+            let flare = match (self.flare.as_mut(), &self.anim_scene) {
+                (Some(run), Some(sc)) => {
+                    if std::mem::take(&mut self.flare_due) {
+                        *run = Run::new(now, run.outcome);
+                    }
+                    let scenery = flare::Scenery {
+                        view_proj,
+                        eye: cam.eye(),
+                        size: rect.size(),
+                        min: sc.bb_min,
+                        max: sc.bb_max,
+                        light_background: light,
+                    };
+                    let drawn = flare::draw(run, now, &scenery);
+                    if drawn.is_none() {
+                        self.flare = None;
+                    }
+                    drawn.unwrap_or_default()
+                }
+                _ => Flare::default(),
+            };
+            if self.flare.is_some() {
+                ctx.request_repaint();
+            }
             let frame = Frame {
                 hidden: Arc::new({
                     let mut h = self.hidden.clone();
@@ -1494,6 +1532,7 @@ if theme::button(ui, "Frame")
                 view: self.view.clone(),
                 lines: Arc::new(lines),
                 ring: Arc::new(ring),
+                flare: Arc::new(flare),
                 view_proj,
                 eye: cam.eye(),
                 flip_v: self.flip_v,
@@ -1653,6 +1692,24 @@ if theme::button(ui, "Frame")
             self.intro_pending = self.view.load_animation;
             self.arrived = None;
             self.arrive_pending = true;
+        }
+    }
+
+    /// Play the validation effect round the model. Without an outcome its rings
+    /// go on until [`Viewport::flare_result`].
+    pub fn play_flare(&mut self, outcome: Option<Outcome>) {
+        if self.loaded.is_some() {
+            self.flare = Some(Run::new(0.0, outcome));
+            self.flare_due = true;
+        }
+    }
+
+    /// What the effect was waiting for, or None if there won't be a result.
+    pub fn flare_result(&mut self, outcome: Option<Outcome>) {
+        match (&mut self.flare, outcome) {
+            (Some(run), Some(_)) => run.outcome = run.outcome.or(outcome),
+            (Some(run), None) if run.outcome.is_none() => self.flare = None,
+            _ => {}
         }
     }
 
@@ -2123,6 +2180,7 @@ if theme::button(ui, "Frame")
             ground: None,
             reveal: None,
             ring: Default::default(),
+            flare: Default::default(),
             view_proj,
             eye,
             flip_v: self.flip_v,
@@ -2540,6 +2598,8 @@ struct Frame {
     /// Triangles of the ring behind the model, in the same layout, added to
     /// what is already drawn.
     ring: Arc<Vec<f32>>,
+    /// The effect Validate plays round the model.
+    flare: Arc<Flare>,
     /// Meshes the model tree has hidden.
     hidden: Arc<std::collections::HashSet<String>>,
     /// Per label: where the playing animation has moved it. None hides labels.
@@ -2801,9 +2861,10 @@ vec3 bumped(vec3 n) {
 }
 
 void main() {
-    // Overlay lines carry their colour where a normal would be.
+    // Overlays carry their colour where a normal would be, and how see-through
+    // they are where a texture coordinate would.
     if (u_vcol > 0.5) {
-        out_color = vec4(v_nrm, 1.0);
+        out_color = vec4(v_nrm, 1.0 - v_uv.x);
         return;
     }
     float ahead = u_clip.w - dot(u_clip.xyz, v_pos);
@@ -3488,6 +3549,125 @@ impl Renderer {
         gl.uniform_3_f32(u("u_finish").as_ref(), finish[0], finish[1], finish[2]);
     }
 
+    /// Part of the effect Validate plays: colours already placed on the view. It
+    /// leaves no depth. With `depth`, what is behind the model stays hidden.
+    unsafe fn paint_flare(&self, gl: &glow::Context, f: &Frame, batches: &Batches, depth: bool) {
+        let (Some((vao, vbo)), false) = (&self.lines, batches.is_empty()) else {
+            return;
+        };
+        let u = |n: &'static str| self.uniform(gl, n);
+        if !depth {
+            gl.disable(glow::DEPTH_TEST);
+        }
+        gl.depth_mask(false);
+        gl.enable(glow::BLEND);
+        gl.uniform_1_f32(u("u_vcol").as_ref(), 1.0);
+        gl.uniform_1_f32(u("u_flip").as_ref(), 0.0);
+        gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &IDENTITY_F32);
+        gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &IDENTITY_F32);
+        gl.bind_vertex_array(Some(*vao));
+        for (blend, v) in batches {
+            let onto = match blend {
+                Blend::Add => glow::ONE,
+                Blend::Mix => glow::ONE_MINUS_SRC_ALPHA,
+            };
+            gl.blend_func_separate(glow::SRC_ALPHA, onto, glow::ZERO, glow::ONE);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(*vbo));
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.draw_arrays(glow::TRIANGLES, 0, (v.len() / 8) as i32);
+        }
+        gl.disable(glow::BLEND);
+        gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_flip").as_ref(), if f.flip_v { 1.0 } else { 0.0 });
+        gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &f.view_proj);
+        gl.depth_mask(true);
+        gl.enable(glow::DEPTH_TEST);
+    }
+
+    /// Every shown part in one colour. The caller sets the depth, stencil and
+    /// blending; the uniforms the parts share are put back.
+    unsafe fn paint_silhouette(&self, gl: &glow::Context, f: &Frame, c: [f32; 3], alpha: f32) {
+        let u = |n: &'static str| self.uniform(gl, n);
+        gl.uniform_1_i32(u("u_mode").as_ref(), 0);
+        gl.uniform_1_f32(u("u_lit").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_real").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_glass").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_glow").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_opaque").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_has_cbl").as_ref(), 0.0);
+        gl.uniform_1_f32(u("u_alpha_max").as_ref(), 2.0);
+        self.plain_material(gl, PLAIN_FINISH);
+        // The sweep's edge colour, as if every pixel were right on the edge.
+        gl.uniform_4_f32(u("u_clip").as_ref(), 0.0, 0.0, 0.0, 0.0);
+        gl.uniform_1_f32(u("u_edge").as_ref(), 1.0);
+        gl.uniform_3_f32(u("u_edge_col").as_ref(), c[0], c[1], c[2]);
+        gl.uniform_4_f32(u("u_tint").as_ref(), 1.0, 1.0, 1.0, alpha);
+        gl.active_texture(glow::TEXTURE0);
+        let shown = |p: &&GpuPart| !f.hidden.contains(&p.mesh_path);
+        for p in self.parts.iter().filter(shown) {
+            // Cut-outs keep their holes; elsewhere the texture's alpha isn't shape.
+            let holes = p.texture.as_ref().filter(|_| p.cutout);
+            let tex = holes.and_then(|t| self.textures.get(t)).copied();
+            let least = if tex.is_some() { 0.5 * alpha } else { -1.0 };
+            gl.uniform_1_f32(u("u_alpha_min").as_ref(), least);
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
+            let pose = f.pose.as_ref().and_then(|ps| ps.get(p.part)).copied();
+            let pose = pose.unwrap_or(IDENTITY_F32);
+            gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &pose);
+            gl.bind_vertex_array(Some(p.vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, p.vertices);
+        }
+        let a = theme::p().accent;
+        let accent = [a.r(), a.g(), a.b()].map(|x| x as f32 / 255.0);
+        gl.uniform_3_f32(u("u_edge_col").as_ref(), accent[0], accent[1], accent[2]);
+        gl.uniform_4_f32(u("u_clip").as_ref(), 0.0, 0.0, 0.0, 1.0);
+        gl.uniform_1_f32(u("u_edge").as_ref(), 0.0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.white));
+    }
+
+    /// The outline round the model: the model itself, drawn again a little to
+    /// every side. The stencil keeps it off the model and off itself.
+    unsafe fn paint_outline(&self, gl: &glow::Context, f: &Frame) {
+        let Some((c, alpha, wide)) = f.flare.outline else {
+            return;
+        };
+        let u = |n: &'static str| self.uniform(gl, n);
+        gl.disable(glow::DEPTH_TEST);
+        gl.depth_mask(false);
+        gl.stencil_mask(0xff);
+        gl.clear_stencil(0);
+        gl.clear(glow::STENCIL_BUFFER_BIT);
+        gl.enable(glow::STENCIL_TEST);
+        gl.stencil_func(glow::EQUAL, 0, 0xff);
+        gl.stencil_op(glow::KEEP, glow::KEEP, glow::INCR);
+        gl.color_mask(false, false, false, false);
+        self.paint_silhouette(gl, f, c, 1.0);
+        gl.color_mask(true, true, true, true);
+        gl.enable(glow::BLEND);
+        gl.blend_func_separate(
+            glow::SRC_ALPHA,
+            glow::ONE_MINUS_SRC_ALPHA,
+            glow::ZERO,
+            glow::ONE,
+        );
+        for i in 0..8 {
+            let (s, k) = (std::f32::consts::TAU * i as f32 / 8.0).sin_cos();
+            let mut aside = IDENTITY_F32;
+            aside[12] = k * wide[0];
+            aside[13] = s * wide[1];
+            let m = mul(&aside, &f.view_proj);
+            gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &m);
+            self.paint_silhouette(gl, f, c, alpha);
+        }
+        gl.uniform_matrix_4_f32_slice(u("u_view_proj").as_ref(), false, &f.view_proj);
+        gl.disable(glow::BLEND);
+        gl.disable(glow::STENCIL_TEST);
+        gl.depth_mask(true);
+        gl.enable(glow::DEPTH_TEST);
+    }
+
     fn paint(&self, gl: &glow::Context, f: &Frame) {
         unsafe {
             // Options › Environment › Background (theme::p().viewport by default).
@@ -3732,6 +3912,10 @@ impl Renderer {
                 gl.disable(glow::BLEND);
             }
 
+            self.paint_flare(gl, f, &f.flare.under, false);
+            self.paint_outline(gl, f);
+            clip_off(f.reveal.map(|r| r.solid));
+            gl.uniform_1_f32(u("u_real").as_ref(), if real { 1.0 } else { 0.0 });
             let mode = if f.mask { 8 } else { f.view.mode.code() };
             gl.uniform_1_i32(u("u_mode").as_ref(), mode);
             let wire = f.view.mode == ViewMode::Wire && !self.is_es;
@@ -4060,6 +4244,22 @@ impl Renderer {
                 gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 8) as i32);
             }
             gl.uniform_1_f32(u("u_vcol").as_ref(), 0.0);
+            if let Some((c, alpha)) = f.flare.wash {
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_mask(false);
+                gl.enable(glow::BLEND);
+                gl.blend_func_separate(
+                    glow::SRC_ALPHA,
+                    glow::ONE_MINUS_SRC_ALPHA,
+                    glow::ZERO,
+                    glow::ONE,
+                );
+                self.paint_silhouette(gl, f, c, alpha);
+                gl.disable(glow::BLEND);
+            }
+            gl.enable(glow::DEPTH_TEST);
+            self.paint_flare(gl, f, &f.flare.around, true);
+            self.paint_flare(gl, f, &f.flare.over, false);
 
             gl.depth_mask(true);
             gl.disable(glow::DEPTH_TEST);

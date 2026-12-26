@@ -792,6 +792,11 @@ and are saved as you click; none of them changes what the editor does.
 - **3D preview:** the wireframe phase, the name plate (model name, contents, and how
   the whole mod last validated) and a ring that passes behind a loaded model (off to
   begin with). **Play model loading** shows them again.
+- **Validation effect:** press *Validate* and rings of light turn on the ground and climb
+  the open model while the whole mod is checked. A pillar of light then goes up, gold for
+  a clean mod and violet for one with warnings. With errors the rings turn red and fall
+  away as sand, and a warning sign shows above the model. The results don't wait for it.
+  **Clean**, **Warnings** and **Errors** play each ending without validating.
 
 ![Embellishments](docs/screenshots/embellishments.png)
 

@@ -28,13 +28,14 @@ use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::Mtl;
 use tpf3_formats::panwell::{DrawnPart, Well};
 use tpf3_formats::scene::{
-    self, ConsistCar, LightKind, LightShape, MaterialLook, ModelLocation, Scene,
+    self, ConsistCar, Label, LightKind, LightShape, MaterialLook, ModelLocation, Scene,
 };
 use tpf3_formats::texture::{Compressed, GpuFormats, Rgba};
 use tpf3_formats::workspace::Workspace;
 
 use crate::decals::{self, DecalTool};
 use crate::icons::{self, Family, IconKind};
+use crate::placer::{self, Placer};
 use crate::view::{self, ViewMode, ViewSettings};
 
 /// What the tree has selected, so matching parts can be lit up.
@@ -202,6 +203,10 @@ pub struct Viewport {
     pub splice_input: Option<(usize, f64)>,
     /// The handle being dragged, and where along its way it was taken hold of.
     splice_drag: Option<(usize, f64)>,
+    /// Marks and handles of a tool that places things (see [`crate::placer`]).
+    pub placer: Option<Placer>,
+    /// The model's own labels, while others are shown.
+    own_labels: Option<Vec<Label>>,
     /// The last frame's view, to find what's under the mouse.
     last_view_proj: Option<[f32; 16]>,
     /// Clicks pick a spot on the model (into `picked`) while this is on.
@@ -322,7 +327,7 @@ const ICON_EXPOSURE: f32 = 1.35;
 const MAX_LAMPS: usize = 16;
 
 /// What the Numbers checkbox does, in the Labels row and in Options.
-pub const NUMBERS_HINT: &str = "Highlight every label and show its number: its place in the .mdl's labelList, counted from 1 as Validate and the All values tab do (so ones of type NONE count, though they aren't drawn). Faint ones face away from you. Click a number to see that label's values.";
+pub const NUMBERS_HINT: &str = "Highlight every label and show its number: its place in the .mdl's labelList, counted from 1 as Validate and the All values tab do (so ones of type NONE count, though they aren't drawn). Faint ones face away from you. Click a number to change that label.";
 
 fn ease(t: f64) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -490,6 +495,8 @@ impl Viewport {
             splice: None,
             splice_input: None,
             splice_drag: None,
+            placer: None,
+            own_labels: None,
             last_view_proj: None,
             picking: false,
             picked: None,
@@ -504,6 +511,32 @@ impl Viewport {
     /// The loaded scene (its textures and normals live on the GPU only).
     pub fn scene(&self) -> Option<&Scene> {
         self.anim_scene.as_ref().filter(|_| self.job.is_none())
+    }
+
+    /// Show these labels instead of the model's own, or (`None`) those again.
+    pub fn show_labels(&mut self, labels: Option<Vec<Label>>) {
+        let Some(sc) = &mut self.anim_scene else {
+            return;
+        };
+        let new = match labels {
+            Some(l) => {
+                let own = std::mem::replace(&mut sc.labels, l);
+                self.own_labels.get_or_insert(own);
+                true
+            }
+            None => self.own_labels.take().map(|l| sc.labels = l).is_some(),
+        };
+        if new {
+            self.labels_drawn = None;
+        }
+    }
+
+    /// Metres that look a fifth as high as the view, that far from the eye.
+    pub fn reach_at(&self, p: [f64; 3]) -> f64 {
+        let Some(cam) = &self.camera else { return 1.0 };
+        let eye = cam.eye().map(f64::from);
+        let d = (0..3).map(|k| (eye[k] - p[k]).powi(2)).sum::<f64>().sqrt();
+        d * f64::from(self.view.fov.to_radians() * 0.5).tan() * 0.4
     }
 
     /// Draw these over the model, instead of the ones before.
@@ -842,6 +875,71 @@ impl Viewport {
         true
     }
 
+    /// Mouse on the marks and handles of a tool that places things. Returns true
+    /// while they have the mouse.
+    fn placer_mouse(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) -> bool {
+        // Ctrl is for moving the sun.
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let Some(mut p) = self
+            .placer
+            .take_if(|p| p.is_dragging() || !(ctrl || self.sun_drag))
+        else {
+            return false;
+        };
+        let mut has = false;
+        if let (Some(vp), Some(cam)) = (self.last_view_proj, &self.camera) {
+            let (eye, cut) = (cam.eye(), p.cut);
+            let surface = |pos: egui::Pos2| {
+                let (mut from, dir) = ray(&vp, rect, pos)?;
+                // From above a cut, look on from where the line goes through it.
+                if let Some(cut) = cut.filter(|c| from[2] > *c) {
+                    let t = (cut - from[2]) / dir[2];
+                    if !t.is_finite() || t <= 0.0 {
+                        return None;
+                    }
+                    from = [0, 1, 2].map(|k| from[k] + dir[k] * t);
+                }
+                let (t, normal, part) = self.surface_along(from, dir)?;
+                let point = [0, 1, 2].map(|k| from[k] + dir[k] * t);
+                let seen = cut.is_none_or(|c| point[2] <= c + 1e-6);
+                seen.then_some(placer::Spot {
+                    point,
+                    normal,
+                    part: Some(part),
+                })
+            };
+            let e = placer::Eye {
+                view_proj: &vp,
+                rect,
+                eye: eye.map(f64::from),
+                surface: &surface,
+            };
+            has = p.mouse(ui, response, &e);
+        }
+        self.placer = Some(p);
+        has
+    }
+
+    /// The nearest surface from `from` along `dir`: how far, which way it faces
+    /// (towards where the line comes from), and the part it belongs to.
+    pub fn surface_along(&self, from: [f64; 3], dir: [f64; 3]) -> Option<(f64, [f64; 3], usize)> {
+        let sc = self.anim_scene.as_ref()?;
+        let (o, d) = (from.map(|v| v as f32), dir.map(|v| v as f32));
+        let (part, tri, t) = sc
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !self.hidden.contains(&p.mesh_path))
+            .filter_map(|(i, p)| nearest_hit(o, d, &p.positions).map(|(tri, t)| (i, tri, t)))
+            .min_by(|a, b| a.2.total_cmp(&b.2))?;
+        let v = &sc.parts[part].positions[tri * 3..tri * 3 + 3];
+        let mut n = face_normal(v[0], v[1], v[2]);
+        if (0..3).map(|k| n[k] * d[k]).sum::<f32>() > 0.0 {
+            n = n.map(|v| -v);
+        }
+        Some((f64::from(t), n.map(f64::from), part))
+    }
+
     /// The splicer's box and handles, drawn over the 3D view.
     fn draw_splice(&self, ui: &egui::Ui, rect: egui::Rect, vp: &[f32; 16]) {
         let Some(b) = &self.splice else { return };
@@ -1102,6 +1200,7 @@ impl Viewport {
                 sc.textures.clear();
                 sc.gpu_textures.clear();
                 self.anim_scene = Some(sc);
+                self.own_labels = None;
                 self.loads += 1;
                 self.wear_loaded = false;
                 self.labels_drawn = None;
@@ -1225,8 +1324,9 @@ if theme::button(ui, "Frame")
             return;
         }
 
-        let on_well =
-            self.well_mouse(ui, rect, &response) || self.splice_mouse(ui, rect, &response);
+        let on_well = self.well_mouse(ui, rect, &response)
+            || self.splice_mouse(ui, rect, &response)
+            || self.placer_mouse(ui, rect, &response);
         let ctrl = ui.input(|i| i.modifiers.ctrl) && !on_well;
         // The decal being placed gets the mouse first.
         let mut on_decal = on_well;
@@ -1294,7 +1394,11 @@ if theme::button(ui, "Frame")
                 }
             }
             // With the well on screen or while picking parts, clicks do that instead.
-            if response.double_clicked() && self.well.is_none() && !self.picking {
+            if response.double_clicked()
+                && self.well.is_none()
+                && !self.picking
+                && self.placer.is_none()
+            {
                 self.camera = None;
                 self.start_load(false);
             }
@@ -1389,7 +1493,14 @@ if theme::button(ui, "Frame")
             let lines = self
                 .anim_scene
                 .as_ref()
-                .map(|sc| view::overlay_lines(&self.view, sc, &self.emitters))
+                .map(|sc| {
+                    let mut v = self.view.clone();
+                    if self.placer.is_some() {
+                        // The tool draws these, where they are now.
+                        (v.seats, v.entrances, v.label_outlines) = (false, false, false);
+                    }
+                    view::overlay_lines(&v, sc, &self.emitters)
+                })
                 .unwrap_or_default();
             // Lights come on once the load animation has built the model.
             let lamps = if self.view.light_projection && reveal.is_none() {
@@ -1489,6 +1600,7 @@ if theme::button(ui, "Frame")
                 lamps: Arc::new(lamps),
                 ground: ground.then_some(ground_size),
                 reveal,
+                cut: self.placer.as_ref().and_then(|p| p.cut).map(|c| c as f32),
                 lights,
                 pose,
                 view: self.view.clone(),
@@ -1590,6 +1702,7 @@ if theme::button(ui, "Frame")
             if let Some(sc) = self
                 .anim_scene
                 .as_ref()
+                .filter(|_| self.placer.is_none())
                 .filter(|sc| self.view.label_numbers && intro_done && !sc.labels.is_empty())
             {
                 let pose: Vec<[f32; 16]> = sc
@@ -1601,7 +1714,10 @@ if theme::button(ui, "Frame")
                     })
                     .collect();
                 // Tools that work on the model keep the mouse to themselves.
-                let clickable = self.well.is_none() && !self.picking && self.decal_tool.is_none();
+                let clickable = self.well.is_none()
+                    && !self.picking
+                    && self.decal_tool.is_none()
+                    && self.placer.is_none();
                 let hit = crate::label_marks::show(
                     ui,
                     rect,
@@ -1619,6 +1735,15 @@ if theme::button(ui, "Frame")
             }
             self.draw_well(ui, rect, &view_proj);
             self.draw_splice(ui, rect, &view_proj);
+            if let Some(p) = &self.placer {
+                let e = placer::Eye {
+                    view_proj: &view_proj,
+                    rect,
+                    eye: cam.eye().map(f64::from),
+                    surface: &|_| None,
+                };
+                p.paint(ui, &e);
+            }
             if self.sun_drag || (ctrl && response.hovered()) {
                 self.draw_sun(ui, rect, &view_proj, cam);
             }
@@ -2122,6 +2247,7 @@ if theme::button(ui, "Frame")
             lamps: Arc::new(Vec::new()),
             ground: None,
             reveal: None,
+            cut: None,
             ring: Default::default(),
             view_proj,
             eye,
@@ -2525,6 +2651,8 @@ struct Frame {
     /// Half-size of the ground plane, when light pools should show on it.
     ground: Option<f32>,
     reveal: Option<Reveal>,
+    /// Nothing above this height is drawn.
+    cut: Option<f32>,
     view_proj: [f32; 16],
     eye: [f32; 3],
     flip_v: bool,
@@ -3571,6 +3699,7 @@ impl Renderer {
             let clip_off = |which: Option<f32>| {
                 let (nrm, w) = match (f.reveal, which) {
                     (Some(r), Some(w)) => (r.normal, w),
+                    (None, Some(w)) => ([0.0, 0.0, 1.0], w),
                     _ => ([0.0, 0.0, 0.0], 1.0),
                 };
                 gl.uniform_4_f32(u("u_clip").as_ref(), nrm[0], nrm[1], nrm[2], w);
@@ -3676,7 +3805,7 @@ impl Renderer {
                 f.view.mode,
                 ViewMode::Lit | ViewMode::Geometry | ViewMode::Flat
             );
-            clip_off(f.reveal.map(|r| r.solid));
+            clip_off(f.reveal.map(|r| r.solid).or(f.cut));
             if f.view.shadow && shaded {
                 let (lx, ly) = (f.sun[0], f.sun[1]);
                 // A very low sun would throw the shadow off to the horizon.
@@ -4090,7 +4219,11 @@ fn well_handles(o: &WellOutline) -> [[f32; 3]; 4] {
 }
 
 /// The ray through a point of the view: where it starts and which way it goes.
-fn ray(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2) -> Option<([f64; 3], [f64; 3])> {
+pub(crate) fn ray(
+    vp: &[f32; 16],
+    rect: egui::Rect,
+    pos: egui::Pos2,
+) -> Option<([f64; 3], [f64; 3])> {
     let inv = scene::invert(&vp.map(f64::from))?;
     let x = ((pos.x - rect.left()) / rect.width() * 2.0 - 1.0) as f64;
     let y = (1.0 - (pos.y - rect.top()) / rect.height() * 2.0) as f64;
@@ -4107,7 +4240,12 @@ fn ray(vp: &[f32; 16], rect: egui::Rect, pos: egui::Pos2) -> Option<([f64; 3], [
 
 /// How far along the line through `at` the nearest point to a ray is. None if they
 /// run nearly the same way.
-fn along_line(at: [f64; 3], dir: [f64; 3], from: [f64; 3], ray: [f64; 3]) -> Option<f64> {
+pub(crate) fn along_line(
+    at: [f64; 3],
+    dir: [f64; 3],
+    from: [f64; 3],
+    ray: [f64; 3],
+) -> Option<f64> {
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let w = [0, 1, 2].map(|k| at[k] - from[k]);
     let b = dot(dir, ray);

@@ -1,5 +1,5 @@
 //! Settings, saved to `~/.config/tpf3-model-editor/config.json`, and the state
-//! folders (autosave, backups, crash logs) under `~/.local/state/tpf3-model-editor/`.
+//! folders (backups, crash logs) under `~/.local/state/tpf3-model-editor/`.
 //! On Windows: `%APPDATA%` and `%LOCALAPPDATA%`.
 
 use std::collections::BTreeMap;
@@ -75,10 +75,6 @@ pub fn config_path() -> PathBuf {
 
 pub fn state_dir() -> PathBuf {
     app_dir(platform::state_dir())
-}
-
-pub fn autosave_path() -> PathBuf {
-    state_dir().join("autosave").join("livery-wizard.json")
 }
 
 pub fn backup_dir() -> PathBuf {

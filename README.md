@@ -33,7 +33,7 @@ and keep their settings.
 
 | Tool | What it does |
 |---|---|
-| Livery Wizard | Makes a repaint of a vehicle from the game, your mods or the Mod Hub: you pick the new textures, and it writes the model, materials and `mod.json`. |
+| Livery Wizard | Makes a repaint of a vehicle from the game, your mods or the Mod Hub: you tick what to repaint, and it copies those textures into your mod to paint over and writes the model, materials and `mod.json`. |
 | 3D preview | Shows the whole model with its textures, reflections, lights, labels and animations, and updates when a texture is saved. |
 | Decals | Puts a picture, or a part of a decal sheet, on the model, cut to the shape of the surface under it, or makes a nameplate, plaque or badge with depth. |
 | Add or remove parts | Takes parts off a model, or adds parts and pantographs from other models. |
@@ -54,7 +54,7 @@ and keep their settings.
 
 | | |
 |---|---|
-| ![Livery Wizard: picking textures](model-editor/docs/screenshots/livery-wizard-textures.png) | ![Placing a decal](model-editor/docs/screenshots/decals.png) |
+| ![Livery Wizard](model-editor/docs/screenshots/livery-wizard.png) | ![Placing a decal](model-editor/docs/screenshots/decals.png) |
 | Livery Wizard | Decals |
 | ![Adding a pantograph](model-editor/docs/screenshots/pantograph.png) | ![Model details](model-editor/docs/screenshots/model-details.png) |
 | A pantograph from another vehicle | Model details |

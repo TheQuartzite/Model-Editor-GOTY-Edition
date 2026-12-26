@@ -44,7 +44,7 @@ use crate::tool_icons::{menu_entry, ToolIcon};
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
 use crate::welcome::{self, FirstStart};
-use crate::wizard::{Draft, Wizard, WizardEvent};
+use crate::wizard::{Wizard, WizardEvent};
 use blueprint::tour::{self, Tour};
 
 struct OpenModel {
@@ -187,12 +187,10 @@ pub struct App {
     crash_banner: Option<PathBuf>,
     /// The Report a bug window, and whether it's open. Closed, it keeps what was typed.
     bug_report: Option<(BugReport, bool)>,
-    resume_banner: Option<Draft>,
     /// Offer to add the AppImage to the app menu.
     menu_banner: bool,
     /// The app menu entry's state, checked once at start-up and after changes.
     menu_entry: desktop::MenuEntry,
-    last_autosave_check: f64,
     viewport: Viewport,
     updates: updater::ui::Updates,
     /// What changed in each version, and which tools are marked as new.
@@ -338,8 +336,6 @@ impl App {
         theme::set_motion(&cc.egui_ctx, cfg.embellishments);
         let crash =
             crashlog::latest_crash_log(None).filter(|p| cfg.last_seen_crash.as_ref() != Some(p));
-        let resume =
-            Draft::load_autosave(&config::autosave_path()).filter(|d| *d != Draft::default());
         let ws = Self::workspace_for(&cfg, None);
         let menu_entry = desktop::status();
         let menu_banner = menu_entry == desktop::MenuEntry::Missing && !cfg.app_menu_declined;
@@ -408,10 +404,8 @@ impl App {
             status: "Open a model (Ctrl+O) or start the Livery Wizard (Ctrl+L). Ctrl+K finds any command.".into(),
             crash_banner: crash,
             bug_report: None,
-            resume_banner: resume,
             menu_banner,
             menu_entry,
-            last_autosave_check: 0.0,
             viewport: Viewport::new(cc.gl.clone()),
             updates: updater::ui::Updates::new(
                 &cc.egui_ctx,
@@ -432,12 +426,7 @@ impl App {
         }
         for arg in std::env::args().skip(1) {
             if arg == "--wizard" {
-                // Open the Livery Wizard straight away, resuming any autosave.
-                let d = app.resume_banner.take().unwrap_or_else(|| Draft {
-                    author: app.cfg.author.clone(),
-                    ..Default::default()
-                });
-                app.wizard = Some(Wizard::new(d, &app.ws));
+                app.open_wizard();
             } else if ["--edit-model", "--particles", "--all-values"].contains(&arg.as_str()) {
                 app.open_model_edit();
                 if let Some(w) = app.model_edit.as_mut() {
@@ -662,20 +651,7 @@ impl App {
                     None => self.deps = Some(DepsWindow::new(tab, &self.ws, &self.cfg)),
                 }
             }
-            Cmd::LiveryWizard => {
-                if self.wizard.is_none() {
-                    let mut d = Draft {
-                        author: self.cfg.author.clone(),
-                        ..Default::default()
-                    };
-                    if let Some(m) = self.model.as_ref().and_then(|m| m.at.clone()) {
-                        if !matches!(m.scope, Scope::Current) {
-                            d.model = m.to_string();
-                        }
-                    }
-                    self.wizard = Some(Wizard::new(d, &self.ws));
-                }
-            }
+            Cmd::LiveryWizard => self.open_wizard(),
             Cmd::ModelDetails => self.open_model_edit(),
             Cmd::SoundSets => self.open_sound_sets(None),
             Cmd::AssetMenus => self.open_asset_menus(),
@@ -904,6 +880,10 @@ impl App {
             self.status = "Select a texture in a material first.".into();
             return;
         };
+        self.start_art_app(&[tex]);
+    }
+
+    fn start_art_app(&mut self, textures: &[PathBuf]) {
         let cmd = self.cfg.art_app.trim().to_string();
         if cmd.is_empty() {
             self.status = "Set the art app command in Settings first.".into();
@@ -918,10 +898,13 @@ impl App {
         let prog = parts[0];
         match std::process::Command::new(prog)
             .args(&parts[1..])
-            .arg(&tex)
+            .args(textures)
             .spawn()
         {
-            Ok(_) => self.status = format!("Opened {} in the art app", tex.display()),
+            Ok(_) => {
+                let names: Vec<_> = (textures.iter()).map(|t| t.display().to_string()).collect();
+                self.status = format!("Opened {} in the art app", names.join(", "));
+            }
             Err(e) => self.status = format!("Couldn't start '{prog}': {e}"),
         }
     }
@@ -1195,7 +1178,7 @@ impl App {
     }
 
     fn banners(&mut self, ui: &mut egui::Ui) {
-        if self.crash_banner.is_none() && self.resume_banner.is_none() && !self.menu_banner {
+        if self.crash_banner.is_none() && !self.menu_banner {
             return;
         }
         egui::Panel::top("banners")
@@ -1239,26 +1222,6 @@ if theme::button(ui, "Report it…").clicked() {
                     })
                     .response
                     .on_hover_text("You can do this later from Help.");
-                }
-                if let Some(d) = self.resume_banner.clone() {
-                    ui.horizontal_wrapped(|ui| {
-                        let what = if d.livery_name.is_empty() {
-                            "an unfinished livery".to_string()
-                        } else {
-                            format!("the unfinished livery \"{}\"", d.livery_name)
-                        };
-                        ui.label(format!("Autosave found {what}."));
-                        theme::button_group(ui, |ui| {
-if theme::button(ui, "Resume").clicked() {
-                            self.wizard = Some(Wizard::new(d, &self.ws));
-                            self.resume_banner = None;
-                        }
-                        if theme::button(ui, "Discard").clicked() {
-                            let _ = std::fs::remove_file(config::autosave_path());
-                            self.resume_banner = None;
-                        }
-});
-                    });
                 }
             });
     }
@@ -2622,7 +2585,8 @@ if theme::button(ui, "Resume").clicked() {
     /// Details of the mesh or material picked in the tree, on the right.
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         // The Parts, Pan well and Materials panels take its place.
-        let taken = self.parts.is_some()
+        let taken = self.wizard.is_some()
+            || self.parts.is_some()
             || self.splice.is_some()
             || self.pan_well.is_some()
             || self.pantographs.is_some()
@@ -3480,6 +3444,65 @@ if theme::button(ui, "Resume").clicked() {
                     if let Some(w) = &mut self.parts {
                         w.stand_on(floor, parent);
                     }
+                }
+            }
+        }
+    }
+
+    /// A tool with a panel on the right is open, other than the Livery Wizard.
+    fn other_tool_open(&self) -> bool {
+        self.parts.is_some()
+            || self.splice.is_some()
+            || self.pan_well.is_some()
+            || self.pantographs.is_some()
+            || self.materials.is_some()
+            || self.tilt.is_some()
+            || self.fbx.is_some()
+            || self.viewport.decal_tool.is_some()
+    }
+
+    fn open_wizard(&mut self) {
+        if self.wizard.is_some() {
+            return;
+        }
+        if self.materials.as_ref().is_some_and(|w| w.is_dirty()) {
+            self.status = "Save or close the Materials panel first.".into();
+            return;
+        }
+        self.close_parts();
+        self.close_pan_well();
+        self.close_tilt();
+        self.close_fbx();
+        self.close_pantographs();
+        self.materials = None;
+        self.viewport.decal_tool = None;
+        let own = self.editable_model().then_some(self.mod_root.as_deref());
+        self.wizard = Some(Wizard::new(&self.cfg, own.flatten()));
+    }
+
+    fn wizard_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(w) = self.wizard.as_mut() else {
+            return;
+        };
+        let model = self.model.as_ref().and_then(|m| m.at.as_ref());
+        match w.show(ui, &self.ws, &self.cfg, model) {
+            WizardEvent::None => {}
+            WizardEvent::Close => self.wizard = None,
+            WizardEvent::Open(f) => self.open_path(&f),
+            WizardEvent::Written(w) => {
+                self.wizard = None;
+                if self.cfg.author.is_empty() && !w.author.is_empty() {
+                    self.cfg.author = w.author.clone();
+                    self.save_config();
+                }
+                self.open_path(&w.model);
+                self.status = format!("Livery written to {}", w.mod_root.display());
+                for n in &w.notes {
+                    self.status += &format!(". {}", n.trim_end_matches('.'));
+                }
+                self.selected_texture = w.to_paint.first().cloned();
+                if w.open_art_app && !w.to_paint.is_empty() {
+                    self.start_art_app(&w.to_paint);
                 }
             }
         }
@@ -4675,9 +4698,14 @@ impl eframe::App for App {
         if let Some(c) = self.tree_panel(ui) {
             self.run(c, &ctx);
         }
+        // It stands where they do, so it gives way to any of them.
+        if self.other_tool_open() {
+            self.wizard = None;
+        }
         if self.viewport.decal_tool.is_some() {
             self.decals_panel(ui);
         } else {
+            self.wizard_panel(ui);
             self.pan_well_panel(ui);
             self.tilt_panel(ui);
             self.fbx_panel(ui);
@@ -4715,44 +4743,6 @@ impl eframe::App for App {
         self.changes_window(&ctx);
         self.note_used();
 
-        if let Some(w) = self.wizard.as_mut() {
-            match w.show(&ctx, &self.ws, &self.cfg) {
-                WizardEvent::None => {}
-                WizardEvent::Close => {
-                    // Closing keeps the autosave so it can be resumed; finishing deletes it.
-                    self.wizard = None;
-                }
-                WizardEvent::Written { mod_root, model } => {
-                    let author = w.draft.author.clone();
-                    let _ = std::fs::remove_file(config::autosave_path());
-                    if self.cfg.author.is_empty() && !author.is_empty() {
-                        self.cfg.author = author;
-                        self.save_config();
-                    }
-                    self.wizard = None;
-                    self.mod_root = Some(mod_root);
-                    self.open_path(&model);
-                    self.status = format!(
-                        "Livery written to {}. {}",
-                        self.mod_root
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default(),
-                        self.status
-                    );
-                }
-            }
-            // Autosave the form every couple of seconds.
-            let now = ctx.input(|i| i.time);
-            if now - self.last_autosave_check > 2.0 {
-                self.last_autosave_check = now;
-                if let Some(w) = self.wizard.as_mut() {
-                    w.autosave(&config::autosave_path());
-                }
-            }
-            ctx.request_repaint_after(std::time::Duration::from_secs(2));
-        }
-
         if let Some(mut t) = self.tour.take() {
             if t.show(&ctx) {
                 self.tour = Some(t);
@@ -4762,9 +4752,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.viewport.destroy();
-        if let Some(w) = self.wizard.as_mut() {
-            w.autosave(&config::autosave_path());
-        }
     }
 }
 
@@ -5100,16 +5087,15 @@ impl App {
             HubEvent::Close => self.hub = None,
             HubEvent::OpenModel(p) => self.open_path(&p),
             HubEvent::Repaint(model) => {
-                if self.wizard.is_some() {
-                    self.status = "Finish or close the Livery Wizard that's open first.".into();
-                    return;
+                let at = crate::wizard::parse_resolved(&model).map(|at| self.ws.locate(&at));
+                match at {
+                    Some(Location::Found(f)) => {
+                        self.hub = None;
+                        self.open_path(&f);
+                        self.open_wizard();
+                    }
+                    _ => self.status = format!("{model} can't be found."),
                 }
-                let d = Draft {
-                    author: self.cfg.author.clone(),
-                    model,
-                    ..Default::default()
-                };
-                self.wizard = Some(Wizard::new(d, &self.ws));
             }
             HubEvent::SetHubDir(d) => {
                 self.cfg.hub_dirs = vec![d];

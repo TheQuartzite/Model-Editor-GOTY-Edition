@@ -22,6 +22,9 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Changed · Menus · Settings is in the Help menu.** It was at the foot of the Tools menu. Ctrl+Comma still opens it.
 - **Changed · Mods list · Full names above the model panel.** The model's name has its own line and the buttons below are one size. Long names lose their middle; point at them for all of it.
 - **Fixed · Menus · Narrow windows.** The command search no longer covers the menus, and the rows above the 3D preview wrap instead of running off the edge.
+- **Changed · Livery Wizard · One panel beside the 3D view.** It replaces the four-step window and works on the open vehicle: tick what to repaint, name it, create.
+- **New · Livery Wizard · Textures copied to paint over.** A ticked material gets a copy of its original texture in your mod, opened in your art app. A painted file can be used instead.
+- **New · Livery Wizard · Copy just the model.** With nothing ticked, only the model goes into your mod, ready for new decals or parts. Works for base game vehicles too.
 
 ## 7.1.0 (2026-12-25)
 

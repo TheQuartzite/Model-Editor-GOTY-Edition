@@ -54,7 +54,7 @@ pub const TOUR: &[Stop] = &[
     Stop {
         part: "wizard",
         title: "Livery Wizard",
-        text: "Creates a new livery of a vehicle: pick the vehicle, name it, pick the textures. Writes the .mdl, .mtl and mod.json files and copies the textures into the mod.",
+        text: "Creates a new livery of the open vehicle: tick what to repaint and name it. Writes the .mdl, .mtl and mod.json files, and copies the textures into the mod to paint over.",
     },
     Stop {
         part: "validate",

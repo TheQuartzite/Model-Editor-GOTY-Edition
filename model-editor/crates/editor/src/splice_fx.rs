@@ -5,7 +5,7 @@
 //! The piece is drawn as a shape of light, lit from above, not with its own paint.
 //! Placing, blending and the stars are those of the validation effect ([`crate::flare`]).
 
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use crate::flare::{
     chance, drift, mix, part, quick, Blend, Flare, Layer, Rgb, Scenery, Spot, Stage, DARK_RED, RED,
@@ -18,6 +18,9 @@ type Line = [Point; 2];
 
 const WARM: Rgb = [1.0, 0.84, 0.47];
 const NAVY: Rgb = [0.05, 0.09, 0.14];
+
+/// How long the welding arc takes to go once round.
+const WELDED: f32 = 0.85;
 
 /// Triangles drawn in one frame at most. The largest stay if there are more.
 const MOST: usize = 9000;
@@ -41,7 +44,7 @@ impl Kind {
             Kind::Cut | Kind::Shorten => 0.85,
             Kind::Delete => 0.95,
             Kind::Paste => 0.9,
-            Kind::Attach => 0.8,
+            Kind::Attach => WELDED + 0.55,
             Kind::Place => 0.5,
         }
     }
@@ -56,8 +59,9 @@ pub struct Effect {
     hi: Point,
     /// Where it was cut or is joined, in order round the middle.
     seam: Vec<Line>,
-    /// The body the pulse goes down, when attaching.
-    body: Vec<Triangle>,
+    /// The way round the model where the piece meets the body, for the welding arc.
+    /// Its first point is at the bottom.
+    weld: Vec<Point>,
     /// The corners of the box round a single part. Bit 0 is far along x, bit 1
     /// along y, bit 2 along z.
     corners: Option<[Point; 8]>,
@@ -74,7 +78,7 @@ impl Effect {
             lo,
             hi,
             seam: Vec::new(),
-            body: Vec::new(),
+            weld: Vec::new(),
             corners: None,
         })
     }
@@ -95,8 +99,31 @@ impl Effect {
         self
     }
 
-    pub fn body(mut self, corners: &[Point]) -> Self {
-        self.body = corners.as_chunks::<3>().0.to_vec();
+    /// The body the piece is welded to.
+    pub fn weld_to(mut self, corners: &[Point]) -> Self {
+        let body = corners.as_chunks::<3>().0;
+        let Some((lo, hi)) = around(body) else {
+            return self;
+        };
+        let mid = (self.lo[0] + self.hi[0]) / 2.0;
+        let half = (self.hi[0] - self.lo[0]) / 2.0;
+        // On an end of the piece if it is at an end of the body. A piece somewhere
+        // along the body, such as a roof fan, is welded across its middle.
+        let x = if mid + half > hi[0] - 0.05 {
+            self.lo[0].min(hi[0])
+        } else if mid - half < lo[0] + 0.05 {
+            self.hi[0].max(lo[0])
+        } else {
+            mid
+        };
+        // The piece and the body may only just touch, or not quite.
+        let step = 0.02 * size(lo, hi).min(5.0);
+        let mut lines = Vec::new();
+        for at in [x - step, x, x + step] {
+            lines.extend(slice(body, 0, at));
+            lines.extend(slice(&self.shape, 0, at));
+        }
+        self.weld = outline(&lines, x);
         self
     }
 
@@ -266,6 +293,48 @@ fn slice(list: &[Triangle], axis: usize, at: f32) -> Vec<Line> {
         }
     }
     out
+}
+
+/// The outermost points of lines across the vehicle, all the way round from the
+/// bottom, on the plane at `x`.
+fn outline(lines: &[Line], x: f32) -> Vec<Point> {
+    const N: usize = 96;
+    let all = || lines.iter().flatten();
+    let ends = |k: usize| {
+        let lo = all().map(|p| p[k]).fold(f32::MAX, f32::min);
+        (lo, all().map(|p| p[k]).fold(f32::MIN, f32::max))
+    };
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let ((y0, y1), (z0, z1)) = (ends(1), ends(2));
+    let (y, z) = ((y0 + y1) / 2.0, (z0 + z1) / 2.0);
+    let (wide, tall) = (((y1 - y0) / 2.0).max(1e-3), ((z1 - z0) / 2.0).max(1e-3));
+    let far: Vec<Option<f32>> = (0..N)
+        .map(|i| {
+            let (s, c) = (i as f32 / N as f32 * TAU).sin_cos();
+            // Where the ray that way crosses a line, in halves of the box.
+            let hits = lines.iter().filter_map(|[a, b]| {
+                let [a, b] = [a, b].map(|p| [(p[1] - y) / wide, (p[2] - z) / tall]);
+                let side = |p: [f32; 2]| p[0] * c + p[1] * s;
+                let (u, v) = (side(a), side(b));
+                if (u < 0.0) == (v < 0.0) {
+                    return None;
+                }
+                let k = u / (u - v);
+                let p = [0, 1].map(|j| a[j] + (b[j] - a[j]) * k);
+                Some(p[0] * s - p[1] * c).filter(|d| *d > 0.0)
+            });
+            hits.max_by(f32::total_cmp)
+        })
+        .collect();
+    (0..N)
+        .filter_map(|i| {
+            let d = far[i]?;
+            let (s, c) = (i as f32 / N as f32 * TAU).sin_cos();
+            Some([x, y + s * d * wide, z - c * d * tall])
+        })
+        .collect()
 }
 
 /// The same points on the shape every time, spread over its surface.
@@ -645,36 +714,108 @@ impl Stage<'_> {
         self.solid(&e.shape, |s, p| s.near(p), |_, _| Some((WHITE, flash)));
     }
 
-    /// Light runs from the piece into the body, and one pulse goes down the model.
+    /// A welding arc goes once round the model where the piece meets the body. It
+    /// throws sparks, and the seam behind it glows and cools.
     fn attach(&mut self, e: &Effect, t: f32) {
+        const ARC: Rgb = [0.55, 0.78, 1.0];
+        const HOT: Rgb = [1.0, 0.55, 0.16];
+        let look = 0.35 * part(t, 0.0, 0.08) * (1.0 - part(t, 0.3, 0.8));
         let c = self.accent;
-        let look = 0.7 * part(t, 0.0, 0.06) * (1.0 - part(t, 0.22, 0.5));
         self.solid(&e.shape, |s, p| s.near(p), |_, _| Some((c, look)));
-        let (lo, hi) = around(&e.body).unwrap_or((self.s.min, self.s.max));
-        let mid = lerp(lo, hi, 0.5);
-        for (i, p) in grains(&e.shape, 9) {
-            let k = quick(part(t, 0.02 + 0.012 * i as f32, 0.2 + 0.012 * i as f32));
-            let fade = 1.0 - part(t, 0.26, 0.42);
-            // Along the outside of the body rather than through it.
-            let reach = 0.3 * (mid[0] - p[0]);
-            let end = [p[0] + reach * k, p[1], p[2]];
-            self.line(Layer::Over, [p, end], 2.0, mix(c, WHITE, 0.4), 0.9 * fade);
-            if let Some((p, _)) = self.near(end).filter(|_| fade > 0.0) {
-                self.star(Layer::Over, p, 9.0 * fade * self.scale, c);
+        let n = e.weld.len();
+        if n < 3 {
+            return;
+        }
+        // Up the side that shows first, then over the roof.
+        let side = if self.s.eye[1] < self.centre[1] {
+            n - 1
+        } else {
+            1
+        };
+        let way: Vec<Point> = (0..=n).map(|i| e.weld[i * side % n]).collect();
+        let mut sums = vec![0.0];
+        for l in way.windows(2) {
+            sums.push(sums[sums.len() - 1] + dist(l[0], l[1]));
+        }
+        let round = sums[n].max(1e-3);
+        // Where the arc is, `at` seconds in.
+        let arc = |at: f32| {
+            let d = part(at, 0.0, WELDED) * round;
+            let i = sums.partition_point(|s| *s < d).clamp(1, n);
+            let k = (d - sums[i - 1]) / (sums[i] - sums[i - 1]).max(1e-6);
+            lerp(way[i - 1], way[i], k.clamp(0.0, 1.0))
+        };
+        for (i, l) in way.windows(2).enumerate() {
+            let age = t - sums[i + 1] / round * WELDED;
+            let glow = 1.0 - part(age, 0.05, 0.6);
+            if age < 0.0 || glow <= 0.0 {
+                continue;
+            }
+            let c = mix(mix(WHITE, WARM, age / 0.08), HOT, (age - 0.06) / 0.2);
+            let l = [l[0], l[1]];
+            self.line(Layer::Around, l, 12.0, HOT, 0.2 * glow);
+            self.line(Layer::Around, l, 6.5, HOT, 0.35 * glow);
+            self.line(Layer::Around, l, 3.2, c, glow);
+            // And faintly through the model, for the far side.
+            self.line(Layer::Over, l, 2.6, c, 0.3 * glow);
+        }
+        // Sparks fly off where the arc was, and fall to the ground.
+        let mid = [way[0][0], self.centre[1], (e.lo[2] + e.hi[2]) / 2.0];
+        for i in 0..230 {
+            let k = |j: u32| chance(i * 11 + j);
+            let born = (i as f32 + k(0)) / 230.0 * WELDED;
+            let life = 0.18 + 0.36 * k(1);
+            let age = t - born;
+            if !(0.0..life).contains(&age) {
+                continue;
+            }
+            let from = arc(born);
+            let off = dist(from, mid).max(1e-3);
+            let high = round * 0.09;
+            let at = |age: f32| {
+                let go = age.max(0.0) * round * (0.12 + 0.3 * k(2));
+                let mut p = [0, 1, 2].map(|j| from[j] + (from[j] - mid[j]) / off * go * 0.8);
+                p[0] += (k(3) - 0.5) * 2.0 * go;
+                p[1] += (k(4) - 0.5) * go;
+                p[2] += (k(5) - 0.3) * go - high * 9.0 * age.max(0.0).powi(2);
+                p[2] = p[2].max(self.ground);
+                p
+            };
+            let done = age / life;
+            let tail = [at(age - 0.035), at(age)];
+            let c = mix([1.0, 0.95, 0.8], HOT, done * 1.3);
+            self.line(Layer::Around, tail, 2.6 - 1.6 * done, c, 1.0 - done * done);
+        }
+        if t < WELDED {
+            // It flickers, thirty times a second.
+            let i = (t * 30.0) as u32;
+            let lit = 0.65 + 0.35 * chance(i + 900);
+            let p = arc(t);
+            if let Some((p, _)) = self.near(p) {
+                let s = self.scale;
+                self.star(Layer::Around, p, 52.0 * lit * s, ARC);
+                self.star(Layer::Around, p, 26.0 * s, WHITE);
+                // Its light, which also shows round the far side.
+                self.halo(p, 120.0 * lit * s, ARC, 0.34 * lit);
+                self.halo(p, 20.0 * s, mix(ARC, WHITE, 0.6), 0.8 * lit);
             }
         }
-        let k = part(t, 0.24, 0.78);
-        if k > 0.0 && k < 1.0 {
-            let (from, to) = if e.centre()[0] > mid[0] {
-                (hi[0], lo[0])
-            } else {
-                (lo[0], hi[0])
-            };
-            for (late, alpha) in [(0.0, 1.0), (0.02, 0.5), (0.04, 0.25), (0.06, 0.12)] {
-                let x = from + (to - from) * (k - late).clamp(0.002, 0.998);
-                let fade = 1.0 - part(k, 0.85, 1.0);
-                self.glowing(&slice(&e.body, 0, x), 2.6, c, alpha * fade);
-            }
+    }
+
+    /// A soft round light over everything, `r` points large.
+    fn halo(&mut self, p: Spot, r: f32, c: Rgb, alpha: f32) {
+        const N: u32 = 28;
+        let edge = |s: &Self, i: u32, far: f32| {
+            let (y, x) = (i as f32 / N as f32 * TAU).sin_cos();
+            s.beside(p, x * r * far, y * r * far)
+        };
+        let to = (Layer::Over, Blend::Add);
+        for i in 0..N {
+            let (a, b) = (edge(self, i, 0.35), edge(self, i + 1, 0.35));
+            let (d, e) = (edge(self, i, 1.0), edge(self, i + 1, 1.0));
+            let half = alpha * 0.35;
+            self.triangle(to, [(p, alpha), (a, half), (b, half)], c);
+            self.quad(to, [a, b, e, d].map(Some), [half, half, 0.0, 0.0], c);
         }
     }
 
@@ -788,13 +929,13 @@ mod tests {
                 let effect = Effect::new(kind, shape)
                     .unwrap()
                     .seam(cut_edges(shape, [5.0, -9.0, -9.0], [9.5, 9.0, 9.0]))
-                    .body(&block([-9.0, -1.4, 0.0], [5.0, 1.4, 4.0]))
+                    .weld_to(&block([-9.0, -1.4, 0.0], [5.0, 1.4, 4.0]))
                     .corners(corners);
                 let mut p = Playing::new(effect, false);
                 let (mut frames, mut drawn) = (0, 0);
                 while let Some(f) = p.draw(3.0 + f64::from(frames) / 60.0, &s) {
                     frames += 1;
-                    assert!(frames < 61, "{kind:?} takes longer than a second");
+                    assert!(frames < 90, "{kind:?} takes too long");
                     for (_, v) in f.under.iter().chain(&f.around).chain(&f.over) {
                         drawn += v.len();
                         assert_eq!(v.len() % 24, 0);
@@ -837,6 +978,31 @@ mod tests {
         assert!(fine.len() > whole.len() && fine.len() <= MOST);
         assert!((sum(&fine) - sum(&whole)).abs() < 1e-2);
         assert!(refined(whole, 0.001).len() <= MOST);
+    }
+
+    #[test]
+    fn the_weld_goes_round_the_outside() {
+        let body = block([-9.0, -1.4, 0.0], [5.0, 1.4, 4.0]);
+        let inside = block([-9.0, -0.5, 1.0], [5.0, 0.5, 2.0]);
+        let both = [body, inside].concat();
+        let weld = |lo, hi| {
+            let e = Effect::new(Kind::Attach, &block(lo, hi)).unwrap();
+            e.weld_to(&both).weld
+        };
+        // A cab at the front, one at the back, and something on the roof.
+        for (lo, hi, x) in [
+            ([5.0, -1.4, 0.0], [9.0, 1.4, 4.0], 5.0),
+            ([-12.0, -1.4, 0.0], [-9.0, 1.4, 4.0], -9.0),
+            ([0.0, -0.3, 4.0], [1.0, 0.3, 4.2], 0.5),
+        ] {
+            let w = weld(lo, hi);
+            assert_eq!(w.len(), 96);
+            for p in &w {
+                assert!((p[0] - x).abs() < 1e-4);
+                let edge = p[1].abs() > 1.39 || p[2] < 0.01 || p[2] > 3.99;
+                assert!(edge, "{p:?} is inside");
+            }
+        }
     }
 
     #[test]

@@ -1014,7 +1014,7 @@ impl SpliceWindow {
                 let here = || self.loose.iter().filter(|l| l.lod == 0);
                 let shape = of(here().map(|l| l.node).collect());
                 let body = of(here().map(|l| l.body).collect());
-                Some(Effect::new(splice_fx::Kind::Attach, &shape)?.body(&body))
+                Some(Effect::new(splice_fx::Kind::Attach, &shape)?.weld_to(&body))
             }
             Foot::Move => {
                 let to = place::matrix(&self.held, &self.placing);

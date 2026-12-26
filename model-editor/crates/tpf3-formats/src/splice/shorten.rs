@@ -457,7 +457,7 @@ fn slid(on: &[f64; 16], by: f64, local: &[f64; 16]) -> Option<[f64; 16]> {
     Some(m)
 }
 
-fn numbers(t: Option<&Table>) -> Option<Vec<f64>> {
+pub(super) fn numbers(t: Option<&Table>) -> Option<Vec<f64>> {
     t?.array().map(Node::as_number).collect()
 }
 

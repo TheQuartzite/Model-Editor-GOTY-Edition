@@ -29,6 +29,7 @@ mod model_tree;
 mod nameplate;
 mod pan_well;
 mod pantographs;
+mod part_groups;
 mod parts_window;
 mod port_window;
 mod sound_sets;

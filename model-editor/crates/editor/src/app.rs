@@ -418,6 +418,8 @@ impl App {
                 app.open_splice(splice_window::Tab::Take);
             } else if arg == "--splice-paste" {
                 app.open_splice(splice_window::Tab::Paste);
+            } else if arg == "--splice-move" {
+                app.open_splice(splice_window::Tab::Move);
             } else if arg == "--splice-shorten" {
                 app.open_splice(splice_window::Tab::Shorten);
             } else if arg == "--splice-wall" {

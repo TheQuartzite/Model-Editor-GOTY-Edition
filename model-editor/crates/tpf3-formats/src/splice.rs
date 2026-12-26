@@ -8,6 +8,8 @@
 //! - [`cut`]: take that same piece out of the model.
 //! - [`paste`]: put a clip onto a model, moved, turned and scaled, and if wanted
 //!   first cut away what is in its place.
+//! - [`kinds`]: what the parts are in plain words, for showing them in groups.
+//! - [`place`]: take one door, window or bogie and put it elsewhere on the model.
 //! - [`shorten`]: take a section out along the vehicle and close the gap.
 //! - [`wall`]: a wall across the body, to close it behind a cab that was pasted on.
 //!
@@ -15,11 +17,14 @@
 //! for [`crate::panwell`], whose cutting this uses. `cut` and `paste` return a
 //! [`Change`]; nothing is written until that is committed.
 
+pub mod kinds;
+pub mod place;
 pub mod shorten;
 pub mod wall;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +45,7 @@ use crate::parts::{
     Target,
 };
 use crate::path::{reference_to, Resolved, Scope};
+use crate::ride;
 use crate::scene::{invert, ModelLocation};
 use crate::workspace::Workspace;
 
@@ -53,6 +59,14 @@ pub struct Region {
 impl Region {
     pub fn center(&self) -> [f64; 3] {
         [0, 1, 2].map(|k| (self.lo[k] + self.hi[k]) / 2.0)
+    }
+
+    /// The box round both.
+    fn with(&self, o: &Region) -> Region {
+        Region {
+            lo: [0, 1, 2].map(|k| self.lo[k].min(o.lo[k])),
+            hi: [0, 1, 2].map(|k| self.hi[k].max(o.hi[k])),
+        }
     }
 
     fn holds(&self, p: [f64; 3], room: f64) -> bool {
@@ -1257,6 +1271,7 @@ pub fn paste(
     // A bogie that was cut out left an empty node that the metadata still names. The
     // new one takes that node's place and name, so its wheels turn again.
     let mut back: BTreeMap<usize, String> = BTreeMap::new();
+    let mut left: BTreeSet<usize> = BTreeSet::new();
     let mut e = Edits::new();
     for &lod in &spec.lods {
         let nodes = w.mdl.nodes(lod);
@@ -1271,9 +1286,15 @@ pub fn paste(
             back.entry(wanted).or_insert(parent);
             let span = tables[i].span;
             mdl_edit::remove_entry(&mut e, &w.mdl.file.src, span.start, span.end);
+            if lod == 0 {
+                left.extend(subtree(&nodes, i));
+            }
         }
     }
     if !back.is_empty() {
+        crate::tilt::renumber(&w.mdl, &mut e, &|i| {
+            (!left.contains(&i)).then(|| i - left.range(..i).count())
+        });
         let text = e.apply(&w.mdl.file.src).map_err(|e| e.to_string())?;
         w.take(text)?;
     }

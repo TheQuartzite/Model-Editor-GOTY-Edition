@@ -32,7 +32,7 @@ struct Frames {
 }
 
 /// The `config` tables of every kind of vehicle in the metadata.
-fn configs(mdl: &Mdl) -> Vec<&Table> {
+pub(crate) fn configs(mdl: &Mdl) -> Vec<&Table> {
     let meta = mdl.table().get_table("metadata");
     let mut out = Vec::new();
     for (_, v) in meta

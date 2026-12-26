@@ -1275,12 +1275,12 @@ if theme::button(ui, "Resume").clicked() {
             backup_dir: Some(config::backup_dir()),
             protected: self.cfg.protected_dirs(),
         };
-        let folder = self.ws.current.clone();
+        let ws = self.ws.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         // Many large textures take a while.
         std::thread::spawn(move || {
             let done = how
-                .plan(&folder)
+                .plan(&ws)
                 .and_then(|p| p.commit(&opts).map_err(|e| e.to_string()));
             let _ = tx.send(done.map(|r| r.written.len()));
         });
@@ -1302,13 +1302,19 @@ if theme::button(ui, "Resume").clicked() {
             Ok(done) => done,
         };
         self.repairing = None;
+        let mut fixed = false;
         self.status = match done {
             Ok(n) => {
                 self.viewport.refresh();
+                fixed = true;
                 format!("Files corrected: {n}. The old ones are backed up.")
             }
             Err(e) => format!("Couldn't fix it: {e}"),
         };
+        if fixed {
+            // The open model may be one of them.
+            self.after_file_change(None);
+        }
         self.validate();
     }
 
@@ -3648,9 +3654,9 @@ if theme::button(ui, "Rename…")
             self.status = "Parts can only be changed in a mod of your own. Copy this one somewhere editable first (Copy to edit, or the Livery Wizard).".into();
             return;
         }
-        if let (Ok(_), Some(at)) = (&m.mdl, &m.at) {
+        if let (Ok(mdl), Some(at)) = (&m.mdl, &m.at) {
             crashlog::action(format!("parts window: {}", m.file.display()));
-            let w = PartsWindow::new(&self.ws, &m.file, at.clone(), tab);
+            let w = PartsWindow::new(&self.ws, &m.file, at.clone(), mdl, tab);
             // Both take the same place and the same clicks.
             self.close_splice();
             self.parts = Some(w);

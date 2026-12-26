@@ -599,9 +599,35 @@ impl Ctx<'_> {
                 repair: None,
             });
         }
+        self.check_loose_parts(rel, &mdl);
         self.check_mesh_attributes(rel, &src, &mdl);
         self.check_animations(rel, &src, &mdl);
         self.check_sound_config(rel, &src, &mdl);
+    }
+
+    /// Parts that the game lets drift from the body, as they hang beside it.
+    fn check_loose_parts(&mut self, rel: &str, mdl: &Mdl) {
+        let file = self.ws.current.content_dir().join(rel);
+        let found = repair::loose_parts(self.ws, &file, mdl);
+        let Some(first) = found.first() else { return };
+        let mut names: Vec<&str> = found.iter().map(|l| l.name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let rest = match names.len() - 1 {
+            0 => " isn't".to_string(),
+            n => format!(" and {n} more aren't"),
+        };
+        self.report.push(
+            Severity::Warning,
+            Some(&format!("content/{rel}")),
+            None,
+            format!(
+                "\"{}\"{rest} attached to the body, \"{}\", and will part from it in the game",
+                first.name, first.body_name
+            ),
+            Some("the game sets the body on the track by its bogies, on slopes and in curves; only what is attached to it goes along"),
+        );
+        self.report.repairable(Repair::Loose);
     }
 
     /// The sound set a model names, and the files it plays instead of the set's.

@@ -1141,6 +1141,13 @@ impl Spot {
     }
 }
 
+/// From where to where a clip at `spot` reaches along the vehicle.
+pub fn reach(clip: &Clip, spot: &Spot) -> (f64, f64) {
+    let m = spot.matrix();
+    let half: f64 = (0..3).map(|c| (m[c * 4] * clip.hi[c]).abs()).sum();
+    (m[12] - half, m[12] + half)
+}
+
 /// The box to cut away for a clip at `spot`. It ends exactly where the clip was cut
 /// off, and goes `room` metres further where the clip ended by itself, so that a
 /// slightly larger body leaves no rim.

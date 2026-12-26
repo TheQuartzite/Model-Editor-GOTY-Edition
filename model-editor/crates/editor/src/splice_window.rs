@@ -22,6 +22,7 @@ use tpf3_formats::mdl::Mdl;
 use tpf3_formats::panwell::{self, CutModel, DrawnPart, PartKey};
 use tpf3_formats::parts::{self, leaf, Change};
 use tpf3_formats::path::{Resolved, Scope};
+use tpf3_formats::ride::{self, Loose};
 use tpf3_formats::scene::ModelLocation;
 use tpf3_formats::splice::shorten;
 use tpf3_formats::splice::wall::{self, Section, Wall};
@@ -57,6 +58,8 @@ enum Foot {
     Shorten,
     Paste,
     Wall,
+    /// Hang what is beside the body on it.
+    Attach,
 }
 
 /// A piece in the clipboard and the folder it is kept in.
@@ -106,6 +109,10 @@ pub struct SpliceWindow {
     /// Scale it along each axis by itself.
     stretch: bool,
     parent: String,
+    /// It was chosen by hand, so it doesn't follow the piece's place.
+    parent_set: bool,
+    /// Parts that hang beside the body, so that the game lets them drift from it.
+    loose: Vec<Loose>,
     cut_out: bool,
     room: f64,
     /// Which parts of this model to cut through when pasting.
@@ -181,6 +188,8 @@ impl SpliceWindow {
             },
             stretch: false,
             parent: String::new(),
+            parent_set: false,
+            loose: Vec::new(),
             cut_out: false,
             room: 0.3,
             through: Choices::new(),
@@ -241,6 +250,7 @@ impl SpliceWindow {
             match rx.try_recv() {
                 Ok(m) => {
                     self.gear = splice::gear_parts(mdl, &m);
+                    self.loose = ride::loose(mdl, &m.lods);
                     self.gear_returns = self
                         .clip
                         .as_ref()
@@ -348,6 +358,10 @@ impl SpliceWindow {
                     view.splice = None;
                     return;
                 };
+                if !self.parent_set && !dragging {
+                    let (from, to) = splice::reach(&clip, &self.spot);
+                    self.parent = ride::host(mdl, 0, &m.lods[0], from, to);
+                }
                 let place = self.spot.matrix();
                 let hole = splice::cut_out_box(&clip, &self.spot, self.room);
                 self.hole_due = self.cut_out && self.slow && dragging;
@@ -743,6 +757,7 @@ impl SpliceWindow {
             Some(Foot::Shorten) => change = self.shorten(ws, mdl),
             Some(Foot::Paste) => change = self.paste(ws, mdl),
             Some(Foot::Wall) => change = self.add_wall(ws, mdl),
+            Some(Foot::Attach) => change = Some(self.attach(mdl)),
             None => {}
         }
         if let Some(c) = change {
@@ -822,6 +837,11 @@ impl SpliceWindow {
                     }
                 });
         }
+        if !self.loose.is_empty() && self.editable {
+            if let Some(f) = self.loose_ui(ui) {
+                return Some(f);
+            }
+        }
         let ready = self.model.is_some();
         match self.tab {
             Tab::Take => {
@@ -892,6 +912,40 @@ impl SpliceWindow {
                     .then_some(Foot::Wall)
             }
         }
+    }
+
+    /// Parts that come apart from the body in the game, and the way to mend that.
+    fn loose_ui(&self, ui: &mut egui::Ui) -> Option<Foot> {
+        let names: BTreeSet<&str> = self.loose.iter().map(|l| l.name.as_str()).collect();
+        let (first, body) = (&self.loose[0].name, &self.loose[0].body_name);
+        let what = match names.len() - 1 {
+            0 => format!("\"{first}\" isn't"),
+            n => format!("\"{first}\" and {n} more aren't"),
+        };
+        ui.colored_label(
+            theme::p().warn,
+            format!("{what} attached to the body and will part from it in the game, on slopes and in curves."),
+        );
+        theme::button(ui, "Attach to the body")
+            .on_hover_text(format!(
+                "Hangs on \"{body}\", which the game sets on the track by its bogies: {}. Nothing moves in the preview.",
+                names.into_iter().collect::<Vec<_>>().join(", ")
+            ))
+            .clicked()
+            .then_some(Foot::Attach)
+    }
+
+    fn attach(&self, mdl: &Mdl) -> Result<Change, String> {
+        crashlog::action(format!(
+            "splicer: attach loose parts of {}",
+            self.file.display()
+        ));
+        let new = ride::attach(mdl, &self.loose)?.ok_or("nothing hangs beside the body")?;
+        Ok(Change {
+            text: new.file.src,
+            what: format!("Attached to {}", self.loose[0].body_name),
+            ..Default::default()
+        })
     }
 
     // ----- Shorten -----
@@ -1444,12 +1498,13 @@ impl SpliceWindow {
         if now == 0 {
             self.parent.clear();
         }
-        let hint = "It moves with this part. On a train that tilts, attach body pieces to the part that leans.";
+        let hint = "It moves with this part. The game sets the body on the track by its bogies, so a piece of the body goes on the part that holds the body, or it comes apart from it on slopes and in curves.";
         let pick = form_row(ui, "Attach to", hint, |ui| {
             let w = ui.available_width();
             theme::dropdown(ui, "splice-attach", w, &names, Some(now), &self.parent)
         });
         if let Some(i) = pick {
+            self.parent_set = true;
             self.parent = if i == 0 {
                 String::new()
             } else {

@@ -759,6 +759,8 @@ Shift-click chooses more, and Shift-drag draws a box round them. What is chosen 
 copied, put on the other side or at the other end, repeated at even distances, or
 removed. The numbers can be typed too.
 
+![Placing a label](docs/screenshots/labels-seats.png)
+
 - **Labels** lie flat on the surface you click. Pull a corner to change the size. The
   panel sets what the label shows (line name, next stop, vehicle, company or station
   name), whether only the digits or only the letters of it, how it's lined up, what

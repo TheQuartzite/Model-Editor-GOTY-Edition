@@ -299,11 +299,22 @@ pub fn button_ex(ui: &mut Ui, text: impl Into<RichText>, kind: Kind, enabled: bo
     if motion(ui.ctx()).is_some_and(|m| !m.button_slant) {
         return joined_button(ui, text.into(), kind, enabled);
     }
+    slant_button(ui, text.into(), kind, enabled, None)
+}
+
+/// The slanted look of [`button_ex`], as wide as its text or of a set `width`.
+pub(crate) fn slant_button(
+    ui: &mut Ui,
+    text: RichText,
+    kind: Kind,
+    enabled: bool,
+    width: Option<f32>,
+) -> Response {
     let c = p();
     let pad = Vec2::new(14.0, 4.0);
     let text: WidgetText = match kind {
-        Kind::Primary => text.into().family(semibold()).into(),
-        Kind::Normal => text.into().into(),
+        Kind::Primary => text.family(semibold()).into(),
+        Kind::Normal => text.into(),
     };
     let galley = text.into_galley(
         ui,
@@ -312,7 +323,7 @@ pub fn button_ex(ui: &mut Ui, text: impl Into<RichText>, kind: Kind, enabled: bo
         TextStyle::Button,
     );
     let size = Vec2::new(
-        galley.size().x + pad.x * 2.0,
+        width.unwrap_or(galley.size().x + pad.x * 2.0),
         (galley.size().y + pad.y * 2.0).max(ui.spacing().interact_size.y + 2.0),
     );
     let sense = if enabled {

@@ -303,7 +303,7 @@ drop the pixels their alpha switches off.
   ![Moving the sun](docs/screenshots/sun-drag.png)
 - **Load animation:** a freshly opened model sweeps in as a wireframe, then its
   surfaces build over it (about a second). Reloads after a save don't replay it.
-  Turn it off in *Options › Graphics* or *Settings › Embellishments*.
+  Turn it off in *Options › Graphics* or *Help › Settings › Embellishments*.
 
   ![Load animation](docs/screenshots/load-animation.gif)
 - **LOD:** pick any LOD from the list at the top.
@@ -774,14 +774,14 @@ Settings).
 
 ### Discord
 
-*Settings › Discord* can show MCE on your Discord profile. It is off until you switch it
+*Help › Settings › Discord* can show MCE on your Discord profile. It is off until you switch it
 on, and then you choose what is shown: what you're doing, the names of the file and mod
 (off until you tick it), the time, and a button to the GitHub page. MCE talks only to the
 Discord on the same computer.
 
 ### Embellishments
 
-*Settings › Embellishments* has a switch for every animation. Changes show at once
+*Help › Settings › Embellishments* has a switch for every animation. Changes show at once
 and are saved as you click; none of them changes what the editor does.
 
 - **Buttons:** small triangles that cross a button when you point at it or click it,
@@ -1249,7 +1249,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Open texture in art app | Ctrl+E |
 | Settings | Ctrl+, |
 
-Settings (game folder, mods folders, Mod Hub folders, both staging areas, your name, art app, shortcuts) are saved to
+Help › Settings (game folder, mods folders, Mod Hub folders, both staging areas, your name, art app, shortcuts) are saved to
 `~/.config/tpf3-model-editor/config.json`. The game folder is found automatically in
 the usual Steam locations, including Flatpak Steam.
 

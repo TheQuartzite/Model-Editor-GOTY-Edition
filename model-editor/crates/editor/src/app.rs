@@ -231,6 +231,58 @@ fn node_names(mdl: &Mdl) -> Vec<String> {
         .collect()
 }
 
+/// Splits `room` between two texts `want` wide: whatever one doesn't need goes to
+/// the other.
+fn share(room: f32, want: [f32; 2]) -> [f32; 2] {
+    let half = room / 2.0;
+    if want[0] + want[1] <= room {
+        want
+    } else if want[0] <= half {
+        [want[0], room - want[0]]
+    } else if want[1] <= half {
+        [room - want[1], want[1]]
+    } else {
+        [half, half]
+    }
+}
+
+/// How much of the top bar there is room for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct TopBar {
+    /// The app's name, in full or as its initials.
+    title: &'static str,
+    find: Find,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Find {
+    Named,
+    /// Only its shortcut.
+    Short,
+    None,
+}
+
+impl TopBar {
+    /// From roomy to tight.
+    const STEPS: [TopBar; 5] = [
+        TopBar::new("Modular Creation Engine", Find::Named),
+        TopBar::new("Modular Creation Engine", Find::Short),
+        TopBar::new("MCE", Find::Short),
+        TopBar::new("", Find::Short),
+        TopBar::new("", Find::None),
+    ];
+
+    const fn new(title: &'static str, find: Find) -> Self {
+        TopBar { title, find }
+    }
+
+    /// The first that fits in `room`, going by how wide each one is.
+    fn fitting(room: f32, width: impl Fn(&TopBar) -> f32) -> TopBar {
+        let fits = Self::STEPS.into_iter().find(|b| width(b) <= room);
+        fits.unwrap_or(Self::STEPS[Self::STEPS.len() - 1])
+    }
+}
+
 /// Where the Changes by tool window says a tool is.
 fn place_of(tool: &str) -> Place {
     let (at, opens) = match tool {
@@ -246,8 +298,8 @@ fn place_of(tool: &str) -> Place {
         "Multiple units" => ("Open a .mu.lua file".into(), false),
         "Mods list" => ("The left panel".into(), false),
         "Menus" => ("The top of the window".into(), false),
-        "Buttons and lists" => ("Settings › Embellishments".into(), false),
-        DISCORD => ("Settings › Discord".into(), true),
+        "Buttons and lists" => ("Help › Settings › Embellishments".into(), false),
+        DISCORD => ("Help › Settings › Discord".into(), true),
         "App menu" => ("The Help menu, in the AppImage".into(), false),
         "Copy and paste" => ("Every text box".into(), false),
         "Windows" => ("The Releases page on GitHub".into(), false),
@@ -935,7 +987,7 @@ impl App {
             let mut all = cmds.iter().copied().flatten();
             all.any(|c| log.news(c.tool()).is_some())
         };
-        let help_marked = marked(&[Cmd::HELP]) || log.news(UPDATES).is_some();
+        let help_marked = marked(Cmd::HELP) || log.news(UPDATES).is_some();
         let item = |ui: &mut egui::Ui, c: Cmd, out: &mut Option<Cmd>| {
             let mut e = menu_entry(c.icon(), c.label(), &c.shortcut_text(b), c.about());
             e.news = changelog::ui::news(log, c.tool());
@@ -948,13 +1000,43 @@ impl App {
         let find_hint = Cmd::CommandMenu.shortcut_text(b);
         egui::Panel::top("menu").frame(theme::chrome_frame()).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
+                let left = ui.cursor().left();
                 theme::tag(ui, "brand", 0, "TPF3", theme::p().accent);
-                ui.label(
-                    RichText::new("Modular Creation Engine")
-                        .family(theme::semibold())
-                        .color(theme::p().text),
-                );
-                ui.add_space(10.0);
+                let button = egui::TextStyle::Button.resolve(ui.style());
+                let bold = egui::FontId::new(button.size, theme::semibold());
+                let gap = ui.spacing().item_spacing.x;
+                let padded = |t: &str, f: &egui::FontId| theme::text_width(ui, t, f) + 28.0;
+                // The menus are as wide as they were in the last frame.
+                let menus_id = egui::Id::unique("menus-width");
+                let menus_width = ui.data(|d| d.get_temp(menus_id)).unwrap_or(190.0);
+                let fixed = ui.cursor().left() - left
+                    + menus_width
+                    + padded("Livery Wizard", &bold)
+                    + padded("Validate", &button)
+                    + padded("Screenshot", &button)
+                    + 4.0 * gap
+                    + 22.0;
+                let find_name = |f: Find| match f {
+                    Find::None => None,
+                    Find::Short if find_hint.is_empty() => Some("Find".to_string()),
+                    Find::Short => Some(find_hint.clone()),
+                    Find::Named if find_hint.is_empty() => Some("Find a command".to_string()),
+                    Find::Named => Some(format!("Find a command   {find_hint}")),
+                };
+                let bar = TopBar::fitting(ui.max_rect().width(), |b| {
+                    let title = theme::text_width(ui, b.title, &bold);
+                    let find = find_name(b.find).map_or(0.0, |t| padded(&t, &button) + gap);
+                    fixed + title + gap + find
+                });
+                if !bar.title.is_empty() {
+                    ui.label(
+                        RichText::new(bar.title)
+                            .font(bold)
+                            .color(theme::p().text),
+                    )
+                    .on_hover_text(format!("Modular Creation Engine {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(10.0);
+                }
                 let menus = ui.cursor().min;
                 theme::explained_menu(ui, "File", marked(Cmd::FILE), |ui| {
                     for cmds in Cmd::FILE {
@@ -1004,10 +1086,12 @@ impl App {
                         }
                         clicked
                     };
-                    for c in Cmd::HELP {
-                        item(ui, *c, &mut cmd);
+                    for cmds in Cmd::HELP {
+                        for c in *cmds {
+                            item(ui, *c, &mut cmd);
+                        }
+                        theme::menu_gap(ui);
                     }
-                    theme::menu_gap(ui);
                     match &self.menu_entry {
                         desktop::MenuEntry::NotAppImage => {}
                         desktop::MenuEntry::Missing => {
@@ -1036,6 +1120,8 @@ impl App {
                     theme::menu_note(ui, format!("Modular Creation Engine {}", env!("CARGO_PKG_VERSION")));
                 });
                 let end = egui::pos2(ui.cursor().left() - 8.0, ui.max_rect().bottom());
+                let width = ui.cursor().left() - menus.x;
+                ui.data_mut(|d| d.insert_temp(menus_id, width));
                 tour::mark(ui.ctx(), "menus", egui::Rect::from_min_max(menus, end).expand(4.0));
                 // TPF2's big action buttons, top right.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1060,15 +1146,15 @@ impl App {
                         cmd = Some(Cmd::LiveryWizard);
                     }
                     ui.add_space(12.0);
-                    let hint = if find_hint.is_empty() {
-                        "Find a command".to_string()
-                    } else {
-                        format!("Find a command   {find_hint}")
-                    };
-                    let r = theme::button(ui, RichText::new(hint).color(theme::p().muted));
-                    tour::mark(ui.ctx(), "find", r.rect);
-                    if r.clicked() {
-                        cmd = Some(Cmd::CommandMenu);
+                    if let Some(name) = find_name(bar.find) {
+                        let r = theme::button(ui, RichText::new(name).color(theme::p().muted));
+                        tour::mark(ui.ctx(), "find", r.rect);
+                        if r
+                            .on_hover_text("Find any command by its name and run it")
+                            .clicked()
+                        {
+                            cmd = Some(Cmd::CommandMenu);
+                        }
                     }
                 });
             });
@@ -1116,7 +1202,7 @@ impl App {
             .frame(theme::panel_frame())
             .show(ui, |ui| {
                 if let Some(log) = self.crash_banner.clone() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.colored_label(
                             theme::p().warn,
                             "The editor crashed last time. A detailed log was saved:",
@@ -1138,7 +1224,7 @@ if theme::button(ui, "Report it…").clicked() {
                     });
                 }
                 if self.menu_banner {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             "Add Modular Creation Engine to your app menu, with its own icon in the launcher and taskbar?",
                         );
@@ -1155,7 +1241,7 @@ if theme::button(ui, "Report it…").clicked() {
                     .on_hover_text("You can do this later from Help.");
                 }
                 if let Some(d) = self.resume_banner.clone() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let what = if d.livery_name.is_empty() {
                             "an unfinished livery".to_string()
                         } else {
@@ -1369,6 +1455,8 @@ if theme::button(ui, "Resume").clicked() {
         let panel = egui::Panel::left("tree")
             .resizable(true)
             .default_size(300.0)
+            // Room for two buttons side by side.
+            .min_size(220.0)
             .frame(theme::panel_frame())
             .show(ui, |ui| {
                 // One line per row: long paths are cut short, the full one shows on hover.
@@ -1437,15 +1525,15 @@ if theme::button(ui, "Resume").clicked() {
         }
     }
 
-    /// "Mods › mod › model" along the top of the panel; each part goes back to that
-    /// level.
+    /// "Mods › mod › model" along the top of the panel; each part goes to that level.
+    /// An open model's own view has its name right below, so there it is left out.
     fn breadcrumb(&self, ui: &mut egui::Ui, nav: &mut Nav) {
         let c = theme::p();
         let mod_name = self.mod_root.as_deref().map(|r| self.mod_title(r));
-        let model_name = if self.view == PanelView::Unit {
-            self.unit.as_ref().and_then(|u| u.file.file_name())
-        } else {
-            self.model.as_ref().and_then(|m| m.file.file_name())
+        let model_name = match self.view {
+            PanelView::Model => None,
+            PanelView::Unit => self.unit.as_ref().and_then(|u| u.file.file_name()),
+            _ => self.model.as_ref().and_then(|m| m.file.file_name()),
         }
         .map(|n| n.to_string_lossy().into_owned());
         ui.horizontal(|ui| {
@@ -1463,31 +1551,41 @@ if theme::button(ui, "Resume").clicked() {
                     *nav = Nav::To(v);
                 }
             }
-            let crumb = |ui: &mut egui::Ui, text: &str, here: bool| -> bool {
-                let t = RichText::new(text).monospace().size(11.5);
-                if here {
-                    ui.label(t.color(c.text));
-                    false
+            let font = egui::FontId::monospace(11.5);
+            let crumb = |ui: &mut egui::Ui, text: &str, room: f32, here: bool| -> bool {
+                let shown = theme::shorten(ui, text, &font, room);
+                let cut = shown != text;
+                let t = RichText::new(shown).font(font.clone());
+                let r = if here {
+                    ui.label(t.color(c.text))
                 } else {
                     ui.add(egui::Label::new(t.color(c.accent)).sense(egui::Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                }
+                };
+                let r = if cut { r.on_hover_text(text) } else { r };
+                !here && r.clicked()
             };
-            if crumb(ui, "MODS", self.view == PanelView::Mods) {
+            if crumb(ui, "MODS", f32::INFINITY, self.view == PanelView::Mods) {
                 *nav = Nav::To(PanelView::Mods);
             }
+            // The names share what is left of the line.
+            let names = [mod_name.as_deref(), model_name.as_deref()];
+            let mark = theme::text_width(ui, "›", &egui::TextStyle::Body.resolve(ui.style()));
+            let marks = names.iter().flatten().count() as f32 * (mark + 8.0);
+            let [mod_room, model_room] = share(
+                (ui.available_width() - marks - 1.0).max(0.0),
+                names.map(|n| n.map_or(0.0, |n| theme::text_width(ui, n, &font))),
+            );
             if let Some(m) = &mod_name {
                 ui.label(RichText::new("›").color(c.muted));
-                if crumb(ui, m, self.view == PanelView::Models) {
+                if crumb(ui, m, mod_room, self.view == PanelView::Models) {
                     *nav = Nav::To(PanelView::Models);
                 }
             }
             if let Some(m) = &model_name {
                 ui.label(RichText::new("›").color(c.muted));
-                let here = matches!(self.view, PanelView::Model | PanelView::Unit);
-                if crumb(ui, m, here) {
-                    *nav = Nav::To(self.view);
+                if crumb(ui, m, model_room, self.view == PanelView::Unit) {
+                    *nav = Nav::To(PanelView::Model);
                 }
             }
         });
@@ -1569,19 +1667,15 @@ if theme::button(ui, "Resume").clicked() {
     fn mods_list(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
         let count = self.mods_rows().len();
         theme::section_label(ui, &format!("Mods ({count})"));
-        ui.horizontal(|ui| {
-            theme::button_group(ui, |ui| {
-if theme::button(ui, "Add mods folder…")
-                .on_hover_text("A folder that holds mods, such as your staging area. Every mod inside it is listed here.")
-                .clicked()
-            {
-                *nav = Nav::AddModsFolder;
-            }
-            if theme::button(ui, "Open mod…").clicked() {
-                *nav = Nav::Cmd(Cmd::OpenMod);
-            }
-});
-        });
+        let buttons = [
+            ("Add mods folder…", "A folder that holds mods, such as your staging area. Every mod inside it is listed here."),
+            ("Open mod…", "Open one mod's folder (Ctrl+Shift+O)"),
+        ];
+        match theme::button_grid(ui, 2, &buttons) {
+            Some(0) => *nav = Nav::AddModsFolder,
+            Some(_) => *nav = Nav::Cmd(Cmd::OpenMod),
+            None => {}
+        }
         if count == 0 {
             ui.add_space(4.0);
             ui.weak("No mods yet. Add the folder your mods live in.");
@@ -1733,23 +1827,21 @@ if theme::button(ui, "Add mods folder…")
         }
         if !read_only {
             let dirs = [self.cfg.staging_area(), self.cfg.game_staging_area()];
-            ui.horizontal(|ui| {
-                theme::button_group(ui, |ui| {
-                    if theme::button(ui, "Mod details…")
-                        .on_hover_text("Change this mod's name, description and creators")
-                        .clicked()
-                    {
-                        *nav = Nav::ModDetails(root.clone());
-                    }
-                    if dirs.iter().flatten().any(|d| root.starts_with(d))
-                        && theme::button(ui, "Staging areas…")
-                            .on_hover_text("Compare your copy of this mod with the game's, and update either one")
-                            .clicked()
-                    {
-                        *nav = Nav::Staging(root.clone());
-                    }
-                });
-            });
+            let mut buttons = vec![(
+                "Mod details…",
+                "Change this mod's name, description and creators",
+            )];
+            if dirs.iter().flatten().any(|d| root.starts_with(d)) {
+                buttons.push((
+                    "Staging areas…",
+                    "Compare your copy of this mod with the game's, and update either one",
+                ));
+            }
+            match theme::button_grid(ui, 2, &buttons) {
+                Some(0) => *nav = Nav::ModDetails(root.clone()),
+                Some(_) => *nav = Nav::Staging(root.clone()),
+                None => {}
+            }
             ui.add_space(4.0);
         }
         let open_unit = self.unit.as_ref().map(|u| (u.file.clone(), u.is_dirty()));
@@ -2204,84 +2296,49 @@ if theme::button(ui, "Add mods folder…")
         editable: bool,
     ) -> Option<Cmd> {
         let m = self.model.as_ref()?;
-        let mut open = None;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(
-                    m.file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                )
-                .family(theme::semibold())
-                .size(14.5)
-                .color(theme::p().text),
-            );
-            if editable {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    theme::button_group(ui, |ui| {
-if theme::button(ui, "Rename…")
-                        .on_hover_text("Rename this model and fix every path to it (F2)")
-                        .clicked()
-                    {
-                        *pending = Some((Op::Rename, m.file.clone()));
-                    }
-                    if theme::button(ui, "Copy…")
-                        .on_hover_text(
-                            "Make a copy of this model next to it or in another folder (Ctrl+D)",
-                        )
-                        .clicked()
-                    {
-                        *pending = Some((Op::Copy, m.file.clone()));
-                    }
-                    if theme::button(ui, "Edit…")
-                        .on_hover_text("Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+M)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::ModelDetails);
-                    }
-});
-                });
-            } else if m.mdl.is_ok() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, "Details…")
-                        .on_hover_text("Look at this model's name, years, power, capacity, particles and every other value (Ctrl+M). It can't be changed here.")
-                        .clicked()
-                    {
-                        open = Some(Cmd::ModelDetails);
-                    }
-                });
-            }
-        });
+        let c = theme::p();
+        let name = m.file.file_name().unwrap_or_default().to_string_lossy();
+        theme::short_label(
+            ui,
+            &name,
+            &name,
+            egui::FontId::new(14.5, theme::semibold()),
+            c.text,
+        );
         if let Some(at) = &m.at {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            // The file's name is right above.
             let at = at.to_string();
-            ui.label(RichText::new(&at).small().color(theme::p().muted))
-                .on_hover_text(at);
+            let folder = at.strip_suffix(&*name).unwrap_or(&at);
+            theme::short_label(ui, folder.trim_end_matches('/'), &at, font, c.muted);
         }
+        ui.add_space(2.0);
+        let mut open = None;
         if editable {
-            ui.horizontal(|ui| {
-                theme::button_group(ui, |ui| {
-                    if theme::button(ui, "Decals…")
-                        .on_hover_text("Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::Decals);
-                    }
-                    if theme::button(ui, "Parts…")
-                        .on_hover_text("Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::Parts);
-                    }
-                    if theme::button(ui, "Materials…")
-                        .on_hover_text("Change a material's type, textures and settings, or make a new material (Ctrl+Shift+T)")
-                        .clicked()
-                    {
-                        open = Some(Cmd::Materials);
-                    }
-                });
-            });
+            let clicked = theme::button_grid(ui, 3, &[
+                ("Edit…", "Name, years, price, power, speed, capacity, particles, LODs, nodes and every other value in the .mdl (Ctrl+M)"),
+                ("Copy…", "Make a copy of this model next to it or in another folder (Ctrl+D)"),
+                ("Rename…", "Rename this model and fix every path to it (F2)"),
+                ("Decals…", "Put a logo or any image on the model, wrapped onto its surface (Ctrl+Shift+L)"),
+                ("Parts…", "Take parts off this model, or add parts such as headlights, shoe gear and pantographs from other models (Ctrl+Shift+P)"),
+                ("Materials…", "Change a material's type, textures and settings, or make a new material (Ctrl+Shift+T)"),
+            ]);
+            match clicked {
+                Some(0) => open = Some(Cmd::ModelDetails),
+                Some(1) => *pending = Some((Op::Copy, m.file.clone())),
+                Some(2) => *pending = Some((Op::Rename, m.file.clone())),
+                Some(3) => open = Some(Cmd::Decals),
+                Some(4) => open = Some(Cmd::Parts),
+                Some(5) => open = Some(Cmd::Materials),
+                _ => {}
+            }
+        } else if m.mdl.is_ok() {
+            let about = "Look at this model's name, years, power, capacity, particles and every other value (Ctrl+M). It can't be changed here.";
+            if theme::button_grid(ui, 3, &[("Details…", about)]).is_some() {
+                open = Some(Cmd::ModelDetails);
+            }
         }
+        ui.add_space(4.0);
         open
     }
 
@@ -5128,7 +5185,36 @@ fn describe_path(p: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_words, place_of, CHANGELOG};
+    use super::{command_words, place_of, share, Cmd, Find, TopBar, CHANGELOG};
+
+    #[test]
+    fn two_names_share_a_line() {
+        assert_eq!(share(100.0, [30.0, 40.0]), [30.0, 40.0]);
+        assert_eq!(share(100.0, [30.0, 400.0]), [30.0, 70.0]);
+        assert_eq!(share(100.0, [400.0, 30.0]), [70.0, 30.0]);
+        assert_eq!(share(100.0, [400.0, 300.0]), [50.0, 50.0]);
+    }
+
+    #[test]
+    fn the_top_bar_gives_way_step_by_step() {
+        let width = |b: &TopBar| {
+            let find = match b.find {
+                Find::Named => 150.0,
+                Find::Short => 60.0,
+                Find::None => 0.0,
+            };
+            500.0 + b.title.len() as f32 * 7.0 + find
+        };
+        let titles: Vec<_> = [900.0, 730.0, 590.0, 565.0, 300.0]
+            .map(|room| TopBar::fitting(room, width))
+            .into();
+        assert_eq!(titles, TopBar::STEPS);
+    }
+
+    #[test]
+    fn settings_are_in_the_help_menu() {
+        assert_eq!(Cmd::Settings.place(), "Help › Settings");
+    }
 
     /// A new version needs its notes in CHANGELOG.md: they go into the app, the
     /// update bar and the release's page.

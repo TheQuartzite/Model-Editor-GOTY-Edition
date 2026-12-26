@@ -19,6 +19,9 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · 3D preview · Validation effect.** Validate plays rings of light round the model: gold if the mod is clean, violet for warnings, red for errors. Settings › Embellishments.
 - **Changed · Tilt · The pantograph's head stays centred.** The arms swing back on their base as the body leans, so the wire keeps to the middle of the head. Open Tilt and save a model again.
 - **Fixed · Tilt · No gap below the head.** At a full lean the head no longer slides away from the arms of a narrow pantograph.
+- **Changed · Menus · Settings is in the Help menu.** It was at the foot of the Tools menu. Ctrl+Comma still opens it.
+- **Changed · Mods list · Full names above the model panel.** The model's name has its own line and the buttons below are one size. Long names lose their middle; point at them for all of it.
+- **Fixed · Menus · Narrow windows.** The command search no longer covers the menus, and the rows above the 3D preview wrap instead of running off the edge.
 
 ## 7.1.0 (2026-12-25)
 

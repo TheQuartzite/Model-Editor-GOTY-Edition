@@ -458,7 +458,7 @@ pub fn plan_livery(
             ),
             description: Some(description),
             authors,
-            tags: vec!["Repaint".into()],
+            tags: vec![crate::publish::tag_for(&mdl, &src.model.content_path).into()],
             extra: Default::default(),
         };
         result.plan.add(out_mod.mod_info_path(), info.to_json());

@@ -52,6 +52,8 @@ pub struct DepsWindow {
     show_all_files: bool,
     message: Option<(bool, String)>,
     last_export: Option<PathBuf>,
+    /// Notes for Mod.io and the consoles that Validate had about the open mod.
+    pub upload_notes: usize,
 }
 
 impl DepsWindow {
@@ -74,6 +76,7 @@ impl DepsWindow {
             show_all_files: false,
             message: None,
             last_export: None,
+            upload_notes: 0,
         };
         w.rescan(ws, cfg);
         w
@@ -475,6 +478,12 @@ impl DepsWindow {
                 let plan = plan.clone();
                 self.plan_summary(ui, &plan);
                 ui.add_space(6.0);
+                if self.upload_notes > 0 {
+                    ui.weak(format!(
+                        "Mod.io will probably complain about {} thing(s) if you upload it. They are listed under Problems. You can export it all the same.",
+                        self.upload_notes
+                    ));
+                }
                 let exists = plan.dest.exists();
                 if exists {
                     ui.checkbox(&mut self.replace, format!("Replace the existing {} (the old one is moved to the editor's backups)", plan.dest.display()));

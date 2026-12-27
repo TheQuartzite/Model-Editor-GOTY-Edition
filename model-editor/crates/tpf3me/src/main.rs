@@ -15,7 +15,8 @@ use clap::{Parser, Subcommand};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::{friendly_map_name, Mtl};
 use tpf3_formats::path::ResPath;
-use tpf3_formats::validate::{validate, Severity};
+use tpf3_formats::publish::Audience;
+use tpf3_formats::validate::{validate_for, About, Severity};
 use tpf3_formats::workspace::Workspace;
 
 #[derive(Parser)]
@@ -27,6 +28,13 @@ use tpf3_formats::workspace::Workspace;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum For {
+    Me,
+    Modio,
+    Consoles,
 }
 
 #[derive(Subcommand)]
@@ -45,6 +53,9 @@ enum Command {
         /// Hide notes and only show errors and warnings.
         #[arg(long, short)]
         quiet: bool,
+        /// Add notes on what Mod.io, or the consoles too, will probably object to.
+        #[arg(long = "for", value_enum, default_value_t = For::Me)]
+        meant_for: For,
     },
     /// Show what's inside a .mdl or .mtl file in plain words.
     Inspect { file: PathBuf },
@@ -104,7 +115,15 @@ fn main() -> ExitCode {
             game,
             mods,
             quiet,
-        } => cmd_validate(&mod_dir, game.as_deref(), &mods, quiet),
+            meant_for,
+        } => {
+            let audience = match meant_for {
+                For::Me => Audience::JustMe,
+                For::Modio => Audience::ModIo,
+                For::Consoles => Audience::ModIoAndConsoles,
+            };
+            cmd_validate(&mod_dir, game.as_deref(), &mods, quiet, audience)
+        }
         Command::Inspect { file } => cmd_inspect(&file),
         Command::Scene {
             file,
@@ -136,7 +155,13 @@ impl Style {
     }
 }
 
-fn cmd_validate(mod_dir: &Path, game: Option<&Path>, mods: &[PathBuf], quiet: bool) -> ExitCode {
+fn cmd_validate(
+    mod_dir: &Path,
+    game: Option<&Path>,
+    mods: &[PathBuf],
+    quiet: bool,
+    audience: Audience,
+) -> ExitCode {
     let st = Style {
         on: std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
     };
@@ -164,7 +189,7 @@ fn cmd_validate(mod_dir: &Path, game: Option<&Path>, mods: &[PathBuf], quiet: bo
     }
 
     crashlog::action(format!("validate {}", mod_dir.display()));
-    let report = validate(&ws);
+    let report = validate_for(&ws, audience);
     println!(
         "Checked {}: {} files, {} model(s), {} material(s)\n",
         st.paint("1", &mod_dir.display().to_string()),
@@ -179,7 +204,8 @@ fn cmd_validate(mod_dir: &Path, game: Option<&Path>, mods: &[PathBuf], quiet: bo
         let label = match i.severity {
             Severity::Error => st.paint("1;31", "error  "),
             Severity::Warning => st.paint("1;33", "warning"),
-            Severity::Info => st.paint("36", "note   "),
+            Severity::Info if i.about == About::Game => st.paint("36", "note   "),
+            Severity::Info => st.paint("36", &format!("{:<7}", i.about.tag().to_lowercase())),
         };
         let place = match (&i.file, i.line) {
             (Some(f), Some(l)) => format!("{f}:{l}  "),
@@ -346,6 +372,13 @@ fn cmd_scene(file: &Path, lod: usize, game: Option<&Path>, mods: &[PathBuf]) -> 
         sc.bb_max[1] - sc.bb_min[1],
         sc.bb_max[2] - sc.bb_min[2]
     );
+    for (i, c) in sc.costs.iter().enumerate() {
+        println!(
+            "  LOD {i}: {}, {} triangles",
+            tpf3_formats::budget::draw_calls(c.draw_calls),
+            tpf3_formats::budget::thousands(c.triangles)
+        );
+    }
     for p in &sc.parts {
         let mat = p
             .material

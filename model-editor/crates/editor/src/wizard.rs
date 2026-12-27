@@ -10,12 +10,15 @@ use tpf3_formats::modjson::{suggest_mod_id, MAX_NAME_LEN};
 use tpf3_formats::mtl::{friendly_map_name, REPAINT_MAPS};
 use tpf3_formats::names::is_valid_mod_id;
 use tpf3_formats::path::{ResPath, Resolved, Scope};
+use tpf3_formats::publish::Audience;
 use tpf3_formats::workspace::{Location, ModFolder, Workspace};
 use tpf3_formats::write::{self, ChangeKind, CommitOptions};
 
 use crate::config::Config;
 use crate::theme;
-use crate::tool_icons::{clear_of_scroll_bar, form_row, panel_title, step, ToolIcon};
+use crate::tool_icons::{
+    clear_of_scroll_bar, form_row, meant_for_row, panel_title, step, ToolIcon,
+};
 
 /// Turn an absolute-form path back into where it points.
 pub fn parse_resolved(s: &str) -> Option<Resolved> {
@@ -127,6 +130,8 @@ pub struct Written {
     pub to_paint: Vec<PathBuf>,
     pub open_art_app: bool,
     pub author: String,
+    /// Who the new mod is meant for; `None` when it went into one there was.
+    pub meant_for: Option<Audience>,
     /// What to know about it.
     pub notes: Vec<String>,
 }
@@ -240,6 +245,8 @@ struct Form {
     /// The mod it goes in; `None` for a new one, in `parent`.
     add_to: Option<PathBuf>,
     parent: Option<PathBuf>,
+    /// Of a new mod, once chosen.
+    meant_for: Option<Audience>,
 }
 
 impl Form {
@@ -455,7 +462,7 @@ impl Wizard {
                     .show(ui, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         let before = self.form.clone();
-                        if let Some(f) = self.body(ui, ws) {
+                        if let Some(f) = self.body(ui, ws, cfg) {
                             event = WizardEvent::Open(f);
                         }
                         if self.form != before {
@@ -473,7 +480,7 @@ impl Wizard {
     }
 
     /// Returns a vehicle to open instead.
-    fn body(&mut self, ui: &mut egui::Ui, ws: &Workspace) -> Option<PathBuf> {
+    fn body(&mut self, ui: &mut egui::Ui, ws: &Workspace, cfg: &Config) -> Option<PathBuf> {
         ui.add_space(4.0);
         theme::section_label(ui, "1  Vehicle");
         ui.add_space(2.0);
@@ -487,7 +494,7 @@ impl Wizard {
                 }
             }
             step(ui, "3  Name it");
-            self.name_step(ui);
+            self.name_step(ui, cfg);
         }
         pick
     }
@@ -540,7 +547,7 @@ impl Wizard {
         }
     }
 
-    fn name_step(&mut self, ui: &mut egui::Ui) {
+    fn name_step(&mut self, ui: &mut egui::Ui, cfg: &Config) {
         let f = &mut self.form;
         form_row(ui, "Livery", "The vehicle's name in the game.", |ui| {
             line(ui, &mut f.livery_name, "e.g. BR 218 Orient Red")
@@ -597,6 +604,7 @@ impl Wizard {
                 }
                 None => {}
             }
+            meant_for_row(ui, &mut f.meant_for, cfg.meant_for_new);
         }
         egui::CollapsingHeader::new("More")
             .id_salt("livery-more")
@@ -739,6 +747,8 @@ impl Wizard {
             open_art_app: self.open_art_app,
             notes,
             author: spec.author,
+            meant_for: (self.form.add_to.is_none())
+                .then(|| self.form.meant_for.unwrap_or(cfg.meant_for_new)),
             mod_root: spec.mod_root,
         }))
     }

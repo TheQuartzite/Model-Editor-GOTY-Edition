@@ -81,6 +81,15 @@ pub fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     o
 }
 
+/// A mesh as a node draws it: a plain one, or one that bends with bones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawn {
+    pub lod: usize,
+    pub mesh: String,
+    pub materials: Vec<String>,
+    pub skinned: bool,
+}
+
 impl Mdl {
     pub fn parse(src: impl Into<String>) -> Result<Self, ParseError> {
         Ok(Mdl {
@@ -158,6 +167,30 @@ impl Mdl {
                         path: s.to_string(),
                         span: m.span,
                         material_count,
+                    });
+                }
+            }
+        });
+        out
+    }
+
+    /// Every mesh that is drawn, once for each time it is, skinned ones included.
+    pub fn drawn(&self) -> Vec<Drawn> {
+        let mut out = Vec::new();
+        self.walk(|lod, _, node| {
+            for (mesh, materials, skinned) in [
+                ("mesh", "materials", false),
+                ("skin", "skinMaterials", true),
+            ] {
+                if let Some(m) = node.get_str(mesh).filter(|m| !m.is_empty()) {
+                    out.push(Drawn {
+                        lod,
+                        mesh: m.to_string(),
+                        materials: (node.get_table(materials).into_iter())
+                            .flat_map(|t| t.array())
+                            .map(|n| n.as_str().unwrap_or("").to_string())
+                            .collect(),
+                        skinned,
                     });
                 }
             }

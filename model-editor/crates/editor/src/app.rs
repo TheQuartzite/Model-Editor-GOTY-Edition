@@ -11,8 +11,9 @@ use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::{friendly_map_name, Mtl};
 use tpf3_formats::path::{ResPath, Resolved, Scope};
+use tpf3_formats::publish::Audience;
 use tpf3_formats::repair::Repair;
-use tpf3_formats::validate::{validate, Report, Severity};
+use tpf3_formats::validate::{validate_for, About, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
 use crate::asset_menus::{self, AssetMenusWindow, MenuEvent};
@@ -42,7 +43,7 @@ use crate::staging_window::{StagingEvent, StagingWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::tilt_window::{TiltEvent, TiltWindow};
-use crate::tool_icons::{menu_entry, ToolIcon};
+use crate::tool_icons::{meant_for_box, menu_entry, ToolIcon, MEANT_FOR};
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
 use crate::welcome::{self, FirstStart};
@@ -288,6 +289,15 @@ impl TopBar {
 }
 
 /// Where the Changes by tool window says a tool is.
+fn about_colour(about: About) -> Color32 {
+    let c = theme::p();
+    match about {
+        About::Game => c.info,
+        About::ModIo | About::Consoles => c.accent,
+        About::Speed => c.text_dim,
+    }
+}
+
 fn place_of(tool: &str) -> Place {
     let (at, opens) = match tool {
         // Its window is the one that is open.
@@ -821,6 +831,15 @@ impl App {
         self.start_validate(true);
     }
 
+    /// Who the open mod is meant for. Nothing can be done about a mod that can't be
+    /// written to, so that one gets no notes.
+    fn audience(&self) -> Audience {
+        match &self.mod_root {
+            Some(r) if self.mod_locked().is_none() => self.cfg.audience(r),
+            _ => Audience::JustMe,
+        }
+    }
+
     fn start_validate(&mut self, announce: bool) {
         if self.mod_root.is_none() {
             self.status =
@@ -831,14 +850,15 @@ impl App {
             crashlog::action(format!("validate {}", root.display()));
         }
         let ws = self.ws.clone();
+        let audience = self.audience();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("validate".into())
             .spawn(move || {
                 let t = std::time::Instant::now();
-                if let Ok(r) =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(&ws)))
-                {
+                if let Ok(r) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_for(&ws, audience)
+                })) {
                     crashlog::action(format!("validated in {} ms", t.elapsed().as_millis()));
                     let _ = tx.send(r);
                 } else {
@@ -875,8 +895,15 @@ impl App {
                         "Validated: {} error(s), {} warning(s), {} note(s)",
                         r.count(Severity::Error),
                         r.count(Severity::Warning),
-                        r.count(Severity::Info)
+                        r.notes(About::Game)
                     );
+                    let upload = r.notes(About::ModIo) + r.notes(About::Consoles);
+                    if upload > 0 {
+                        self.status += &format!(
+                            ". Mod.io will probably complain about {upload} thing{}",
+                            if upload == 1 { "" } else { "s" }
+                        );
+                    }
                 }
                 self.report = Some(r);
                 self.validated_at += 1;
@@ -1254,6 +1281,8 @@ if theme::button(ui, "Report it…").clicked() {
         }
         let mut open_file = None;
         let mut repair = None;
+        let mut audience = None;
+        let may_choose = self.mod_locked().is_none();
         let may_repair = self.repairing.is_none() && self.mod_locked().is_none();
         let panel = egui::Panel::bottom("problems")
             .resizable(true)
@@ -1291,7 +1320,28 @@ if theme::button(ui, "Report it…").clicked() {
                             "warnings",
                             c.warn,
                         );
-                        chip(ui, r.count(Severity::Info), "note", "notes", c.info);
+                        chip(ui, r.notes(About::Game), "note", "notes", c.info);
+                        for (about, one, many, hint) in [
+                            (About::ModIo, "for Mod.io", "for Mod.io", "Mod.io will probably complain about these when you upload the mod. In your own game it works as it is."),
+                            (About::Consoles, "for consoles", "for consoles", "Only the versions for PlayStation and Xbox will probably be refused for these."),
+                            (About::Speed, "for speed", "for speed", "These models take the game longer to draw than the TPF3 wiki recommends."),
+                        ] {
+                            let n = r.notes(about);
+                            if n > 0 {
+                                ui.scope(|ui| chip(ui, n, one, many, about_colour(about)))
+                                    .response
+                                    .on_hover_text(hint);
+                            }
+                        }
+                    }
+                    if let Some(root) = self.mod_root.clone().filter(|_| may_choose) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let now = self.cfg.audience(&root);
+                            if let Some(a) = meant_for_box(ui, 190.0, now) {
+                                audience = Some((root, a));
+                            }
+                            ui.weak("Meant for").on_hover_text(MEANT_FOR);
+                        });
                     }
                 });
                 ui.add_space(4.0);
@@ -1311,7 +1361,7 @@ if theme::button(ui, "Report it…").clicked() {
                             let (label, col) = match i.severity {
                                 Severity::Error => ("ERROR", theme::p().err),
                                 Severity::Warning => ("WARN ", theme::p().warn),
-                                Severity::Info => ("NOTE ", theme::p().info),
+                                Severity::Info => (i.about.tag(), about_colour(i.about)),
                             };
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(label).color(col).monospace());
@@ -1347,6 +1397,11 @@ if theme::button(ui, "Report it…").clicked() {
         }
         if let Some(how) = repair {
             self.repair(how);
+        }
+        if let Some((root, a)) = audience {
+            self.cfg.set_audience(&root, a);
+            self.save_config();
+            self.validate();
         }
     }
 
@@ -3299,6 +3354,11 @@ if theme::button(ui, "Report it…").clicked() {
             PortEvent::None => {}
             PortEvent::Close => return,
             PortEvent::Ported(first) => {
+                if let Some(root) = tpf3_formats::scene::mod_root_of(&first) {
+                    let a = w.meant_for.unwrap_or(self.cfg.meant_for_new);
+                    self.cfg.set_audience(&root, a);
+                    self.save_config();
+                }
                 open(self, &first);
             }
             PortEvent::Fix(first, tool) => {
@@ -3533,6 +3593,10 @@ if theme::button(ui, "Report it…").clicked() {
                     self.cfg.author = w.author.clone();
                     self.save_config();
                 }
+                if let Some(a) = w.meant_for {
+                    self.cfg.set_audience(&w.mod_root, a);
+                    self.save_config();
+                }
                 self.open_path(&w.model);
                 self.status = format!("Livery written to {}", w.mod_root.display());
                 for n in &w.notes {
@@ -3634,6 +3698,7 @@ if theme::button(ui, "Report it…").clicked() {
             gen: self.ws_gen,
             host,
             author: &self.cfg.author,
+            meant_for: self.cfg.meant_for_new,
             mods_dir: crate::wizard::mod_parents(&self.cfg)
                 .into_iter()
                 .next()
@@ -3646,6 +3711,9 @@ if theme::button(ui, "Report it…").clicked() {
             FbxEvent::None => {}
             FbxEvent::Close => self.close_fbx(),
             FbxEvent::NewMod(root) => {
+                let a = w.meant_for.unwrap_or(self.cfg.meant_for_new);
+                self.cfg.set_audience(&root, a);
+                self.save_config();
                 self.open_path(&root);
                 self.status = format!("Made the mod {}", root.display());
             }
@@ -5246,6 +5314,8 @@ impl App {
         let Some(w) = self.deps.as_mut() else {
             return;
         };
+        w.upload_notes =
+            (self.report.as_ref()).map_or(0, |r| r.notes(About::ModIo) + r.notes(About::Consoles));
         // Follow the mod that's open.
         if w_root_changed(w, &self.ws) {
             w.rescan(&self.ws, &self.cfg);
@@ -5325,6 +5395,8 @@ impl App {
                 // looks for mods there. Remember the original too, so an export
                 // can leave out what the copy still shares with it.
                 self.cfg.copied_from.insert(dest.clone(), source);
+                let a = h.meant_for.unwrap_or(self.cfg.meant_for_new);
+                self.cfg.set_audience(&dest, a);
                 self.save_config();
                 if let Some(parent) = dest.parent() {
                     self.cfg.port_dir = Some(parent.to_path_buf());

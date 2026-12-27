@@ -21,11 +21,14 @@ use tpf3_formats::modjson::{suggest_mod_id, Author, ModInfo, ModJson, MAX_NAME_L
 use tpf3_formats::names::content_path_problems;
 use tpf3_formats::parts::leaf;
 use tpf3_formats::path::{ResPath, Resolved};
+use tpf3_formats::publish::Audience;
 use tpf3_formats::workspace::Workspace;
 use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
-use crate::tool_icons::{clear_of_scroll_bar, form_row, numbers, panel_title, step, ToolIcon};
+use crate::tool_icons::{
+    clear_of_scroll_bar, form_row, meant_for_row, numbers, panel_title, step, ToolIcon,
+};
 use crate::viewport::Viewport;
 
 /// The mod id that a preview's files are under.
@@ -57,6 +60,8 @@ pub struct Around<'a> {
     pub gen: u64,
     pub host: Option<Host<'a>>,
     pub author: &'a str,
+    /// What a new mod is meant for unless chosen otherwise.
+    pub meant_for: Audience,
     /// Where a new mod would go.
     pub mods_dir: Option<PathBuf>,
     pub protected: Vec<PathBuf>,
@@ -108,6 +113,7 @@ pub struct FbxWindow {
     /// When the options last changed, so that a drag isn't followed step by step.
     changed: (Key, f64),
     mod_name: String,
+    pub meant_for: Option<Audience>,
     error: Option<String>,
     temp: PathBuf,
     /// The 3D view shows the preview and not the open model.
@@ -138,6 +144,7 @@ impl FbxWindow {
             built: None,
             changed: Default::default(),
             mod_name: String::new(),
+            meant_for: None,
             error: None,
             temp: std::env::temp_dir().join(format!("tpf3me-fbx-{}-{n}", std::process::id())),
             shows: false,
@@ -553,6 +560,7 @@ impl FbxWindow {
                     .desired_width(f32::INFINITY),
             )
         });
+        meant_for_row(ui, &mut self.meant_for, a.meant_for);
         let mut id = suggest_mod_id(&self.mod_name);
         if !a.author.is_empty() {
             id = format!("{}_{id}", suggest_mod_id(a.author));

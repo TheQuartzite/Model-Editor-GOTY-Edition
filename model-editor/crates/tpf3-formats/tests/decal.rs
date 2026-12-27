@@ -434,7 +434,8 @@ fn a_flat_decal_is_drawn_after_the_body_and_hides_nothing() {
     m.save(&decal(), None);
     let files = m.snapshot();
     let is_decals = |p: &Path| {
-        p.to_string_lossy().contains("mat/decal_") && p.extension().is_some_and(|e| e == "mtl")
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("decal_") && name.ends_with(".mtl")
     };
     let (_, text) = files.iter().find(|(p, _)| is_decals(p)).unwrap();
     let mtl = String::from_utf8_lossy(text);

@@ -318,6 +318,11 @@ pub fn fit(
     let mut done: BTreeSet<usize> = BTreeSet::new();
     // LOD 0: the parts before which a new node comes, and the heads that get one on them.
     let (mut firsts, mut heads) = (Vec::new(), Vec::new());
+    // The game runs no scripts from this LOD on, so nothing would play the animations of
+    // one that moves.
+    let still = panto::config(mdl)
+        .and_then(|c| c.as_table()?.get_number("skipFromLod"))
+        .map_or(usize::MAX, |v| v.max(0.0) as usize);
     for lod in 0..mdl.lods().len() {
         let nodes = mdl.nodes(lod);
         let tables = lod_node_tables(mdl, lod);
@@ -326,7 +331,8 @@ pub fn fit(
             let Some(p) = found.iter().find(|p| Some(p.number) == n) else {
                 continue;
             };
-            if !tilt::on_our_body(&nodes, top) || is_level(&nodes, top) {
+            let plays = !p.moves || lod < still;
+            if !plays || !tilt::on_our_body(&nodes, top) || is_level(&nodes, top) {
                 continue;
             }
             let f = p.follow(height, furthest);

@@ -14,6 +14,11 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Fixed · Decals · No see-through rim in the game.** On bodysides of a see-through material type, soft edges showed the scenery. Open a decal with Change and save it to fix it.
 - **Changed · Decals · New test sheet.** Eight soft-edged discs, each drawn another way, to see in the game which one suits a model. It is under More.
 
+## 7.1.3 (2026-12-27)
+
+- **Fixed · Tilt · Moving pantographs follow the lean in the game.** They stood swung to one side at all times. Open Tilt and save each model again to put it right.
+- **Changed · Tilt · Says when a saved pantograph needs an update.** The Tilt panel shows it for a model whose pantographs an earlier version set up.
+
 ## 7.1.2 (2026-12-26)
 
 - **Fixed · 3D preview · Less memory after opening models.** On Linux, memory a model needed while loading goes back to the system once it is shown. Before, the app kept it.

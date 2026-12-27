@@ -346,15 +346,15 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(config.get_number("skipFromLod"), Some(2.0));
     assert_eq!(
         config.get_table("transformator").unwrap().get_str("name"),
-        Some("pantograph_over_default_train_2.trf")
+        Some("pantograph_over_default_train_3.trf")
     );
     let p = config.get_table("params").unwrap();
     assert_eq!(p.get_str("pantograph1Event"), Some(event));
     assert_eq!(p.get_number("pantograph1Wire"), Some(6.0));
-    let trf = fs::read_to_string(dir.join("pantograph_over_default_train_2.trf.lua")).unwrap();
+    let trf = fs::read_to_string(dir.join("pantograph_over_default_train_3.trf.lua")).unwrap();
     assert!(trf.contains("params = { speed = 3 }"), "{trf}");
     assert!(trf.contains("@pantograph.updateParticleSystemFn"));
-    let teal = fs::read_to_string(dir.join("pantograph_over_default_train_2.script.tl")).unwrap();
+    let teal = fs::read_to_string(dir.join("pantograph_over_default_train_3.script.tl")).unwrap();
     assert!(teal.contains(
         r#"ug_require "::/vehicle/train/shared/transformator_train.script.tl" as {string : {string : any}})["train"]["updateFn"]"#
     ));
@@ -372,7 +372,7 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(again.found[0].state, State::Rigged);
     fileops::undo(&done, &s._tmp.path().join("backup"), vec![]).unwrap();
     assert_eq!(fs::read_to_string(&s.file).unwrap(), LOCO);
-    assert!(!dir.join("pantograph_over_default_train_2.trf.lua").exists());
+    assert!(!dir.join("pantograph_over_default_train_3.trf.lua").exists());
 }
 
 #[test]
@@ -837,6 +837,27 @@ fn only_the_head_stays_level_when_the_body_leans() {
         check(&level, &how, 8.0);
         assert_eq!(moves, level.file.src.contains("pantograph1Lift"));
         assert!(!moves || script::is_newest(&script::current(&level)));
+
+        // One saved with the script of 7.1.2 gets the new one when it is saved again.
+        let level = if moves {
+            let dir = s.file.parent().unwrap();
+            let now = script::current(&level);
+            let was = now.replace("_3.trf", "_2.trf");
+            for end in [".trf.lua", ".script.tl"] {
+                let named = |n: &str| dir.join(n.replace(".trf", end));
+                let old = fs::read_to_string(named(&now)).unwrap();
+                fs::write(named(&was), old + "-- old\n").unwrap();
+            }
+            let old = Mdl::parse(level.file.src.replace(&now, &was)).unwrap();
+            fs::write(&s.file, &old.file.src).unwrap();
+            assert!(!script::is_newest(&script::current(&old)));
+            let again = write(tilt::plan(&s.ws, &loc, &old, &how).unwrap(), &old);
+            assert_eq!(script::current(&again), now);
+            check(&again, &how, 8.0);
+            again
+        } else {
+            level
+        };
 
         // Another angle, then the pantograph set up again, then without the tilt.
         (how.angle, how.height) = (Some(6.5), 1.0);

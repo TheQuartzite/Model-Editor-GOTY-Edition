@@ -35,6 +35,8 @@ pub struct TiltWindow {
     /// The pantographs' names, and whether they lean in the model as saved.
     pantographs: Vec<String>,
     pantographs_lean: bool,
+    /// The script that moves them is one an earlier version wrote.
+    old_script: bool,
     /// Those of them whose heads alone can stay level.
     heads: Vec<Pantograph>,
     /// One is still partly in the body's mesh.
@@ -78,6 +80,7 @@ impl TiltWindow {
             },
             pantographs: Vec::new(),
             pantographs_lean: false,
+            old_script: false,
             heads: Vec::new(),
             pantograph_in_body: false,
             pantograph_hidden: false,
@@ -128,6 +131,8 @@ impl TiltWindow {
         };
         self.pantographs = tilt::pantographs(mdl);
         self.pantographs_lean = tilt::pantographs_lean(mdl);
+        let runs = script::current(mdl);
+        self.old_script = script::is_ours(&runs) && !script::is_newest(&runs);
         // Their heads are turned back by the game's own animation.
         self.heads = match &self.upright {
             Some(u) if self.game_angle.is_some() => level::find(ws, &loc, &u.mdl),
@@ -405,8 +410,9 @@ impl TiltWindow {
                 self.mdl_src
                     .contains(&format!("\"pantograph{}_swing\"", p.number))
             });
+            let saved = saved && !self.old_script;
             if matches!(self.now, Now::Ours { .. }) && !self.pantographs_lean && !saved {
-                ui.colored_label(theme::p().warn, "The saved model has this as an earlier version made it. Save the changes for the base to lean with the roof and the head to stay in the middle.");
+                ui.colored_label(theme::p().warn, "The saved model has this as an earlier version made it, which goes wrong in the game. Save the changes to put it right.");
             }
             ui.colored_label(dim, "The base leans with the roof. The arms swing back on it, so the head stays level, with its middle on the wire, drawn in yellow.");
         }

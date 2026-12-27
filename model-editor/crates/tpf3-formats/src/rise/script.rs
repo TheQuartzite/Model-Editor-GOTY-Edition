@@ -20,7 +20,7 @@ pub const PREFIX: &str = "pantograph_over_";
 
 /// How the names of those end that also level the heads on a leaning body. Models made
 /// before keep the script they came with until they are set up again.
-const SUFFIX: &str = "_2";
+const SUFFIX: &str = "_3";
 
 /// How many pantographs of one model the script moves.
 pub const MOST: usize = 4;

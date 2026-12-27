@@ -131,6 +131,21 @@ and rust textures (`::/vehicle/shared/mat/tex/`) don't turn up, it adds one note
 says why instead of an error for every material. A wrong base-game path is still an
 error.
 
+## Starting a mod
+
+File → New mod, **New mod…** above the Mods list, or Ctrl+N (`tpf3-model-editor --new-mod`).
+
+![The New mod window](docs/screenshots/new-mod.png)
+
+Give it a name. The mod id is made from your name and the mod's, as the TPF3 wiki
+recommends (`author_modname`), and names the mod's folder; you can type another. It goes in
+your staging area unless you choose another folder. An id that another of your mods has, or
+a folder that is there already, is refused.
+
+It writes `mod.json`, `_metadata/modinfo.json` and an empty `content/`, and opens the mod.
+From there **Import FBX…** makes a model in it, and the **Livery Wizard…** copies a vehicle
+into it. **Mod details…** edits its description, creators and tags.
+
 ## The Livery Wizard
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
@@ -1370,6 +1385,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Command | Default |
 |---|---|
 | Command menu | Ctrl+K |
+| New mod | Ctrl+N |
 | Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
 | Copy / rename model or material | Ctrl+D / F2 |
 | Materials | Ctrl+Shift+T |

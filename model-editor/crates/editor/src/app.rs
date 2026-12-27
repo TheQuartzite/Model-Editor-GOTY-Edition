@@ -32,6 +32,7 @@ use crate::material_window::{MaterialEvent, MaterialWindow};
 use crate::mod_details::{DetailsEvent, ModDetailsWindow};
 use crate::model_edit::{EditEvent, ModelEditWindow};
 use crate::model_tree;
+use crate::new_mod::{NewModEvent, NewModWindow};
 use crate::pan_well::{PanWellWindow, WellEvent};
 use crate::pantographs::{PantoEvent, PantographWindow};
 use crate::parts_window::{self, PartsEvent, PartsWindow};
@@ -139,6 +140,7 @@ pub struct App {
     parts_loads: u64,
     /// The Mod details window (name, description, creators).
     mod_details: Option<ModDetailsWindow>,
+    new_mod: Option<NewModWindow>,
     /// The Sound sets window, and the [`App::ws_gen`] it last looked at.
     sound_sets: Option<(SoundSetsWindow, u64)>,
     asset_menus: Option<(AssetMenusWindow, u64)>,
@@ -392,6 +394,7 @@ impl App {
             splice: None,
             parts_loads: 0,
             mod_details: None,
+            new_mod: None,
             sound_sets: None,
             asset_menus: None,
             staging: None,
@@ -526,6 +529,8 @@ impl App {
                 } else if arg == "--discord" {
                     app.settings_tab = SettingsTab::Discord;
                 }
+            } else if arg == "--new-mod" {
+                app.run(Cmd::NewMod, &cc.egui_ctx);
             } else if arg == "--mod-details" {
                 app.run(Cmd::ModDetails, &cc.egui_ctx);
             } else if arg == "--sound-sets" {
@@ -619,6 +624,11 @@ impl App {
                     query: String::new(),
                     selected: 0,
                 })
+            }
+            Cmd::NewMod => {
+                if self.new_mod.is_none() {
+                    self.new_mod = Some(NewModWindow::new(&self.cfg));
+                }
             }
             Cmd::OpenModel => {
                 if let Some(f) = rfd::FileDialog::new()
@@ -973,6 +983,7 @@ impl App {
             && self.wizard.is_none()
             && self.file_op.is_none()
             && self.mod_details.is_none()
+            && self.new_mod.is_none()
             && self.sound_sets.is_none()
             && self.asset_menus.is_none()
             && self.staging.is_none()
@@ -1733,17 +1744,24 @@ if theme::button(ui, "Report it…").clicked() {
         let count = self.mods_rows().len();
         theme::section_label(ui, &format!("Mods ({count})"));
         let buttons = [
-            ("Add mods folder…", "A folder that holds mods, such as your staging area. Every mod inside it is listed here."),
+            (
+                "New mod…",
+                "Start an empty mod of your own (Ctrl+N)",
+            ),
             ("Open mod…", "Open one mod's folder (Ctrl+Shift+O)"),
+            ("Add mods folder…", "A folder that holds mods, such as your staging area. Every mod inside it is listed here."),
         ];
-        match theme::button_grid(ui, 2, &buttons) {
-            Some(0) => *nav = Nav::AddModsFolder,
+        match theme::button_grid(ui, 2, &buttons[..2]) {
+            Some(0) => *nav = Nav::Cmd(Cmd::NewMod),
             Some(_) => *nav = Nav::Cmd(Cmd::OpenMod),
             None => {}
         }
+        if theme::button_grid(ui, 1, &buttons[2..]).is_some() {
+            *nav = Nav::AddModsFolder;
+        }
         if count == 0 {
             ui.add_space(4.0);
-            ui.weak("No mods yet. Add the folder your mods live in.");
+            ui.weak("No mods yet. Make one, or add a folder.");
             return;
         }
         if count > 8 {
@@ -1952,7 +1970,26 @@ if theme::button(ui, "Report it…").clicked() {
         }
         theme::section_label(ui, &format!("Models ({})", models.len()));
         if models.is_empty() {
-            ui.weak("No .mdl files under content/.");
+            if read_only {
+                ui.weak("No .mdl files under content/.");
+            } else {
+                ui.weak("No models yet. Start with:");
+                let start = [
+                    (
+                        "Import FBX…",
+                        "Turn an .fbx from Blender into a model of this mod",
+                    ),
+                    (
+                        "Livery Wizard…",
+                        "Copy a vehicle of the game or another mod into this mod",
+                    ),
+                ];
+                match theme::button_grid(ui, 2, &start) {
+                    Some(0) => *nav = Nav::Cmd(Cmd::ImportFbx),
+                    Some(_) => *nav = Nav::Cmd(Cmd::LiveryWizard),
+                    None => {}
+                }
+            }
         }
         let mut open_first = false;
         if models.len() > 8 {
@@ -2610,6 +2647,7 @@ if theme::button(ui, "Report it…").clicked() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
                     ui.heading("Modular Creation Engine");
+                    ui.label("Start a mod of your own with Ctrl+N.");
                     ui.label("Open a model with Ctrl+O, or repaint a vehicle with the Livery Wizard (Ctrl+L).");
                     ui.label("Press Ctrl+K to search every command.");
                 });
@@ -3091,6 +3129,35 @@ if theme::button(ui, "Report it…").clicked() {
         }
     }
 
+    fn new_mod_window(&mut self, ctx: &egui::Context) {
+        let unsaved = self.unsaved().map(|(_, what)| what);
+        let Some(w) = self.new_mod.as_mut() else {
+            return;
+        };
+        match w.show(ctx, &self.cfg, &self.ws, unsaved) {
+            NewModEvent::None => {}
+            NewModEvent::Close => self.new_mod = None,
+            NewModEvent::Made(m) => {
+                self.new_mod = None;
+                if self.cfg.author.is_empty() {
+                    self.cfg.author = m.author;
+                }
+                // Look for mods there from now on, so that it's listed and other
+                // tools offer it.
+                if let Some(parent) = m.root.parent() {
+                    let known = crate::hub::quick_picks(&self.cfg);
+                    if !known.iter().any(|(_, d)| d == parent) {
+                        self.cfg.mods_dirs.push(parent.to_path_buf());
+                    }
+                }
+                self.cfg.set_audience(&m.root, m.meant_for);
+                self.save_config();
+                self.open_path(&m.root);
+                self.status = format!("Made the mod {}", m.root.display());
+            }
+        }
+    }
+
     /// Why sound sets can't be saved in the open mod, if they can't.
     fn mod_locked(&self) -> Option<String> {
         match &self.mod_root {
@@ -3275,6 +3342,7 @@ if theme::button(ui, "Report it…").clicked() {
             (self.viewport.decal_tool.is_some(), Cmd::Decals),
             (self.model_edit.is_some(), Cmd::ModelDetails),
             (self.mod_details.is_some(), Cmd::ModDetails),
+            (self.new_mod.is_some(), Cmd::NewMod),
             (self.wizard.is_some(), Cmd::LiveryWizard),
             (self.hub.is_some(), Cmd::ModHub),
             (self.file_op.is_some(), Cmd::CopyFile),
@@ -3599,8 +3667,10 @@ if theme::button(ui, "Report it…").clicked() {
         self.close_pantographs();
         self.materials = None;
         self.viewport.decal_tool = None;
-        let own = self.editable_model().then_some(self.mod_root.as_deref());
-        self.wizard = Some(Wizard::new(&self.cfg, own.flatten()));
+        // Also a mod that is still empty, with no model open.
+        let own = self.mod_root.as_deref();
+        let own = own.filter(|_| self.mod_locked().is_none());
+        self.wizard = Some(Wizard::new(&self.cfg, own));
     }
 
     fn wizard_panel(&mut self, ui: &mut egui::Ui) {
@@ -5043,6 +5113,7 @@ impl eframe::App for App {
             .map(|w| w.marks())
             .unwrap_or_default();
         self.mod_details_window(&ctx);
+        self.new_mod_window(&ctx);
         self.sound_sets_window(&ctx);
         self.asset_menus_window(&ctx);
         self.staging_window(&ctx);

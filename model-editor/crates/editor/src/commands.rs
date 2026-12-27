@@ -10,6 +10,7 @@ use crate::tool_icons::ToolIcon;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cmd {
     CommandMenu,
+    NewMod,
     OpenModel,
     OpenMod,
     FindModel,
@@ -51,6 +52,7 @@ pub enum Cmd {
 impl Cmd {
     pub const ALL: &'static [Cmd] = &[
         Cmd::CommandMenu,
+        Cmd::NewMod,
         Cmd::OpenModel,
         Cmd::OpenMod,
         Cmd::FindModel,
@@ -93,6 +95,7 @@ impl Cmd {
     pub fn id(self) -> &'static str {
         match self {
             Cmd::CommandMenu => "command_menu",
+            Cmd::NewMod => "new_mod",
             Cmd::OpenModel => "open_model",
             Cmd::OpenMod => "open_mod",
             Cmd::FindModel => "find_model",
@@ -135,6 +138,7 @@ impl Cmd {
     pub fn label(self) -> &'static str {
         match self {
             Cmd::CommandMenu => "Command menu",
+            Cmd::NewMod => "New mod…",
             Cmd::OpenModel => "Open model…",
             Cmd::OpenMod => "Open mod folder…",
             Cmd::FindModel => "Find a model",
@@ -178,6 +182,7 @@ impl Cmd {
     /// names are short.
     fn also(self) -> &'static str {
         match self {
+            Cmd::NewMod => "create make start an empty mod of my own",
             Cmd::LiveryWizard => "repaint copy a vehicle from the base game new livery",
             Cmd::Decals => {
                 "put images on the model nameplate plaque badge insignia raised letters text"
@@ -229,6 +234,7 @@ impl Cmd {
     pub fn about(self) -> &'static str {
         match self {
             Cmd::CommandMenu => "Type part of a command's name to find it and run it.",
+            Cmd::NewMod => "Start an empty mod of your own, to fill with the other tools.",
             Cmd::OpenModel => "Open an .mdl file, and the mod it belongs to.",
             Cmd::OpenMod => "Open a whole mod and list its models.",
             Cmd::FindModel => "Search the models of the open mod by name.",
@@ -312,6 +318,7 @@ impl Cmd {
             Cmd::ExportMod => ToolIcon::Export,
             Cmd::Settings => ToolIcon::Sliders,
             Cmd::CommandMenu => ToolIcon::Prompt,
+            Cmd::NewMod => ToolIcon::NewFolder,
             Cmd::OpenModel => ToolIcon::Cube,
             Cmd::OpenMod => ToolIcon::Folder,
             Cmd::FindModel => ToolIcon::Magnifier,
@@ -333,7 +340,13 @@ impl Cmd {
 
     /// The File menu, group by group. Recent files go after the second.
     pub const FILE: &'static [&'static [Cmd]] = &[
-        &[Cmd::OpenModel, Cmd::OpenMod, Cmd::FindModel, Cmd::ModHub],
+        &[
+            Cmd::NewMod,
+            Cmd::OpenModel,
+            Cmd::OpenMod,
+            Cmd::FindModel,
+            Cmd::ModHub,
+        ],
         &[Cmd::PortMod, Cmd::ImportFbx, Cmd::CopyFile, Cmd::RenameFile],
     ];
 
@@ -404,6 +417,7 @@ impl Cmd {
     pub fn default_shortcut(self) -> &'static str {
         match self {
             Cmd::CommandMenu => "Ctrl+K",
+            Cmd::NewMod => "Ctrl+N",
             Cmd::OpenModel => "Ctrl+O",
             Cmd::OpenMod => "Ctrl+Shift+O",
             Cmd::FindModel => "Ctrl+F",

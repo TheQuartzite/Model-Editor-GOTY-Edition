@@ -24,6 +24,7 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 
 use crate::{memory, surroundings, theme};
+use tpf3_formats::budget::{self, LodCost};
 use tpf3_formats::lights::{Aim, Shown, ShownFace};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::Mtl;
@@ -114,6 +115,7 @@ struct Loaded {
     triangles: usize,
     parts: usize,
     size: [f32; 3],
+    costs: Vec<LodCost>,
     problems: Vec<String>,
     watched: Vec<(PathBuf, Option<std::time::SystemTime>)>,
 }
@@ -302,6 +304,26 @@ enum WellHandle {
     Move([f64; 2]),
     /// One edge: 0 to 3 for -x, +x, -y, +y.
     Edge(usize),
+}
+
+/// Draw calls and triangles of every LOD, and what they mean.
+fn costs_table(ui: &mut egui::Ui, costs: &[LodCost]) {
+    egui::Grid::new("lod-costs").num_columns(3).show(ui, |ui| {
+        for head in ["", "Draw calls", "Triangles"] {
+            ui.strong(head);
+        }
+        ui.end_row();
+        for (i, c) in costs.iter().enumerate() {
+            ui.label(format!("LOD {i}"));
+            ui.label(budget::thousands(c.draw_calls));
+            let missing = if c.unread > 0 { " or more" } else { "" };
+            ui.label(format!("{}{missing}", budget::thousands(c.triangles)));
+            ui.end_row();
+        }
+    });
+    ui.add_space(4.0);
+    ui.set_max_width(320.0);
+    ui.label("Every different pair of mesh part and material is one draw call. Skinned meshes and sorted materials take one for each copy. The wiki allows many in LOD 0, and wants about 1 in the last LOD.");
 }
 
 /// The plate in the preview's corner: the open model and how its mod validated.
@@ -1275,6 +1297,7 @@ impl Viewport {
                     triangles: sc.triangles,
                     parts: sc.parts.len(),
                     size: [0, 1, 2].map(|k| sc.bb_max[k] - sc.bb_min[k]),
+                    costs: sc.costs.clone(),
                     problems: sc.problems.clone(),
                     watched: sc.watched.clone(),
                 });
@@ -2376,6 +2399,18 @@ if theme::button(ui, "Frame")
             .color(theme::p().text_dim)
             .small(),
         );
+        if !l.costs.is_empty() {
+            let each: Vec<String> = (l.costs.iter())
+                .map(|c| budget::thousands(c.draw_calls))
+                .collect();
+            let text = match each.len() {
+                1 => budget::draw_calls(l.costs[0].draw_calls),
+                n => format!("Draw calls, LOD 0 to {}: {}", n - 1, each.join(" · ")),
+            };
+            child
+                .label(RichText::new(text).color(theme::p().text_dim).small())
+                .on_hover_ui(|ui| costs_table(ui, &l.costs));
+        }
         if l.problems.is_empty() {
             return;
         }

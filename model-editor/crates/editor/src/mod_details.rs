@@ -7,6 +7,7 @@ use eframe::egui::{self, RichText};
 use tpf3_formats::fileops::Done;
 use tpf3_formats::moddetails::{self, Creator, Details, Texts};
 use tpf3_formats::modjson::{MAX_NAME_LEN, MAX_SUMMARY_LEN};
+use tpf3_formats::publish::{is_tag, MAX_TAGS, TAGS};
 use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
@@ -111,6 +112,8 @@ impl ModDetailsWindow {
                         self.texts(ui);
                         ui.add_space(8.0);
                         self.creators(ui);
+                        ui.add_space(8.0);
+                        self.tags(ui);
                     });
                 ui.add_space(8.0);
                 if let Some(e) = &self.error {
@@ -222,6 +225,45 @@ if theme::button(ui, "Discard changes").clicked() {
                 .small()
                 .color(theme::p().muted),
             );
+        }
+    }
+
+    /// What the Mod Hub lists the mod under.
+    fn tags(&mut self, ui: &mut egui::Ui) {
+        let tags = &mut self.edit.tags;
+        theme::section_label(ui, &format!("Mod Hub tags ({}/{MAX_TAGS})", tags.len()));
+        let mut remove = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, t) in tags.iter().enumerate() {
+                if theme::small_button(ui, format!("{t}  ×"))
+                    .on_hover_text("Take this tag off")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+            }
+            for (group, list) in TAGS {
+                let left: Vec<&str> = (list.iter().copied())
+                    .filter(|t| !tags.iter().any(|x| x == t))
+                    .collect();
+                if let Some(i) = theme::pick_list(ui, group, &left, None) {
+                    tags.push(left[i].to_string());
+                }
+            }
+        });
+        if let Some(i) = remove {
+            tags.remove(i);
+        }
+        let unknown: Vec<&str> = (tags.iter().map(String::as_str))
+            .filter(|t| !is_tag(t))
+            .collect();
+        if !unknown.is_empty() {
+            ui.colored_label(
+                theme::p().warn,
+                format!("The Mod Hub doesn't know: {}", unknown.join(", ")),
+            );
+        } else if tags.len() > MAX_TAGS {
+            ui.weak(format!("The TPF3 wiki recommends {MAX_TAGS} at most."));
         }
     }
 

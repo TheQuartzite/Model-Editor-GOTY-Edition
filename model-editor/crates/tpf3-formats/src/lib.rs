@@ -39,6 +39,8 @@
 //! - [`splice`]: cutting a piece out of a model with a box, and pasting it elsewhere.
 //! - [`sync`]: keeping your staging area and the game's the same, file by file.
 //! - [`tilt`]: making a train body lean into curves, and taking that out again.
+//! - [`budget`]: draw calls and triangles of each LOD.
+//! - [`publish`]: what Mod.io and the consoles will probably object to.
 //! - [`validate`]: checks a whole mod and lists every problem at once.
 //! - [`write`]: safe saving (preview, no silent overwrites, backups, protected folders).
 //! - [`scene`], [`texture`]: assemble a whole model with its textures for the 3D preview.
@@ -49,6 +51,7 @@ pub mod archive;
 pub mod asset_lights;
 pub mod asset_menu;
 pub mod audio;
+pub mod budget;
 pub mod decal;
 pub mod deps;
 pub mod export;
@@ -79,6 +82,7 @@ pub mod path;
 pub mod places;
 #[cfg(feature = "port")]
 pub mod port;
+pub mod publish;
 pub mod repair;
 pub mod ride;
 pub mod rise;

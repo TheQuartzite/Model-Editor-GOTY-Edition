@@ -52,6 +52,8 @@ impl Creator {
 pub struct Details {
     pub texts: Texts,
     pub creators: Vec<Creator>,
+    /// The Mod Hub's categories it is listed in. See [`crate::publish::TAGS`].
+    pub tags: Vec<String>,
     /// Language code (e.g. `de`) → the texts players with that language see.
     pub translations: Vec<(String, Texts)>,
     /// `description.html`, if the mod has one. The game then ignores `description`.
@@ -147,9 +149,15 @@ pub fn load(root: &Path) -> Result<Details, String> {
         .flatten()
         .filter_map(|(lang, v)| Some((lang.clone(), texts_of(v.as_object()?))))
         .collect();
+    let tags = (info.get("tags").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().map(str::to_string))
+        .collect();
     Ok(Details {
         texts: texts_of(&info),
         creators,
+        tags,
         translations,
         html: read_optional(&html_path(root))?,
     })
@@ -175,6 +183,10 @@ pub fn plan(root: &Path, old: &Details, new: &Details) -> Result<Vec<FileChange>
             .map(Creator::to_value)
             .collect();
         info.insert("authors".into(), Value::Array(list));
+    }
+    if old.tags != new.tags {
+        let list = new.tags.iter().cloned().map(Value::String).collect();
+        info.insert("tags".into(), Value::Array(list));
     }
     for (lang, texts) in &new.translations {
         let Some((_, was)) = old.translations.iter().find(|(l, _)| l == lang) else {
@@ -260,10 +272,13 @@ mod tests {
         new.texts.name = "Class 99 MSR".into();
         new.creators.push(Creator::new("Quarter", "CREATOR"));
         new.creators.push(Creator::new("  ", "CREATOR"));
+        assert_eq!(old.tags, ["Train"]);
+        new.tags = vec!["Locomotive".into()];
         let c = plan(d.path(), &old, &new).unwrap();
         assert_eq!(c.len(), 1);
         let want = INFO
             .replace("\"Class 99\"", "\"Class 99 MSR\"")
+            .replace("\"Train\"", "\"Locomotive\"")
             .replace(
                 "\n\t\t}\n\t],\n\t\"tags\"",
                 "\n\t\t},\n\t\t{\n\t\t\t\"name\": \"Quarter\",\n\t\t\t\"role\": \"CREATOR\"\n\t\t}\n\t],\n\t\"tags\"",

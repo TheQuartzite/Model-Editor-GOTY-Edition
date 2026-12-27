@@ -2,6 +2,7 @@
 //! and the tools' own panels.
 
 use eframe::egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui};
+use tpf3_formats::publish::Audience;
 
 use crate::theme;
 
@@ -492,6 +493,25 @@ pub fn form_row<R>(ui: &mut Ui, name: &str, hint: &str, add: impl FnOnce(&mut Ui
         add(ui)
     })
     .inner
+}
+
+/// The row that asks who a new mod is meant for.
+pub fn meant_for_row(ui: &mut Ui, choice: &mut Option<Audience>, usual: Audience) {
+    form_row(ui, "Meant for", MEANT_FOR, |ui| {
+        let w = ui.available_width();
+        if let Some(a) = meant_for_box(ui, w, choice.unwrap_or(usual)) {
+            *choice = Some(a);
+        }
+    });
+}
+
+pub const MEANT_FOR: &str = "Decides whether Validate also notes what Mod.io or the consoles will probably object to. It never stops you from saving or exporting.";
+
+/// The drop-down alone. Returns a new choice.
+pub fn meant_for_box(ui: &mut Ui, width: f32, now: Audience) -> Option<Audience> {
+    let labels = Audience::ALL.map(Audience::label);
+    let at = Audience::ALL.iter().position(|a| *a == now);
+    theme::dropdown(ui, "meant-for", width, &labels, at, "").map(|i| Audience::ALL[i])
 }
 
 /// Number boxes of equal width across the rest of a [`form_row`]. Each is what

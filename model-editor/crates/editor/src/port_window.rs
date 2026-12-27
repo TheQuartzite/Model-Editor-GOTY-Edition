@@ -14,11 +14,12 @@ use tpf3_formats::names::is_valid_mod_id;
 use tpf3_formats::port::look::{key, OldMod, SoundPlan};
 use tpf3_formats::port::sounds::{Installed, OLD_SETS};
 use tpf3_formats::port::{self, Fix, Options, Report};
+use tpf3_formats::publish::Audience;
 
 use crate::commands::Cmd;
 use crate::config::Config;
 use crate::theme;
-use crate::tool_icons::form_row;
+use crate::tool_icons::{form_row, meant_for_row};
 
 pub enum PortEvent {
     None,
@@ -83,6 +84,7 @@ pub struct PortWindow {
     porting: Option<Job<Report>>,
     report: Option<Report>,
     error: Option<String>,
+    pub meant_for: Option<Audience>,
 }
 
 impl PortWindow {
@@ -384,6 +386,7 @@ impl PortWindow {
                             );
                         },
                     );
+                    meant_for_row(ui, &mut self.meant_for, cfg.meant_for_new);
                     if let Some(t) = &to {
                         let text = t.display().to_string();
                         ui.add(

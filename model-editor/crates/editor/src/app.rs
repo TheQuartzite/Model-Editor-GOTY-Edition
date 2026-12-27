@@ -11,8 +11,9 @@ use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::{friendly_map_name, Mtl};
 use tpf3_formats::path::{ResPath, Resolved, Scope};
+use tpf3_formats::publish::Audience;
 use tpf3_formats::repair::Repair;
-use tpf3_formats::validate::{validate, Report, Severity};
+use tpf3_formats::validate::{validate_for, About, IssueKind, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
 use crate::asset_menus::{self, AssetMenusWindow, MenuEvent};
@@ -42,7 +43,7 @@ use crate::staging_window::{StagingEvent, StagingWindow};
 use crate::tex_browser::{self, BrowserEvent, TexBrowser};
 use crate::theme;
 use crate::tilt_window::{TiltEvent, TiltWindow};
-use crate::tool_icons::{menu_entry, ToolIcon};
+use crate::tool_icons::{meant_for_box, menu_entry, ToolIcon, MEANT_FOR};
 use crate::unit_panel::{self, UnitEditor, UnitEvent};
 use crate::viewport::{Highlight, NamePlate, Viewport};
 use crate::welcome::{self, FirstStart};
@@ -177,6 +178,8 @@ pub struct App {
     /// Bumped on every validation, so the problems panel can animate a re-run.
     validated_at: u64,
     show_problems: bool,
+    /// The only kind of problem listed, chosen by its count above the list.
+    problem_filter: Option<IssueKind>,
     palette: Option<Palette>,
     settings_open: bool,
     settings_text: Option<SettingsForm>,
@@ -284,6 +287,16 @@ impl TopBar {
     fn fitting(room: f32, width: impl Fn(&TopBar) -> f32) -> TopBar {
         let fits = Self::STEPS.into_iter().find(|b| width(b) <= room);
         fits.unwrap_or(Self::STEPS[Self::STEPS.len() - 1])
+    }
+}
+
+/// The colour of notes about `about` in the Problems list.
+fn about_colour(about: About) -> Color32 {
+    let c = theme::p();
+    match about {
+        About::Game => c.info,
+        About::ModIo | About::Consoles => c.accent,
+        About::Speed => c.text_dim,
     }
 }
 
@@ -402,6 +415,7 @@ impl App {
             view: PanelView::Mods,
             validated_at: 0,
             show_problems: true,
+            problem_filter: None,
             palette: None,
             settings_open: false,
             settings_text: None,
@@ -733,6 +747,7 @@ impl App {
         crashlog::action(format!("open {}", path.display()));
         if path.is_dir() {
             self.mod_root = Some(path.to_path_buf());
+            self.problem_filter = None;
             self.model = None;
             self.viewport.clear();
             self.refresh_workspace();
@@ -764,6 +779,9 @@ impl App {
             }
             self.open_sound_sets(Some(path));
             return;
+        }
+        if self.mod_root != mod_root {
+            self.problem_filter = None;
         }
         self.mod_root = mod_root.clone();
         self.refresh_workspace();
@@ -821,6 +839,15 @@ impl App {
         self.start_validate(true);
     }
 
+    /// Who the open mod is meant for. Nothing can be done about a mod that can't be
+    /// written to, so that one gets no notes.
+    fn audience(&self) -> Audience {
+        match &self.mod_root {
+            Some(r) if self.mod_locked().is_none() => self.cfg.audience(r),
+            _ => Audience::JustMe,
+        }
+    }
+
     fn start_validate(&mut self, announce: bool) {
         if self.mod_root.is_none() {
             self.status =
@@ -831,14 +858,15 @@ impl App {
             crashlog::action(format!("validate {}", root.display()));
         }
         let ws = self.ws.clone();
+        let audience = self.audience();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("validate".into())
             .spawn(move || {
                 let t = std::time::Instant::now();
-                if let Ok(r) =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(&ws)))
-                {
+                if let Ok(r) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    validate_for(&ws, audience)
+                })) {
                     crashlog::action(format!("validated in {} ms", t.elapsed().as_millis()));
                     let _ = tx.send(r);
                 } else {
@@ -875,8 +903,15 @@ impl App {
                         "Validated: {} error(s), {} warning(s), {} note(s)",
                         r.count(Severity::Error),
                         r.count(Severity::Warning),
-                        r.count(Severity::Info)
+                        r.notes(About::Game)
                     );
+                    let upload = r.notes(About::ModIo) + r.notes(About::Consoles);
+                    if upload > 0 {
+                        self.status += &format!(
+                            ". Mod.io will probably complain about {upload} thing{}",
+                            if upload == 1 { "" } else { "s" }
+                        );
+                    }
                 }
                 self.report = Some(r);
                 self.validated_at += 1;
@@ -1254,6 +1289,8 @@ if theme::button(ui, "Report it…").clicked() {
         }
         let mut open_file = None;
         let mut repair = None;
+        let mut audience = None;
+        let may_choose = self.mod_locked().is_none();
         let may_repair = self.repairing.is_none() && self.mod_locked().is_none();
         let panel = egui::Panel::bottom("problems")
             .resizable(true)
@@ -1273,29 +1310,66 @@ if theme::button(ui, "Report it…").clicked() {
                     if let Some(r) = &self.report {
                         let c = theme::p();
                         let done = self.validated_at;
-                        let chip =
-                            |ui: &mut egui::Ui, n: usize, one: &str, many: &str, col: Color32| {
-                                let text = format!("{n} {}", if n == 1 { one } else { many });
-                                if n == 0 {
+                        // Those of the chosen kind may all have been put right.
+                        self.problem_filter =
+                            (self.problem_filter).filter(|k| r.issues.iter().any(|i| i.kind() == *k));
+                        let shown = self.problem_filter;
+                        let mut picked = None;
+                        for (kind, one, many, col, hint) in [
+                            (IssueKind::Error, "error", "errors", c.err, ""),
+                            (IssueKind::Warning, "warning", "warnings", c.warn, ""),
+                            (IssueKind::Note(About::Game), "note", "notes", c.info, ""),
+                            (IssueKind::Note(About::ModIo), "for Mod.io", "for Mod.io", about_colour(About::ModIo), "Mod.io will probably complain about these when you upload the mod. In your own game it works as it is."),
+                            (IssueKind::Note(About::Consoles), "for consoles", "for consoles", about_colour(About::Consoles), "Only the versions for PlayStation and Xbox will probably be refused for these."),
+                            (IssueKind::Note(About::Speed), "for speed", "for speed", about_colour(About::Speed), "These models take the game longer to draw than the TPF3 wiki recommends."),
+                        ] {
+                            let n = r.issues.iter().filter(|i| i.kind() == kind).count();
+                            let text = format!("{n} {}", if n == 1 { one } else { many });
+                            if n == 0 {
+                                // The first three always say that there are none.
+                                if hint.is_empty() {
                                     theme::pill(ui, text, c.muted, c.raised);
-                                } else {
-                                    let r = theme::pill(ui, text, col, col.gamma_multiply(0.16));
-                                    theme::stamp(ui, one, done, r.rect, col);
                                 }
-                            };
-                        chip(ui, r.count(Severity::Error), "error", "errors", c.err);
-                        chip(
-                            ui,
-                            r.count(Severity::Warning),
-                            "warning",
-                            "warnings",
-                            c.warn,
-                        );
-                        chip(ui, r.count(Severity::Info), "note", "notes", c.info);
+                                continue;
+                            }
+                            let chosen = shown == Some(kind);
+                            let chip =
+                                theme::pill_choice(ui, &text, col, chosen, shown.is_some() && !chosen);
+                            theme::stamp(ui, one, done, chip.rect, col);
+                            let chip = chip.on_hover_ui(|ui| {
+                                ui.set_max_width(320.0);
+                                if !hint.is_empty() {
+                                    ui.label(hint);
+                                }
+                                ui.weak(if chosen {
+                                    "Click to list everything again."
+                                } else {
+                                    "Click to list only these."
+                                });
+                            });
+                            if chip.clicked() {
+                                picked = Some((!chosen).then_some(kind));
+                            }
+                        }
+                        if let Some(kind) = picked {
+                            self.problem_filter = kind;
+                        }
+                    }
+                    if let Some(root) = self.mod_root.clone().filter(|_| may_choose) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let now = self.cfg.audience(&root);
+                            if let Some(a) = meant_for_box(ui, 190.0, now) {
+                                audience = Some((root, a));
+                            }
+                            ui.weak("Meant for").on_hover_text(MEANT_FOR);
+                        });
                     }
                 });
                 ui.add_space(4.0);
+                let filter = self.problem_filter;
+                // Each kind keeps its own place in the list.
                 egui::ScrollArea::vertical()
+                    .id_salt(("problems", filter))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let Some(r) = &self.report else {
@@ -1306,12 +1380,13 @@ if theme::button(ui, "Report it…").clicked() {
                             ui.colored_label(theme::p().ok, "No problems found.");
                         }
                         let at = self.validated_at;
-                        theme::visible_uneven_rows(ui, "problems", at, r.issues.len(), |ui, i| {
-                            let i = &r.issues[i];
+                        let shown = r.of_kind(filter);
+                        theme::visible_uneven_rows(ui, "problems", at, shown.len(), |ui, i| {
+                            let i = &r.issues[shown[i]];
                             let (label, col) = match i.severity {
                                 Severity::Error => ("ERROR", theme::p().err),
                                 Severity::Warning => ("WARN ", theme::p().warn),
-                                Severity::Info => ("NOTE ", theme::p().info),
+                                Severity::Info => (i.about.tag(), about_colour(i.about)),
                             };
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(label).color(col).monospace());
@@ -1347,6 +1422,11 @@ if theme::button(ui, "Report it…").clicked() {
         }
         if let Some(how) = repair {
             self.repair(how);
+        }
+        if let Some((root, a)) = audience {
+            self.cfg.set_audience(&root, a);
+            self.save_config();
+            self.validate();
         }
     }
 
@@ -3299,6 +3379,11 @@ if theme::button(ui, "Report it…").clicked() {
             PortEvent::None => {}
             PortEvent::Close => return,
             PortEvent::Ported(first) => {
+                if let Some(root) = tpf3_formats::scene::mod_root_of(&first) {
+                    let a = w.meant_for.unwrap_or(self.cfg.meant_for_new);
+                    self.cfg.set_audience(&root, a);
+                    self.save_config();
+                }
                 open(self, &first);
             }
             PortEvent::Fix(first, tool) => {
@@ -3533,6 +3618,10 @@ if theme::button(ui, "Report it…").clicked() {
                     self.cfg.author = w.author.clone();
                     self.save_config();
                 }
+                if let Some(a) = w.meant_for {
+                    self.cfg.set_audience(&w.mod_root, a);
+                    self.save_config();
+                }
                 self.open_path(&w.model);
                 self.status = format!("Livery written to {}", w.mod_root.display());
                 for n in &w.notes {
@@ -3634,6 +3723,7 @@ if theme::button(ui, "Report it…").clicked() {
             gen: self.ws_gen,
             host,
             author: &self.cfg.author,
+            meant_for: self.cfg.meant_for_new,
             mods_dir: crate::wizard::mod_parents(&self.cfg)
                 .into_iter()
                 .next()
@@ -3646,6 +3736,9 @@ if theme::button(ui, "Report it…").clicked() {
             FbxEvent::None => {}
             FbxEvent::Close => self.close_fbx(),
             FbxEvent::NewMod(root) => {
+                let a = w.meant_for.unwrap_or(self.cfg.meant_for_new);
+                self.cfg.set_audience(&root, a);
+                self.save_config();
                 self.open_path(&root);
                 self.status = format!("Made the mod {}", root.display());
             }
@@ -5246,6 +5339,8 @@ impl App {
         let Some(w) = self.deps.as_mut() else {
             return;
         };
+        w.upload_notes =
+            (self.report.as_ref()).map_or(0, |r| r.notes(About::ModIo) + r.notes(About::Consoles));
         // Follow the mod that's open.
         if w_root_changed(w, &self.ws) {
             w.rescan(&self.ws, &self.cfg);
@@ -5325,6 +5420,8 @@ impl App {
                 // looks for mods there. Remember the original too, so an export
                 // can leave out what the copy still shares with it.
                 self.cfg.copied_from.insert(dest.clone(), source);
+                let a = h.meant_for.unwrap_or(self.cfg.meant_for_new);
+                self.cfg.set_audience(&dest, a);
                 self.save_config();
                 if let Some(parent) = dest.parent() {
                     self.cfg.port_dir = Some(parent.to_path_buf());

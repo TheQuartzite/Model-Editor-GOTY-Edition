@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tpf3_formats::publish::Audience;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,6 +33,10 @@ pub struct Config {
     pub game_staging_dir: Option<PathBuf>,
     /// Where exported mods go, e.g. the staging area.
     pub export_dir: Option<PathBuf>,
+    /// Mod folder → who the mod is meant for, once chosen.
+    pub meant_for: BTreeMap<PathBuf, Audience>,
+    /// What was chosen last, for mods without a choice of their own.
+    pub meant_for_new: Audience,
     /// Your name, credited as creator in new mods.
     pub author: String,
     /// Command that opens a texture in the art app; the file path is added at the end.
@@ -236,6 +241,17 @@ impl Config {
         if let Some(i) = i {
             self.staging_dir = Some(self.mods_dirs.remove(i));
         }
+    }
+
+    /// Who the mod in `root` is meant for.
+    pub fn audience(&self, root: &Path) -> Audience {
+        (self.meant_for.get(root).copied()).unwrap_or(self.meant_for_new)
+    }
+
+    /// Remember who the mod in `root` is meant for, and suggest it for the next one.
+    pub fn set_audience(&mut self, root: &Path, to: Audience) {
+        self.meant_for.insert(root.to_path_buf(), to);
+        self.meant_for_new = to;
     }
 
     pub fn protected_dirs(&self) -> Vec<PathBuf> {

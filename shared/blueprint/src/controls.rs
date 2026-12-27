@@ -508,6 +508,38 @@ pub fn segments(
     picked
 }
 
+/// A count chip that picks what a list shows: filled with `col` while it is the
+/// choice, and `dim` while another one is.
+pub fn pill_choice(ui: &mut Ui, text: &str, col: Color32, chosen: bool, dim: bool) -> Response {
+    let font = egui::FontId::proportional(12.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    // As tall as a `pill` in the same row.
+    let tall = galley.size().y.max(ui.spacing().interact_size.y);
+    let size = vec2(galley.size().x + 14.0, tall);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, text));
+    if ui.is_rect_visible(rect) {
+        let hot = resp.hovered() || resp.has_focus();
+        let (fg, bg) = match (chosen, hot) {
+            (true, _) => (p().chrome, col),
+            (false, true) => (col, col.gamma_multiply(0.32)),
+            (false, false) if dim => (col.gamma_multiply(0.6), col.gamma_multiply(0.08)),
+            (false, false) => (col, col.gamma_multiply(0.16)),
+        };
+        ui.painter().rect_filled(rect, CORNER, bg);
+        if hot {
+            let edge = Stroke::new(1.0, if chosen { p().text } else { col });
+            ui.painter()
+                .rect_stroke(rect, CORNER, edge, egui::StrokeKind::Inside);
+        }
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2.0, galley, fg);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// A row of a list in a panel: `text` on the left, `side` muted on the right,
 /// lit while it is the choice.
 pub fn noted_row(ui: &mut Ui, text: &str, side: &str, chosen: bool) -> Response {

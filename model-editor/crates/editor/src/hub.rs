@@ -8,10 +8,12 @@ use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui::{self, Color32, RichText};
 use tpf3_formats::modio::{self, HubMod, PortOptions, PortPlan};
+use tpf3_formats::publish::Audience;
 
 use crate::commands::fuzzy_score;
 use crate::config::Config;
 use crate::theme;
+use crate::tool_icons::{meant_for_box, MEANT_FOR};
 
 pub enum HubEvent {
     None,
@@ -32,6 +34,7 @@ pub struct HubWindow {
     selected: Option<usize>,
     dest: String,
     new_id: String,
+    pub meant_for: Option<Audience>,
     plan: Option<Result<PortPlan, String>>,
     /// The copy running in the background.
     job: Option<Receiver<Result<(PathBuf, PathBuf), String>>>,
@@ -87,6 +90,7 @@ impl HubWindow {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             new_id: String::new(),
+            meant_for: None,
             plan: None,
             job: None,
             shown: None,
@@ -203,7 +207,7 @@ impl HubWindow {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            if let Some(e) = self.details(ui) {
+                            if let Some(e) = self.details(ui, cfg) {
                                 event = e;
                             }
                         });
@@ -287,7 +291,7 @@ impl HubWindow {
         }
     }
 
-    fn details(&mut self, ui: &mut egui::Ui) -> Option<HubEvent> {
+    fn details(&mut self, ui: &mut egui::Ui, cfg: &Config) -> Option<HubEvent> {
         let Some(m) = self.current().cloned() else {
             ui.weak("Pick a mod on the left.");
             return None;
@@ -383,6 +387,12 @@ impl HubWindow {
                     changed = true;
                 }
             });
+            ui.end_row();
+            ui.label("Meant for").on_hover_text(MEANT_FOR);
+            let now = self.meant_for.unwrap_or(cfg.meant_for_new);
+            if let Some(a) = meant_for_box(ui, 200.0, now) {
+                self.meant_for = Some(a);
+            }
             ui.end_row();
         });
         if self.dest.trim().is_empty() {

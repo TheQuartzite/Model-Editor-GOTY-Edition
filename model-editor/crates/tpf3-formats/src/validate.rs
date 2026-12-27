@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::budget;
 use crate::lua::{line_col, ParseError, Span};
 use crate::mdl::Mdl;
 use crate::modjson::{check_mod_info, check_mod_json, SEVERITY_KEYS};
@@ -15,6 +16,7 @@ use crate::msh;
 use crate::mtl::Mtl;
 use crate::names::content_path_problems;
 use crate::path::{ResPath, Resolved, Scope};
+use crate::publish::{self, Audience};
 use crate::repair::{self, Repair};
 use crate::texture::levels_for;
 use crate::workspace::{Location, Workspace};
@@ -39,9 +41,35 @@ impl fmt::Display for Severity {
     }
 }
 
+/// Whom an issue concerns. Those that aren't about the game are always notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum About {
+    /// Mod.io will probably complain on upload.
+    ModIo,
+    /// Only the consoles will.
+    Consoles,
+    /// It works, but takes the game longer to draw than it needs to.
+    Speed,
+    /// The mod itself, wherever it is used.
+    Game,
+}
+
+impl About {
+    /// How Problems marks it.
+    pub fn tag(self) -> &'static str {
+        match self {
+            About::Game => "NOTE",
+            About::ModIo => "MOD.IO",
+            About::Consoles => "CONSOLE",
+            About::Speed => "SPEED",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
     pub severity: Severity,
+    pub about: About,
     /// Path relative to the mod folder, e.g. `content/vehicle/x/x.mdl`.
     pub file: Option<String>,
     pub line: Option<usize>,
@@ -50,6 +78,24 @@ pub struct Issue {
     pub hint: Option<String>,
     /// The editor can put it right.
     pub repair: Option<Repair>,
+}
+
+/// A kind of issue that can be picked out of a report on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IssueKind {
+    Error,
+    Warning,
+    Note(About),
+}
+
+impl Issue {
+    pub fn kind(&self) -> IssueKind {
+        match self.severity {
+            Severity::Error => IssueKind::Error,
+            Severity::Warning => IssueKind::Warning,
+            Severity::Info => IssueKind::Note(self.about),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -64,6 +110,20 @@ impl Report {
     pub fn count(&self, s: Severity) -> usize {
         self.issues.iter().filter(|i| i.severity == s).count()
     }
+    /// Notes that concern `about`.
+    pub fn notes(&self, about: About) -> usize {
+        self.issues
+            .iter()
+            .filter(|i| i.severity == Severity::Info && i.about == about)
+            .count()
+    }
+    /// The places in `issues` of one kind, or of all of them.
+    pub fn of_kind(&self, kind: Option<IssueKind>) -> Vec<usize> {
+        let wanted = |i: &Issue| kind.is_none_or(|k| i.kind() == k);
+        (0..self.issues.len())
+            .filter(|&n| wanted(&self.issues[n]))
+            .collect()
+    }
     pub fn has_errors(&self) -> bool {
         self.count(Severity::Error) > 0
     }
@@ -71,6 +131,13 @@ impl Report {
     fn repairable(&mut self, how: Repair) {
         if let Some(i) = self.issues.last_mut() {
             i.repair = Some(how);
+        }
+    }
+    /// A note that isn't about the game itself.
+    fn advise(&mut self, about: About, file: Option<&str>, message: String, hint: Option<&str>) {
+        self.push(Severity::Info, file, None, message, hint);
+        if let Some(i) = self.issues.last_mut() {
+            i.about = about;
         }
     }
     fn push(
@@ -83,6 +150,7 @@ impl Report {
     ) {
         self.issues.push(Issue {
             severity,
+            about: About::Game,
             file: file.map(str::to_string),
             line,
             message: message.into(),
@@ -104,6 +172,9 @@ struct Ctx<'a> {
     unchecked: BTreeMap<String, usize>,
     /// What was looked up already: the models of a mod mostly name the same files.
     seen: RefCell<Seen>,
+    budget: RefCell<budget::Cache>,
+    /// Meshes of this mod in the last LOD of a model → that model.
+    last_lods: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Default)]
@@ -127,8 +198,14 @@ fn once<K: std::hash::Hash + Eq + Clone, V: Clone>(
     }
 }
 
-/// Validate the mod in `ws.current`.
+/// Validate the mod in `ws.current`, without a word about Mod.io.
 pub fn validate(ws: &Workspace) -> Report {
+    validate_for(ws, Audience::JustMe)
+}
+
+/// Validate the mod in `ws.current`, with notes on what whoever it is meant for
+/// will object to.
+pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
     let mut cx = Ctx {
         ws,
         report: Report::default(),
@@ -137,6 +214,8 @@ pub fn validate(ws: &Workspace) -> Report {
         undeclared: BTreeMap::new(),
         unchecked: BTreeMap::new(),
         seen: Default::default(),
+        budget: Default::default(),
+        last_lods: BTreeMap::new(),
     };
     cx.check_mod_json();
     cx.check_mod_info();
@@ -240,9 +319,10 @@ pub fn validate(ws: &Workspace) -> Report {
         );
     }
 
-    cx.report
-        .issues
-        .sort_by(|a, b| (a.severity, &a.file, a.line).cmp(&(b.severity, &b.file, b.line)));
+    cx.check_audience(audience);
+
+    let order = |i: &Issue| (i.severity, i.about, i.file.clone(), i.line);
+    cx.report.issues.sort_by_cached_key(order);
     cx.report
 }
 
@@ -592,6 +672,7 @@ impl Ctx<'_> {
         for f in crate::model_checks::check_model(&mdl, &src) {
             self.report.issues.push(Issue {
                 severity: f.severity,
+                about: About::Game,
                 file: Some(display.clone()),
                 line: f.line,
                 message: f.message,
@@ -600,9 +681,100 @@ impl Ctx<'_> {
             });
         }
         self.check_loose_parts(rel, &mdl);
+        self.check_cost(rel, &mdl);
         self.check_mesh_attributes(rel, &src, &mdl);
         self.check_animations(rel, &src, &mdl);
         self.check_sound_config(rel, &src, &mdl);
+    }
+
+    /// Draw calls, triangles and lights, by the wiki's Best Practices. A model that
+    /// only borrows its meshes, as a repaint does, is as its maker left it.
+    fn check_cost(&mut self, rel: &str, mdl: &Mdl) {
+        let content = self.ws.current.content_dir();
+        let drawn = mdl.drawn();
+        let own = |mesh: &str| {
+            self.find_quietly(rel, mesh)
+                .filter(|f| f.starts_with(&content))
+        };
+        let last = mdl.lods().len().saturating_sub(1);
+        let far: Vec<PathBuf> = (drawn.iter())
+            .filter(|d| d.lod == last)
+            .filter_map(|d| own(&d.mesh))
+            .collect();
+        if far.is_empty() && !drawn.iter().any(|d| own(&d.mesh).is_some()) {
+            return;
+        }
+        let costs = budget::costs(mdl, &mut self.budget.borrow_mut(), |p| {
+            self.find_quietly(rel, p)
+        });
+        for f in far {
+            self.last_lods.entry(f).or_insert_with(|| rel.to_string());
+        }
+        let remarks = budget::remarks(&costs, budget::long_lights(mdl));
+        if !remarks.is_empty() {
+            self.report.advise(
+                About::Speed,
+                Some(&format!("content/{rel}")),
+                remarks.join("; "),
+                None,
+            );
+        }
+    }
+
+    /// What Mod.io and the consoles will probably object to.
+    fn check_audience(&mut self, audience: Audience) {
+        if !audience.mod_io() {
+            return;
+        }
+        let wrong = self.report.count(Severity::Error);
+        if wrong > 0 {
+            let these = match wrong {
+                1 => "the error above has".to_string(),
+                n => format!("the {n} errors above have"),
+            };
+            self.report.advise(
+                About::ModIo,
+                None,
+                format!("Mod.io only takes mods that load without errors, so {these} to go first"),
+                None,
+            );
+        }
+        let told: BTreeSet<String> = (self.report.issues.iter())
+            .filter(|i| i.message.contains("byte order mark") || i.message.contains("UTF-8"))
+            .filter_map(|i| i.file.clone())
+            .collect();
+        for r in publish::check(&self.ws.current.root, &self.referenced, &told) {
+            if r.consoles_only && !audience.consoles() {
+                continue;
+            }
+            let about = if r.consoles_only {
+                About::Consoles
+            } else {
+                About::ModIo
+            };
+            self.report
+                .advise(about, r.file.as_deref(), r.message, r.hint);
+            if r.severity_missing {
+                self.report.repairable(Repair::Severity);
+            }
+        }
+        for (mesh, model) in std::mem::take(&mut self.last_lods) {
+            let blob = PathBuf::from(msh::blob_path(&mesh.to_string_lossy()));
+            let size = fs::metadata(&blob).map_or(0, |m| m.len());
+            if size <= publish::MAX_LAST_LOD_BLOB {
+                continue;
+            }
+            let name = mesh.file_name().unwrap_or_default().to_string_lossy();
+            self.report.advise(
+                About::ModIo,
+                Some(&format!("content/{model}")),
+                format!(
+                    "the mesh {name} in the farthest LOD is {} KB; the limit there is 256 KB",
+                    crate::budget::thousands(size.div_ceil(1024) as usize)
+                ),
+                Some("add a farther LOD with a simpler mesh"),
+            );
+        }
     }
 
     /// Parts that the game lets drift from the body, as they hang beside it.

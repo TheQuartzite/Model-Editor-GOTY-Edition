@@ -1297,9 +1297,10 @@ Tools menu, Ctrl+I) edits what players see of a mod, kept in `_metadata/modinfo.
 - **Description**; when the mod has a `description.html` that file is edited, since
   the game shows it instead;
 - **Creators**: add, remove and reorder them, each with a role;
-- each translation the mod already has, picked at the top.
+- each translation the mod already has, picked at the top;
+- **Mod Hub tags**: the categories the Mod Hub lists the mod under.
 
-Only the fields you change are written: tags, mod.io ids and everything else stay.
+Only the fields you change are written: mod.io ids and everything else stay.
 The old file is backed up, and **Undo** in the status bar puts it back.
 
 ![The Mod details window](docs/screenshots/mod-details.png)
@@ -1326,6 +1327,37 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - label fonts are Lato or Noto (others crash the game);
 - `mod.json` doesn't set `severityRemove` to `"None"` for a mod that adds models,
   and a texture-only mod is told about `"cosmetic": true`.
+
+### Mod.io, consoles and speed
+
+Validate also notes what Mod.io will probably object to when you upload a mod, by the
+[technical requirements](https://wiki.transportfever3.com/doku.php?id=modding:general:guidelines)
+on the TPF3 wiki. They are marked `MOD.IO` or `CONSOLE` in the Problems list, don't count as
+errors or warnings, and never stop you from saving or exporting:
+
+- the mod is over 500 MB unpacked;
+- program files, scripts such as `.bat` and `.sh`, and working files such as `.psd` and `.fbx`;
+- names with capitals or spaces, and text files that aren't UTF-8 without BOM;
+- textures that aren't `.dds`, or whose sides aren't powers of two;
+- a mesh over 256 KB in the farthest LOD;
+- no `severityRemove`, description, tags or cover, or a cover that isn't 1920 x 1080 or is over 8 MB;
+- for consoles: shaders, and scripts, as mods may not change the basic gameplay there.
+
+**Meant for**, on the right of the Problems list and wherever a new mod is made, decides
+which of them a mod gets: *Mod.io and consoles*, *Mod.io, PC only* or *Just for me*. The choice
+is kept in the editor's settings and not in the mod.
+
+Click a count above the Problems list, such as *2 for Mod.io*, to list only those, and again to
+list everything.
+
+The draw calls of every LOD stand in the corner of the 3D preview. Each different pair of a mesh
+part and a material counts once, and skinned meshes and sorted materials once for every copy. The
+wiki calls this a rough sum. Notes marked `SPEED` name models that go past what its
+[Best Practices](https://wiki.transportfever3.com/doku.php?id=modding:general:bestpractice)
+aim for, mostly in the farthest LOD. Models that only borrow their meshes, as repaints do,
+get none.
+
+`tpf3me validate <mod> --for consoles` (or `modio`) lists the same notes.
 
 The menus along the top are a short list with a panel beside it. The panel says
 what the command you point at does, and gives its shortcut:

@@ -9,6 +9,16 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.5 (2026-12-27)
+
+- **New · 3D preview · Draw calls.** Shown for every LOD in the corner of the 3D view. Point at them for the triangles of each LOD.
+- **New · Validate · Notes for Mod.io and consoles.** Lists what they will probably object to, by the TPF3 wiki's rules. They are only notes, and never stop you from saving or exporting.
+- **New · Validate · Notes for speed.** Names models whose far LODs have too many draw calls or triangles, or whose lights reach over 32 m, with what the wiki aims for.
+- **New · Validate · Meant for.** Mod.io and consoles, PC only, or just for you: decides which notes a mod gets. Choose it in the Problems list, or when you make a mod.
+- **New · Validate · List one kind.** Click a count above the Problems list, such as 2 for Mod.io, to list only those. Click it again to list everything.
+- **New · Mod details · Mod Hub tags.** Choose the categories the Mod Hub lists your mod under.
+- **Fixed · Livery Wizard · A tag the Mod Hub knows.** New liveries were tagged Repaint, which it doesn't have. They now get their vehicle's kind, such as Locomotive.
+
 ## 7.1.4 (2026-12-27)
 
 - **Fixed · Decals · No see-through rim in the game.** On bodysides of a see-through material type, soft edges showed the scenery. Open a decal with Change and save it to fix it.

@@ -245,6 +245,8 @@ pub struct Scene {
     pub bb_min: [f32; 3],
     pub bb_max: [f32; 3],
     pub triangles: usize,
+    /// What every LOD of the model takes to draw. Empty for a whole train set.
+    pub costs: Vec<crate::budget::LodCost>,
     pub problems: Vec<String>,
     /// Every node of the LOD, parents first (for animation).
     pub nodes: Vec<SceneNode>,
@@ -897,6 +899,9 @@ pub fn build_for_gpu(
         return sc;
     }
     let at = model.at.as_ref();
+    sc.costs = crate::budget::costs(mdl, &mut Default::default(), |p| {
+        find(ws, &model.file, at, p).ok()
+    });
     load_nodes(ws, model, mdl, lod, &mut sc);
     sc.overlays = read_overlays(mdl, &sc.nodes, lod);
     (sc.lights, sc.labels) = read_lights_labels(mdl, &sc.nodes);

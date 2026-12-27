@@ -229,7 +229,9 @@ impl Art {
         } else {
             (short, long)
         };
-        let mut out = resized(&self.image, w, h);
+        let mut image = self.image.clone();
+        clean_edges(&mut image);
+        let mut out = resized(&image, w, h);
         if mirror {
             image::imageops::flip_horizontal_in_place(&mut out);
         }
@@ -242,6 +244,56 @@ fn lightness(p: [u8; 4]) -> f32 {
     (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0
 }
 
+/// Give the pixels along a hard edge the colour of the picture beside them. What's
+/// stored there is often a leftover: of the background a logo was cut out from, or
+/// of rounding, which turns the colour of a nearly clear pixel into any other. The
+/// game blends those colours in and shows them as a speckled rim.
+///
+/// Soft shadows and glows stay as they are: they have no solid and clear pixels this
+/// close together.
+fn clean_edges(img: &mut RgbaImage) {
+    const REACH: i64 = 3;
+    const SOLID: u8 = 250;
+    let from = img.clone();
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        if p.0[3] == 0 || p.0[3] >= SOLID {
+            continue;
+        }
+        let mut clear = false;
+        // Distance squared, how many, and the sum of their colours.
+        let mut nearest = (i64::MAX, 0u32, [0u32; 3]);
+        for dy in -REACH..=REACH {
+            for dx in -REACH..=REACH {
+                let (i, j) = (x as i64 + dx, y as i64 + dy);
+                if i < 0 || j < 0 || i >= w || j >= h {
+                    // The margin was trimmed off here.
+                    clear = true;
+                    continue;
+                }
+                let c = from.get_pixel(i as u32, j as u32).0;
+                clear |= c[3] <= CLEAR;
+                let d = dx * dx + dy * dy;
+                if c[3] < SOLID || d > nearest.0 {
+                    continue;
+                }
+                if d < nearest.0 {
+                    nearest = (d, 0, [0; 3]);
+                }
+                nearest.1 += 1;
+                for (s, v) in nearest.2.iter_mut().zip(c) {
+                    *s += v as u32;
+                }
+            }
+        }
+        if clear && nearest.1 > 0 {
+            for (v, s) in p.0.iter_mut().zip(nearest.2) {
+                *v = ((s + nearest.1 / 2) / nearest.1) as u8;
+            }
+        }
+    }
+}
+
 /// `img` at another size, with colour weighted by alpha (or clear pixels tint the
 /// edges) and bled under the clear parts.
 fn resized(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
@@ -252,23 +304,33 @@ fn resized(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
             let p = img.get_pixel(x, y).0.map(|v| v as f32 / 255.0);
             image::Rgba([p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]])
         });
-        let small = image::imageops::resize(&pre, w, h, image::imageops::FilterType::CatmullRom);
+        let sharp = image::imageops::resize(&pre, w, h, FilterType::CatmullRom);
+        // The sharp filter also subtracts. Where little is left, dividing by it gives
+        // colours that aren't in the picture, so those come from one that only adds.
+        let soft = image::imageops::resize(&pre, w, h, FilterType::Triangle);
         RgbaImage::from_fn(w, h, |x, y| {
-            let p = small.get_pixel(x, y).0;
+            let (p, q) = (sharp.get_pixel(x, y).0, soft.get_pixel(x, y).0);
             let a = p[3].clamp(0.0, 1.0);
-            let c = |v: f32| ((v / a.max(1e-4)).clamp(0.0, 1.0) * 255.0).round() as u8;
-            image::Rgba([c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8])
+            let c = |i: usize| {
+                let (p, q) = (p[i] / p[3].max(1e-4), q[i] / q[3].max(1e-4));
+                ((q + (p - q) * a * a).clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            image::Rgba([c(0), c(1), c(2), (a * 255.0).round() as u8])
         })
     };
     bleed(&mut out);
     out
 }
 
-/// Give clear pixels the colour of their nearest visible neighbours.
+/// Give clear pixels the colour of their nearest visible neighbours. Nearly clear
+/// ones get it too: their own colour is mostly rounding.
 fn bleed(img: &mut RgbaImage) {
+    const SURE: u8 = 32;
     let (w, h) = img.dimensions();
-    let mut known: Vec<bool> = img.pixels().map(|p| p.0[3] > 0).collect();
-    let mut edge: Vec<(u32, u32)> = Vec::new();
+    // A picture that's faint all over has only those colours to go by.
+    let most = img.pixels().map(|p| p.0[3]).max().unwrap_or(0);
+    let sure = SURE.min(most).max(1);
+    let mut known: Vec<bool> = img.pixels().map(|p| p.0[3] >= sure).collect();
     let near = |x: u32, y: u32| {
         [(0i32, -1i32), (0, 1), (-1, 0), (1, 0)]
             .into_iter()
@@ -276,6 +338,7 @@ fn bleed(img: &mut RgbaImage) {
             .filter(move |(x, y)| *x >= 0 && *y >= 0 && *x < w as i32 && *y < h as i32)
             .map(|(x, y)| (x as u32, y as u32))
     };
+    let mut edge: Vec<(u32, u32)> = Vec::new();
     for y in 0..h {
         for x in 0..w {
             if known[(y * w + x) as usize] {
@@ -291,7 +354,8 @@ fn bleed(img: &mut RgbaImage) {
                 let k = (j * w + i) as usize;
                 if !known[k] {
                     known[k] = true;
-                    img.put_pixel(i, j, image::Rgba([c[0], c[1], c[2], 0]));
+                    let p = img.get_pixel_mut(i, j);
+                    *p = image::Rgba([c[0], c[1], c[2], p.0[3]]);
                     next.push((i, j));
                 }
             }
@@ -485,6 +549,60 @@ mod tests {
             let k = (t.width() as f32 / w as f32) / (t.height() as f32 / h as f32);
             assert!(k.log2().abs() <= 0.51, "{w}x{h}: {k}");
         }
+    }
+
+    #[test]
+    fn stray_colours_in_an_edge_dont_reach_the_texture() {
+        // A dark disc whose smooth edge holds bright green, as a badly cut out logo.
+        let disc = |edge: [u8; 3]| {
+            RgbaImage::from_fn(300, 300, |x, y| {
+                let d = (x as f32 - 150.0).hypot(y as f32 - 150.0);
+                let a = ((100.0 - d) / 2.0 + 0.5).clamp(0.0, 1.0);
+                let a = (a * 255.0).round() as u8;
+                let [r, g, b] = if a >= 250 { [30, 33, 36] } else { edge };
+                image::Rgba([r, g, b, a])
+            })
+        };
+        let t = Art::new(disc([90, 255, 0]))
+            .unwrap()
+            .texture(false, MAX_SIDE);
+        let mut level = t.clone();
+        for _ in 0..5 {
+            assert!(
+                level.pixels().all(|p| p.0[1] < 40),
+                "{:?}",
+                level.pixels().max_by_key(|p| p.0[1])
+            );
+            level = resized(&level, level.width() / 2, level.height() / 2);
+        }
+        // The edge is still smooth.
+        assert!(t.pixels().any(|p| (60..200).contains(&p.0[3])));
+    }
+
+    #[test]
+    fn a_soft_shadow_keeps_its_colour() {
+        // A red square on a wide, half clear black shadow.
+        let img = RgbaImage::from_fn(256, 256, |x, y| {
+            let far = (x as i32 - 128).abs().max((y as i32 - 128).abs());
+            image::Rgba(match far {
+                0..=60 => [220, 10, 10, 255],
+                61..=100 => [0, 0, 0, 110],
+                _ => [0, 0, 0, 0],
+            })
+        });
+        let t = Art::new(img.clone()).unwrap();
+        let mut cleaned = t.image.clone();
+        clean_edges(&mut cleaned);
+        assert!(cleaned == t.image);
+        let small = resized(&img, 128, 128);
+        assert_eq!(small.get_pixel(64 + 40, 64).0, [0, 0, 0, 110]);
+        // One that's faint all over keeps its own colour too.
+        let faint = resized(
+            &RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 9])),
+            4,
+            4,
+        );
+        assert!(faint.pixels().all(|p| p.0[0] > 190 && p.0[3] == 9));
     }
 
     #[test]

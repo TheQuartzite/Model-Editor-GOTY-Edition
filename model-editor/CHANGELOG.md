@@ -9,6 +9,10 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.4 (2026-12-27)
+
+- **Fixed · Decals · No speckled rim round lettering.** Stray colours in the soft edge of an image no longer show in the game. Open a decal with Change and save it again to fix it.
+
 ## 7.1.2 (2026-12-26)
 
 - **Fixed · 3D preview · Less memory after opening models.** On Linux, memory a model needed while loading goes back to the system once it is shown. Before, the app kept it.

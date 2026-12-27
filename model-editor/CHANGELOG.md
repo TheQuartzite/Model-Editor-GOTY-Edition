@@ -11,7 +11,8 @@ characters. The version at the top must be the app's own: a test checks it.
 
 ## 7.1.4 (2026-12-27)
 
-- **Fixed · Decals · No speckled rim round lettering.** Stray colours in the soft edge of an image no longer show in the game. Open a decal with Change and save it again to fix it.
+- **Fixed · Decals · No see-through rim in the game.** On bodysides of a see-through material type, soft edges showed the scenery. Open a decal with Change and save it to fix it.
+- **Changed · Decals · New test sheet.** Eight soft-edged discs, each drawn another way, to see in the game which one suits a model. It is under More.
 
 ## 7.1.2 (2026-12-26)
 

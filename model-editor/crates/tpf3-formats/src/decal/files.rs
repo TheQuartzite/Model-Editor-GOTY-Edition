@@ -264,22 +264,25 @@ pub(super) fn leaf(node_path: &str) -> &str {
     node_path.rsplit('/').next().unwrap_or(node_path)
 }
 
+/// Later than any part of a model: a high number, as other mods use up to 99.
+const LAST: u32 = 100;
+
 /// The material, laid out like the see-through ones in mods the game loads.
 /// `scaleDownAllowed` lets the game stream in smaller textures ("else the highest
 /// resolution is always used", says the wiki), which makes text soft.
+///
+/// Many vehicles have a see-through type on the bodyside too. If the decal is drawn
+/// before that, its soft edges mix with the scenery and then hide the body behind
+/// them, like a window through the train. So decals come last (`order`), are drawn
+/// with the glass (`sorted`), and don't hide what comes after them
+/// (`disableDepthAndNormalWrite`), as the game's own template for glass has it.
 pub(super) fn material_text(stem: &str, look: Look) -> String {
-    let old = look == Look::Before;
-    let filter = if old {
-        "\t\t\t\t\t\tmaxDegreeOfAnisotropy = 8,\n"
-    } else {
-        ""
-    };
     let map = |name: &str, sampler: &str, kind: &str| {
         format!(
             "\t\t\t{name} = {{\n\t\t\t\tfragmentSamplers = {{\n\t\t\t\t\t{sampler} = {{\n\
              \t\t\t\t\t\tfileName = \"tex/{stem}_{kind}.dds\",\n\t\t\t\t\t\ttype = \"TWOD\",\n\
              \t\t\t\t\t\tmagFilter = \"LINEAR\",\n\t\t\t\t\t\tminFilter = \"LINEAR_MIPMAP_LINEAR\",\n\
-             {filter}\t\t\t\t\t\tscaleDownAllowed = false,\n\
+             \t\t\t\t\t\tscaleDownAllowed = false,\n\
              \t\t\t\t\t\twrapS = \"CLAMP_TO_EDGE\",\n\t\t\t\t\t\twrapT = \"CLAMP_TO_EDGE\",\n\
              \t\t\t\t\t}},\n\t\t\t\t}},\n\t\t\t}},\n"
         )
@@ -287,48 +290,36 @@ pub(super) fn material_text(stem: &str, look: Look) -> String {
     let props = |name: &str, body: &str| {
         format!("\t\t\t{name} = {{\n\t\t\t\tfragmentProperties = {{\n\t\t\t\t\t{{ {body} }},\n\t\t\t\t}},\n\t\t\t}},\n")
     };
+    let alpha = match look {
+        Look::Normal | Look::Glass => {
+            "cutout = false, disableDepthAndNormalWrite = true, sorted = true,"
+        }
+        Look::LastNoDepth => "cutout = false, disableDepthAndNormalWrite = true, sorted = false,",
+        Look::Last | Look::Before => "cutout = false, sorted = false,",
+        Look::Cutout | Look::HardEdge => "cutout = true, sorted = false,",
+        Look::Solid => "",
+    };
     let mut params = String::new();
-    match look {
-        Look::Before | Look::Solid => {}
-        Look::Cutout => params += &props("alpha_test", "cutout = true, sorted = false,"),
-        _ => params += &props("alpha_test", "cutout = false, sorted = false,"),
+    if !alpha.is_empty() {
+        params += &props("alpha_test", alpha);
     }
-    params += &props(
-        "light_receiver",
-        if old {
-            "disableShadowMapWrite = true, lightMask = 2,"
-        } else {
-            "isLegacyMaterial = false, lightMask = 2,"
-        },
-    );
+    params += &props("light_receiver", "isLegacyMaterial = false, lightMask = 2,");
     params += &if look == Look::Solid {
         map("map_albedo", "albedoTex", "alb")
     } else {
         map("map_albedo_opacity", "albedoOpacityTex", "alb")
     };
     params += &map("map_metal_gloss_ao", "metalGlossAoTex", "mga");
-    match look {
-        Look::Before => {
-            params += &props(
-                "polygon_offset",
-                "factor = -2, forceDepthWrite = false, units = -2,",
-            )
-        }
-        Look::Forced => {
-            params += &props(
-                "polygon_offset",
-                "factor = -2, forceColorWrite = true, forceDepthWrite = true, units = -2,",
-            )
-        }
-        Look::TwoSided => params += &props("two_sided", "flipNormal = true, twoSided = true,"),
-        _ => {}
-    }
+    let order = match look {
+        Look::Before | Look::Glass | Look::Solid => 1,
+        _ => LAST,
+    };
     let kind = match look {
         Look::Solid => "PHYSICAL",
         _ => "PHYS_TRANSPARENT",
     };
     format!(
-        "function data()\nreturn {{\n\t\t__version = \"\",\n\t\torder = 1,\n\t\tparams = {{\n{params}\t\t}},\n\
+        "function data()\nreturn {{\n\t\t__version = \"\",\n\t\torder = {order},\n\t\tparams = {{\n{params}\t\t}},\n\
          \t\ttype = \"{kind}\",\n\t}}\nend\n"
     )
 }

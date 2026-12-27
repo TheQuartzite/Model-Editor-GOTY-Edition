@@ -1095,9 +1095,9 @@ impl DecalTool {
                     }
                 });
             });
-            ui.label("Start the game and note which of these it shows:");
+            ui.label("Look at them close up in the game. Note which have a clean soft edge, without the scenery behind the train in it:");
             ui.label("Over the roof: a copy of the model's biggest part. If it's missing, the game isn't reading this file.");
-            for (i, (_, _, what)) in test_sheet::TILES.iter().enumerate() {
+            for (i, (_, what)) in test_sheet::TILES.iter().enumerate() {
                 ui.label(format!("{}: {what}", i + 1));
             }
             ui.add_space(10.0);
@@ -1314,7 +1314,7 @@ impl DecalTool {
             test = ui
                 .add_enabled_ui(ready, |ui| theme::button(ui, "Save a test sheet here"))
                 .inner
-                .on_hover_text("For when decals don't show in the game. Puts eight numbered squares in this decal's place, each made another way, and a copy of the model's biggest part over the roof. The numbers the game shows tell what works. The Decals panel takes it all off again.")
+                .on_hover_text("For when decals don't show in the game, or show with a rim. Puts eight numbered discs in this decal's place, each made another way, and a copy of the model's biggest part over the roof. The numbers that look right tell what works. The Decals panel takes it all off again.")
                 .clicked();
         });
         ui.add_space(4.0);

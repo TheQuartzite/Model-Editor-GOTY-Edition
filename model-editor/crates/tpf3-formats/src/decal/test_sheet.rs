@@ -1,9 +1,11 @@
 //! A sheet of numbered test decals, for finding out in one start of the game which
 //! kind the game shows.
 //!
-//! Eight squares fill the place of the decal being placed, each with its number and
-//! made another way ([`TILES`]). A copy of one of the model's own meshes also floats
-//! over the roof: when not even that shows, the game isn't reading this `.mdl`.
+//! Eight discs with a wide soft edge fill the place of the decal being placed, each
+//! with its number and made another way ([`TILES`]). Where a way doesn't suit the
+//! model, the scenery behind the train shows in the edge, or the disc is missing.
+//! A copy of one of the model's own meshes also floats over the roof: when not even
+//! that shows, the game isn't reading this `.mdl`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -26,37 +28,34 @@ const PREFIX: &str = "decaltest_";
 /// How a decal's material is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// What decals get.
+    /// What flat decals get: drawn last, sorted with the glass, hiding nothing.
     Normal,
-    /// What decals got up to 0.5.19: drawn with a depth offset.
-    Before,
-    /// Seen from both sides, in case the triangles face the wrong way in the game.
-    TwoSided,
-    /// With a depth offset that's always drawn, like tram tracks in a street.
-    Forced,
-    /// Holes instead of see-through.
+    /// Only drawn last.
+    Last,
+    /// Drawn last and hiding nothing.
+    LastNoDepth,
+    /// Sorted with the glass and hiding nothing, as the game's own glass.
+    Glass,
+    /// Soft edges as a fine dot pattern, as mods do on bodysides.
     Cutout,
-    /// Not see-through at all.
+    /// Cut out, from a picture without soft edges.
+    HardEdge,
+    /// What decals got from 0.5.20 to 7.1.3.
+    Before,
+    /// Not see-through at all: a square. What raised plates get.
     Solid,
-    /// The bodyside's own material on the decal's mesh.
-    Borrowed,
 }
 
-/// The squares: how each is made, how far it floats off the surface (metres) and
-/// what it is, for the panel.
-pub const TILES: [(Look, f32, &str); 8] = [
-    (Look::Normal, 0.005, "the new material"),
-    (Look::Before, 0.003, "as saved by 0.5.19"),
-    (Look::Normal, 0.03, "3 cm off the surface"),
-    (Look::TwoSided, 0.03, "seen from both sides"),
-    (Look::Forced, 0.005, "always drawn"),
-    (Look::Cutout, 0.03, "cut out, not see-through"),
-    (Look::Solid, 0.03, "a solid material"),
-    (
-        Look::Borrowed,
-        0.15,
-        "a plate 15 cm off the side in the bodyside's own material, no number",
-    ),
+/// The discs: how each is made and what it is, for the panel.
+pub const TILES: [(Look, &str); 8] = [
+    (Look::Normal, "drawn last, like glass (what decals get now)"),
+    (Look::Last, "only drawn last"),
+    (Look::LastNoDepth, "drawn last, hides nothing"),
+    (Look::Glass, "like glass, in the old order"),
+    (Look::Cutout, "drawn last, edge as a dot pattern"),
+    (Look::HardEdge, "drawn last, hard edge"),
+    (Look::Before, "as saved up to 7.1.3"),
+    (Look::Solid, "a solid square, for comparison"),
 ];
 
 const COLOURS: [[u8; 3]; 8] = [
@@ -82,10 +81,16 @@ const DIGITS: [[u8; 7]; 8] = [
     [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e],
 ];
 
-/// A white digit on a coloured square.
+/// A white digit on a coloured disc, with an edge soft enough to see from afar.
 fn tile_picture(i: usize) -> RgbaImage {
     let [r, g, b] = COLOURS[i];
     RgbaImage::from_fn(256, 256, |x, y| {
+        let far = (x as f32 - 127.5).hypot(y as f32 - 127.5);
+        let mut a = ((127.0 - far) / 16.0).clamp(0.0, 1.0);
+        if TILES[i].0 == Look::HardEdge {
+            a = a.round();
+        }
+        let a = (a * 255.0).round() as u8;
         // 28 pixels a dot, in the middle.
         let (cx, cy) = (
             (x as i32 - 58).div_euclid(28),
@@ -94,7 +99,7 @@ fn tile_picture(i: usize) -> RgbaImage {
         let on = (0..5).contains(&cx)
             && (0..7).contains(&cy)
             && DIGITS[i][cy as usize] >> (4 - cx) & 1 == 1;
-        Rgba(if on { [255; 4] } else { [r, g, b, 255] })
+        Rgba(if on { [255, 255, 255, a] } else { [r, g, b, a] })
     })
 }
 
@@ -149,8 +154,7 @@ pub fn save(
             .flat_map(|s| s.meshes),
     );
 
-    let (floating, own_material) = floating_copies(ws, model, &base, &skip);
-    let own_material = own_material.ok_or("the model has no solid material to compare with")?;
+    let floating = floating_copies(ws, model, &base, &skip);
 
     // Four by two squares in the decal's place.
     let frame = &at.frames()[0];
@@ -158,7 +162,7 @@ pub fn save(
     let decals: Vec<Decal> = TILES
         .iter()
         .enumerate()
-        .map(|(i, (_, offset, _))| {
+        .map(|(i, _)| {
             let (col, row) = ((i % 4) as f32 - 1.5, 0.5 - (i / 4) as f32);
             Decal {
                 center: geom::add(
@@ -171,7 +175,6 @@ pub fn save(
                 width: side * 0.92,
                 height: side * 0.92,
                 mirror: false,
-                offset: *offset,
                 ..at.clone()
             }
         })
@@ -184,10 +187,7 @@ pub fn save(
             Item {
                 decal,
                 cover: Cover::whole(),
-                material: match TILES[i].0 {
-                    Look::Borrowed => own_material.clone(),
-                    _ => format!("mat/{stem}.mtl"),
-                },
+                material: format!("mat/{stem}.mtl"),
                 stem,
                 shapes: None,
             }
@@ -206,9 +206,6 @@ pub fn save(
     let mga = art::to_dds(&art::finish_texture(at.gloss));
     for (i, item) in items.iter().enumerate() {
         let look = TILES[i].0;
-        if look == Look::Borrowed {
-            continue;
-        }
         let mat = files::model_dir(model).join("mat");
         let mut picture = Art::new(tile_picture(i))?.texture(false, art::MAX_SIDE);
         if at.flip_v {
@@ -233,16 +230,14 @@ pub fn save(
 }
 
 /// For each LOD, a node that shows the model's biggest solid mesh once more, just
-/// over the roof (as [`files::lay`] takes them), and that mesh's material.
-#[allow(clippy::type_complexity)]
+/// over the roof (as [`files::lay`] takes them).
 fn floating_copies(
     ws: &Workspace,
     model: &ModelLocation,
     mdl: &Mdl,
     skip: &HashSet<String>,
-) -> (Vec<(usize, usize, String)>, Option<String>) {
+) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
-    let mut own = None;
     let mut lift = None;
     for lod in 0..mdl.lods().len() {
         let (tris, _) = files::surface(ws, model, mdl, lod, skip);
@@ -262,7 +257,6 @@ fn floating_copies(
             })
             .max_by_key(|n| count.get(&n.node).copied().unwrap_or(0));
         let Some(n) = best else { continue };
-        own.get_or_insert_with(|| n.materials[0].clone());
         let up = *lift.get_or_insert_with(|| height(&tris) + 0.5);
         let Some(inverse) = invert(&world_of(mdl, lod, 0)) else {
             continue;
@@ -288,7 +282,7 @@ fn floating_copies(
             ),
         ));
     }
-    (out, own)
+    out
 }
 
 fn height(tris: &[Tri]) -> f32 {

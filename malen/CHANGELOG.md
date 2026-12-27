@@ -9,7 +9,7 @@ characters. The version at the top must be the app's own: a test checks it.
 
 ## 7.1.4 (2026-12-27)
 
-- **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. The new version of Modular Creation Engine fixes the speckled rim round decals.
+- **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. The new version of Modular Creation Engine fixes the see-through rim round decals.
 
 ## 7.1.2 (2026-12-26)
 

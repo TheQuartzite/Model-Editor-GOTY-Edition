@@ -264,7 +264,7 @@ pub(super) fn leaf(node_path: &str) -> &str {
     node_path.rsplit('/').next().unwrap_or(node_path)
 }
 
-/// Later than any part of a model: a high number, as other mods use up to 99.
+/// Later than any part of the same material type: other mods go up to 99.
 const LAST: u32 = 100;
 
 /// The material, laid out like the see-through ones in mods the game loads.
@@ -273,9 +273,10 @@ const LAST: u32 = 100;
 ///
 /// Many vehicles have a see-through type on the bodyside too. If the decal is drawn
 /// before that, its soft edges mix with the scenery and then hide the body behind
-/// them, like a window through the train. So decals come last (`order`), are drawn
-/// with the glass (`sorted`), and don't hide what comes after them
-/// (`disableDepthAndNormalWrite`), as the game's own template for glass has it.
+/// them, like a window through the train. The test sheet on a Class 313 showed what
+/// helps: `sorted` draws the decal after the body, `order` alone doesn't, and with
+/// `disableDepthAndNormalWrite` alone the body covers it. The game's own template
+/// for glass sets both.
 pub(super) fn material_text(stem: &str, look: Look) -> String {
     let map = |name: &str, sampler: &str, kind: &str| {
         format!(

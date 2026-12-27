@@ -13,7 +13,7 @@ use tpf3_formats::mtl::{friendly_map_name, Mtl};
 use tpf3_formats::path::{ResPath, Resolved, Scope};
 use tpf3_formats::publish::Audience;
 use tpf3_formats::repair::Repair;
-use tpf3_formats::validate::{validate_for, About, Report, Severity};
+use tpf3_formats::validate::{validate_for, About, IssueKind, Report, Severity};
 use tpf3_formats::workspace::{Location, Workspace};
 
 use crate::asset_menus::{self, AssetMenusWindow, MenuEvent};
@@ -178,6 +178,8 @@ pub struct App {
     /// Bumped on every validation, so the problems panel can animate a re-run.
     validated_at: u64,
     show_problems: bool,
+    /// The only kind of problem listed, chosen by its count above the list.
+    problem_filter: Option<IssueKind>,
     palette: Option<Palette>,
     settings_open: bool,
     settings_text: Option<SettingsForm>,
@@ -288,7 +290,7 @@ impl TopBar {
     }
 }
 
-/// Where the Changes by tool window says a tool is.
+/// The colour of notes about `about` in the Problems list.
 fn about_colour(about: About) -> Color32 {
     let c = theme::p();
     match about {
@@ -298,6 +300,7 @@ fn about_colour(about: About) -> Color32 {
     }
 }
 
+/// Where the Changes by tool window says a tool is.
 fn place_of(tool: &str) -> Place {
     let (at, opens) = match tool {
         // Its window is the one that is open.
@@ -412,6 +415,7 @@ impl App {
             view: PanelView::Mods,
             validated_at: 0,
             show_problems: true,
+            problem_filter: None,
             palette: None,
             settings_open: false,
             settings_text: None,
@@ -743,6 +747,7 @@ impl App {
         crashlog::action(format!("open {}", path.display()));
         if path.is_dir() {
             self.mod_root = Some(path.to_path_buf());
+            self.problem_filter = None;
             self.model = None;
             self.viewport.clear();
             self.refresh_workspace();
@@ -774,6 +779,9 @@ impl App {
             }
             self.open_sound_sets(Some(path));
             return;
+        }
+        if self.mod_root != mod_root {
+            self.problem_filter = None;
         }
         self.mod_root = mod_root.clone();
         self.refresh_workspace();
@@ -1302,36 +1310,49 @@ if theme::button(ui, "Report it…").clicked() {
                     if let Some(r) = &self.report {
                         let c = theme::p();
                         let done = self.validated_at;
-                        let chip =
-                            |ui: &mut egui::Ui, n: usize, one: &str, many: &str, col: Color32| {
-                                let text = format!("{n} {}", if n == 1 { one } else { many });
-                                if n == 0 {
-                                    theme::pill(ui, text, c.muted, c.raised);
-                                } else {
-                                    let r = theme::pill(ui, text, col, col.gamma_multiply(0.16));
-                                    theme::stamp(ui, one, done, r.rect, col);
-                                }
-                            };
-                        chip(ui, r.count(Severity::Error), "error", "errors", c.err);
-                        chip(
-                            ui,
-                            r.count(Severity::Warning),
-                            "warning",
-                            "warnings",
-                            c.warn,
-                        );
-                        chip(ui, r.notes(About::Game), "note", "notes", c.info);
-                        for (about, one, many, hint) in [
-                            (About::ModIo, "for Mod.io", "for Mod.io", "Mod.io will probably complain about these when you upload the mod. In your own game it works as it is."),
-                            (About::Consoles, "for consoles", "for consoles", "Only the versions for PlayStation and Xbox will probably be refused for these."),
-                            (About::Speed, "for speed", "for speed", "These models take the game longer to draw than the TPF3 wiki recommends."),
+                        // Those of the chosen kind may all have been put right.
+                        self.problem_filter =
+                            (self.problem_filter).filter(|k| r.issues.iter().any(|i| i.kind() == *k));
+                        let shown = self.problem_filter;
+                        let mut picked = None;
+                        for (kind, one, many, col, hint) in [
+                            (IssueKind::Error, "error", "errors", c.err, ""),
+                            (IssueKind::Warning, "warning", "warnings", c.warn, ""),
+                            (IssueKind::Note(About::Game), "note", "notes", c.info, ""),
+                            (IssueKind::Note(About::ModIo), "for Mod.io", "for Mod.io", about_colour(About::ModIo), "Mod.io will probably complain about these when you upload the mod. In your own game it works as it is."),
+                            (IssueKind::Note(About::Consoles), "for consoles", "for consoles", about_colour(About::Consoles), "Only the versions for PlayStation and Xbox will probably be refused for these."),
+                            (IssueKind::Note(About::Speed), "for speed", "for speed", about_colour(About::Speed), "These models take the game longer to draw than the TPF3 wiki recommends."),
                         ] {
-                            let n = r.notes(about);
-                            if n > 0 {
-                                ui.scope(|ui| chip(ui, n, one, many, about_colour(about)))
-                                    .response
-                                    .on_hover_text(hint);
+                            let n = r.issues.iter().filter(|i| i.kind() == kind).count();
+                            let text = format!("{n} {}", if n == 1 { one } else { many });
+                            if n == 0 {
+                                // The first three always say that there are none.
+                                if hint.is_empty() {
+                                    theme::pill(ui, text, c.muted, c.raised);
+                                }
+                                continue;
                             }
+                            let chosen = shown == Some(kind);
+                            let chip =
+                                theme::pill_choice(ui, &text, col, chosen, shown.is_some() && !chosen);
+                            theme::stamp(ui, one, done, chip.rect, col);
+                            let chip = chip.on_hover_ui(|ui| {
+                                ui.set_max_width(320.0);
+                                if !hint.is_empty() {
+                                    ui.label(hint);
+                                }
+                                ui.weak(if chosen {
+                                    "Click to list everything again."
+                                } else {
+                                    "Click to list only these."
+                                });
+                            });
+                            if chip.clicked() {
+                                picked = Some((!chosen).then_some(kind));
+                            }
+                        }
+                        if let Some(kind) = picked {
+                            self.problem_filter = kind;
                         }
                     }
                     if let Some(root) = self.mod_root.clone().filter(|_| may_choose) {
@@ -1345,7 +1366,10 @@ if theme::button(ui, "Report it…").clicked() {
                     }
                 });
                 ui.add_space(4.0);
+                let filter = self.problem_filter;
+                // Each kind keeps its own place in the list.
                 egui::ScrollArea::vertical()
+                    .id_salt(("problems", filter))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let Some(r) = &self.report else {
@@ -1356,8 +1380,9 @@ if theme::button(ui, "Report it…").clicked() {
                             ui.colored_label(theme::p().ok, "No problems found.");
                         }
                         let at = self.validated_at;
-                        theme::visible_uneven_rows(ui, "problems", at, r.issues.len(), |ui, i| {
-                            let i = &r.issues[i];
+                        let shown = r.of_kind(filter);
+                        theme::visible_uneven_rows(ui, "problems", at, shown.len(), |ui, i| {
+                            let i = &r.issues[shown[i]];
                             let (label, col) = match i.severity {
                                 Severity::Error => ("ERROR", theme::p().err),
                                 Severity::Warning => ("WARN ", theme::p().warn),

@@ -80,6 +80,24 @@ pub struct Issue {
     pub repair: Option<Repair>,
 }
 
+/// A kind of issue that can be picked out of a report on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IssueKind {
+    Error,
+    Warning,
+    Note(About),
+}
+
+impl Issue {
+    pub fn kind(&self) -> IssueKind {
+        match self.severity {
+            Severity::Error => IssueKind::Error,
+            Severity::Warning => IssueKind::Warning,
+            Severity::Info => IssueKind::Note(self.about),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     pub issues: Vec<Issue>,
@@ -98,6 +116,13 @@ impl Report {
             .iter()
             .filter(|i| i.severity == Severity::Info && i.about == about)
             .count()
+    }
+    /// The places in `issues` of one kind, or of all of them.
+    pub fn of_kind(&self, kind: Option<IssueKind>) -> Vec<usize> {
+        let wanted = |i: &Issue| kind.is_none_or(|k| i.kind() == k);
+        (0..self.issues.len())
+            .filter(|&n| wanted(&self.issues[n]))
+            .collect()
     }
     pub fn has_errors(&self) -> bool {
         self.count(Severity::Error) > 0

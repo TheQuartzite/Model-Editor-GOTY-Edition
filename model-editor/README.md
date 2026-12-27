@@ -1347,6 +1347,9 @@ errors or warnings, and never stop you from saving or exporting:
 which of them a mod gets: *Mod.io and consoles*, *Mod.io, PC only* or *Just for me*. The choice
 is kept in the editor's settings and not in the mod.
 
+Click a count above the Problems list, such as *2 for Mod.io*, to list only those, and again to
+list everything.
+
 The draw calls of every LOD stand in the corner of the 3D preview. Each different pair of a mesh
 part and a material counts once, and skinned meshes and sorted materials once for every copy. The
 wiki calls this a rough sum. Notes marked `SPEED` name models that go past what its

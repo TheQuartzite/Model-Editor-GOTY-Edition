@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tpf3_formats::publish::Audience;
 use tpf3_formats::repair::Repair;
-use tpf3_formats::validate::{validate, validate_for, About, Report, Severity};
+use tpf3_formats::validate::{validate, validate_for, About, IssueKind, Report, Severity};
 use tpf3_formats::workspace::Workspace;
 
 fn write(root: &Path, rel: &str, bytes: impl AsRef<[u8]>) {
@@ -131,6 +131,13 @@ fn what_mod_io_refuses_is_only_a_note() {
     );
     let repairs: Vec<_> = r.issues.iter().filter_map(|i| i.repair).collect();
     assert_eq!(repairs, [Repair::Severity]);
+
+    // Picked out by kind, as in the Problems list.
+    assert_eq!(r.of_kind(None).len(), r.issues.len());
+    assert!(r.of_kind(Some(IssueKind::Error)).is_empty());
+    let modio = r.of_kind(Some(IssueKind::Note(About::ModIo)));
+    assert_eq!(modio.len(), r.notes(About::ModIo));
+    assert!(modio.iter().all(|&i| r.issues[i].about == About::ModIo));
 
     let pc = report(root, Audience::ModIo);
     assert_eq!(said(&pc, About::ModIo).len(), 10);

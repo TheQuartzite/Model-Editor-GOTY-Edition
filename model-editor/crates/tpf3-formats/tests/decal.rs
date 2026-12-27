@@ -426,3 +426,24 @@ fn a_nameplate_is_solid_in_one_piece_and_can_be_changed() {
     fileops::write_files("removed".into(), gone, &m.root.with_file_name("b2"), vec![]).unwrap();
     assert_eq!(m.snapshot().len(), before.len());
 }
+
+/// Drawn before a bodyside of a see-through type, soft edges show the scenery.
+#[test]
+fn a_flat_decal_is_drawn_after_the_body_and_hides_nothing() {
+    let m = Mod::new();
+    m.save(&decal(), None);
+    let files = m.snapshot();
+    let is_decals = |p: &Path| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("decal_") && name.ends_with(".mtl")
+    };
+    let (_, text) = files.iter().find(|(p, _)| is_decals(p)).unwrap();
+    let mtl = String::from_utf8_lossy(text);
+    for part in [
+        "order = 100,",
+        "sorted = true,",
+        "disableDepthAndNormalWrite = true,",
+    ] {
+        assert!(mtl.contains(part), "{part}\n{mtl}");
+    }
+}

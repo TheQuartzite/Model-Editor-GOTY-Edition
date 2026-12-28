@@ -443,7 +443,7 @@ pub fn shorten(
         w.take(c.text)?;
     }
     let what = format!("Made {} {:.2} m shorter", w.stem, section.length());
-    Ok(w.done(what))
+    w.done(what)
 }
 
 /// `local`, which sits on something placed at `on`, moved `by` metres along the

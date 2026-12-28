@@ -476,7 +476,7 @@ pub fn add(
     let text = e.apply(&mdl.file.src).map_err(|e| e.to_string())?;
     w.take(text)?;
     let what = format!("Added a wall to {}", leaf(&file.to_string_lossy()));
-    let mut change = w.done(what);
+    let mut change = w.done(what)?;
     change.tops = vec![node];
     Ok(change)
 }

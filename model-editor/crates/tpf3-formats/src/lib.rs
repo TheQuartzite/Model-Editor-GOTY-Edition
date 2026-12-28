@@ -88,6 +88,7 @@ pub mod publish;
 pub mod repair;
 pub mod ride;
 pub mod rise;
+pub mod running;
 pub mod scene;
 pub mod soundset;
 pub mod splice;

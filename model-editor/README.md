@@ -625,7 +625,9 @@ every LOD (`--splice-shorten`). Both ends move by half of it, so the middle stay
   little more away at the piece's own ends.
 - **Keep this model's bogies and wheels** leaves the piece's out, because the game turns
   only the wheels that the vehicle's details name. A bogie that was cut out of the same
-  model goes back under its own name.
+  model goes back under its own name. Without the tick, the piece's wheels are added to
+  those the vehicle lists, so that they turn; front wheels that go to the other end no
+  longer steer.
 - **Attach to** is the part the piece moves with. It starts at the body there: the
   game sets the body on the track by its bogies, and a piece attached to the vehicle
   itself stays behind on slopes and in curves. On a tilting train it is the leaning
@@ -1343,6 +1345,10 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - the bounding box encloses the lights;
 - parts at the body are attached to it, and don't hang from the vehicle itself beside
   it, where the game would leave them behind on slopes; **Fix** attaches them;
+- wheels go by the names the vehicle lists, or the game doesn't turn them, and round parts
+  on the road that a road vehicle doesn't list are named; **Fix** renames or lists them;
+- doors have their animations in the near LODs too, and all-door openings aren't mixed with
+  doors of one side, which on road vehicles and ships keeps them shut; **Fix** mends both;
 - a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
   48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);

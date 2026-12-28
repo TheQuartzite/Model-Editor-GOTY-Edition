@@ -19,6 +19,7 @@ use crate::names::content_path_problems;
 use crate::path::{ResPath, Resolved, Scope};
 use crate::publish::{self, Audience};
 use crate::repair::{self, Repair};
+use crate::running;
 use crate::texture::levels_for;
 use crate::workspace::{Location, Workspace};
 
@@ -690,6 +691,7 @@ impl Ctx<'_> {
             });
         }
         self.check_loose_parts(rel, &mdl);
+        self.check_running(rel, &mdl);
         self.check_cost(rel, &mdl);
         self.check_mesh_attributes(rel, &src, &mdl);
         self.check_animations(rel, &src, &mdl);
@@ -809,6 +811,78 @@ impl Ctx<'_> {
             Some("the game sets the body on the track by its bogies, on slopes and in curves; only what is attached to it goes along"),
         );
         self.report.repairable(Repair::Loose);
+    }
+
+    /// Wheels that the game won't turn, and doors that it won't open.
+    fn check_running(&mut self, rel: &str, mdl: &Mdl) {
+        let list = |names: &[String]| match names {
+            [one] => (format!("\"{one}\""), true),
+            [one, rest @ ..] => (format!("\"{one}\" and {} more", rest.len()), false),
+            [] => unreachable!("only called with some"),
+        };
+        let at = format!("content/{rel}");
+        let file = self.ws.current.content_dir().join(rel);
+        let renamed = running::renamed(mdl);
+        if let Some(first) = renamed.first() {
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!(
+                    "the vehicle lists the wheel \"{}\", but the part is called \"{}\", so the game won't turn it",
+                    first.listed, first.name
+                ),
+                Some("the game finds wheels by the names in `axles`, `wheels` and `steeringParts`"),
+            );
+            self.report.repairable(Repair::Wheels);
+        }
+        let idle: Vec<String> = repair::idle_wheels(self.ws, &file, mdl)
+            .into_iter()
+            .map(|i| i.name)
+            .filter(|n| !renamed.iter().any(|r| r.name == *n))
+            .collect();
+        if !idle.is_empty() {
+            let (names, one) = list(&idle);
+            let (looks, it) = if one {
+                ("looks like a wheel", "it")
+            } else {
+                ("look like wheels", "them")
+            };
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!("{names} {looks}, but roadVehicle.config doesn't list {it}, so the game won't turn {it}"),
+                Some("name front wheels in `wheels`, which roll and steer, and the others in `axles`"),
+            );
+            self.report.repairable(Repair::Wheels);
+        }
+        let bare = running::bare_doors(mdl);
+        if !bare.is_empty() {
+            let (names, _) = list(&bare);
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!(
+                    "{names} won't open close up: the door animations are only in a farther LOD"
+                ),
+                Some("each LOD needs its own `animations` on the door's node"),
+            );
+            self.report.repairable(Repair::Doors);
+        }
+        let stuck = running::stuck_doors(mdl);
+        if !stuck.is_empty() {
+            let (names, one) = list(&stuck);
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!("{names} won't open in the game: {} by open_all_doors, while another part has doors for one side", if one { "it opens" } else { "they open" }),
+                Some("the game plays open_all_doors only if no part has open_doors_left or open_doors_right"),
+            );
+            self.report.repairable(Repair::Doors);
+        }
     }
 
     /// The sound set a model names, and the files it plays instead of the set's.

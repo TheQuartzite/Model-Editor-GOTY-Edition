@@ -23,6 +23,9 @@ characters. The version at the top must be the app's own: a test checks it.
 - **New · Labels and seats · Drivers already placed.** Says when they show in every vehicle of a train. Only in the leading vehicle puts them right, for either end.
 - **Fixed · Labels and seats · Cut the model open.** It left the roof in place in the 3D view. It hides everything above the height you set again.
 - **Fixed · Livery Wizard · Your mod.json is kept.** Adding a livery to a mod whose mod.json MCE couldn't read replaced that file with a new one. It now stops and says why.
+- **Fixed · Model Splicer · Pasted wheels turn.** The game turns only the wheels a vehicle lists. Wheels pasted from another vehicle are now listed, so they roll, and front ones steer.
+- **Fixed · Model Splicer · Doors of two vehicles.** One door that opens on one side kept all-door openings shut in the game. Those now open at stops on either side.
+- **New · Validate · Wheels and doors that won't move.** Finds wheels a vehicle doesn't list or lists under another name, and doors that lost their animations. Fix puts them right.
 
 ## 7.1.5 (2026-12-27)
 

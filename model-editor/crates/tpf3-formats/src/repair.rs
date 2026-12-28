@@ -10,6 +10,7 @@ use crate::mdl::Mdl;
 use crate::modjson::{ModJson, SEVERITIES, SEVERITY_KEYS};
 use crate::panwell::CutModel;
 use crate::ride::{self, Loose};
+use crate::running::{self, Idle};
 use crate::scene::ModelLocation;
 use crate::texture;
 use crate::workspace::Workspace;
@@ -25,6 +26,10 @@ pub enum Repair {
     /// Parts that hang beside the body rather than on it, so the game lets them drift
     /// from it.
     Loose,
+    /// Wheels of road vehicles that the vehicle doesn't list, so the game never turns them.
+    Wheels,
+    /// Doors that the game never opens, as the vehicle has others for one side only.
+    Doors,
 }
 
 impl Repair {
@@ -36,6 +41,10 @@ impl Repair {
             }
             Repair::Loose => {
                 "Attach them to the body in every model of the mod. They stay where they are in the preview"
+            }
+            Repair::Wheels => "Give them the names the vehicle lists, or list them as wheels, in every model of the mod. Front ones steer, the others only roll",
+            Repair::Doors => {
+                "Give them the animations they have in the next LOD, or have them open at stops on either side, in every model of the mod"
             }
         }
     }
@@ -75,30 +84,61 @@ impl Repair {
                     }
                 }
             }
-            Repair::Loose => {
-                for rel in folder.content_files() {
-                    let path = folder.content_dir().join(rel);
-                    if path.extension().is_none_or(|e| e != "mdl") {
-                        continue;
-                    }
-                    // One that can't be read has a message of its own.
-                    let Some(mdl) = fs::read_to_string(&path)
-                        .ok()
-                        .and_then(|t| Mdl::parse(t).ok())
-                    else {
-                        continue;
-                    };
-                    let found = loose_parts(ws, &path, &mdl);
-                    let new = ride::attach(&mdl, &found)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    if let Some(new) = new {
-                        plan.add(path, new.file.src);
-                    }
-                }
-            }
+            Repair::Loose => every_model(ws, &mut plan, |path, mdl| {
+                ride::attach(mdl, &loose_parts(ws, path, mdl))
+            })?,
+            Repair::Wheels => every_model(ws, &mut plan, |path, mdl| {
+                let named = running::name_back(mdl)?;
+                let now = named.as_ref().unwrap_or(mdl);
+                let turning = running::set_turning(now, &idle_wheels(ws, path, now))?;
+                Ok(turning.or(named))
+            })?,
+            Repair::Doors => every_model(ws, &mut plan, |_, mdl| {
+                let dressed = running::dress_doors(mdl)?;
+                let freed = running::free_doors(dressed.as_ref().unwrap_or(mdl))?;
+                Ok(freed.or(dressed))
+            })?,
         }
         Ok(plan)
     }
+}
+
+/// Write the models of the mod that `mend` changes.
+fn every_model(
+    ws: &Workspace,
+    plan: &mut WritePlan,
+    mend: impl Fn(&Path, &Mdl) -> Result<Option<Mdl>, String>,
+) -> Result<(), String> {
+    let folder = &ws.current;
+    for rel in folder.content_files() {
+        let path = folder.content_dir().join(rel);
+        if path.extension().is_none_or(|e| e != "mdl") {
+            continue;
+        }
+        // One that can't be read has a message of its own.
+        let Some(mdl) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| Mdl::parse(t).ok())
+        else {
+            continue;
+        };
+        let new = mend(&path, &mdl).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(new) = new {
+            plan.add(path, new.file.src);
+        }
+    }
+    Ok(())
+}
+
+/// Wheels of a road vehicle that it doesn't list. Reads its meshes only if there may be
+/// any.
+pub fn idle_wheels(ws: &Workspace, file: &Path, mdl: &Mdl) -> Vec<Idle> {
+    if !running::may_idle(mdl) {
+        return Vec::new();
+    }
+    let model = CutModel::load(ws, &ModelLocation::find(ws, file), mdl);
+    let first = model.lods.first();
+    first.map_or_else(Vec::new, |list| running::idle_wheels(mdl, list))
 }
 
 /// Parts of a model that the game lets drift from the body. Reads its meshes only if

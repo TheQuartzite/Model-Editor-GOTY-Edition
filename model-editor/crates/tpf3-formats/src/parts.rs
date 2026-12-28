@@ -29,6 +29,7 @@ use crate::modjson::{with_modio_ids, ModInfo, ModJson};
 use crate::msh;
 use crate::panto;
 use crate::path::{reference_to, ResPath, Resolved, Scope};
+use crate::running;
 use crate::scene::{find_ref, invert};
 use crate::workspace::{ModFolder, Workspace};
 use crate::write::{CommitOptions, WritePlan};
@@ -156,6 +157,9 @@ fn mentions<'a>(mdl: &'a Mdl, names: &BTreeSet<String>, skip: &[&str]) -> BTreeS
         .map(|(k, _)| k)
         .collect()
 }
+
+/// Said when [`running::free_doors`] changed something.
+pub(crate) const DOORS_NOTE: &str = "The game opens either all doors or those of one side. This model now has both sorts, so those that opened everywhere were set to open at stops on either side.";
 
 /// One part to take out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -818,6 +822,8 @@ pub fn add_parts(
     // (LOD, parent node) → the new nodes' text.
     let mut new: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
     let mut lights: Vec<String> = Vec::new();
+    // Old and new names of each copy, and whether it went to the other end.
+    let mut turning: Vec<(BTreeMap<String, String>, bool)> = Vec::new();
     let mut added = BTreeSet::new();
     let mut tops = Vec::new();
 
@@ -889,6 +895,7 @@ pub fn add_parts(
             if spec.lights {
                 lights.extend(light_texts(from, &names, &mut re)?);
             }
+            turning.push((names, copy.other_end));
         }
     }
 
@@ -899,6 +906,20 @@ pub fn add_parts(
     let n_lights = lights.len();
     insert_lights(&mut e, mdl, &lights);
     let mut text = checked(e, src)?;
+
+    // The game turns only the wheels that the vehicle lists.
+    for (names, round) in &turning {
+        let m = Mdl::parse(text.clone()).map_err(|e| e.to_string())?;
+        if let Some(t) = running::enlist(from, &m, names, *round)? {
+            text = t;
+            notes.insert("Its wheels were added to the vehicle's own, so that they turn.".into());
+        }
+    }
+    let m = Mdl::parse(text.clone()).map_err(|e| e.to_string())?;
+    if let Some(m) = running::free_doors(&m)? {
+        text = m.file.src;
+        notes.insert(DOORS_NOTE.into());
+    }
 
     // Keep the bounding box around everything, lights too, or they pop in at the
     // screen edge.

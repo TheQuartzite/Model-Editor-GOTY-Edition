@@ -1100,10 +1100,10 @@ impl Label {
     pub fn stretch(&mut self, corner: [bool; 2], to: Point) {
         let still = self.point(corner.map(|c| f64::from(u8::from(!c))));
         let d = [0, 1, 2].map(|k| to[k] - still[k]);
-        for k in 0..2 {
+        for (k, far) in corner.into_iter().enumerate() {
             let axis = column(&self.place, k);
             let l2 = dot(axis, axis).max(1e-12);
-            let way = if corner[k] { 1.0 } else { -1.0 };
+            let way = if far { 1.0 } else { -1.0 };
             let s = (dot(d, axis) / l2 * way).max(0.02);
             self.size[k] = (s * 1000.0).round() / 1000.0;
         }

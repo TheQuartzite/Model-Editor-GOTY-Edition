@@ -785,10 +785,7 @@ pub fn place(
             if !c.mod_files.is_empty() {
                 mod_files = c.mod_files;
             }
-            let top = c.tops.first().cloned().unwrap_or_default();
             w.take(c.text)?;
-            let text = roll_too(mdl, &w.mdl, *i, &top, &mut w.notes)?;
-            w.take(text)?;
         }
     }
 
@@ -813,7 +810,7 @@ pub fn place(
         many => plural(many.len(), "part"),
     };
     let did = if p.copy { "Copied" } else { "Moved" };
-    let mut c = w.done(format!("{did} {what}"));
+    let mut c = w.done(format!("{did} {what}"))?;
     c.mod_files = mod_files;
     Ok(c)
 }
@@ -856,82 +853,6 @@ fn copy_node(
             lights: true,
         },
     )
-}
-
-/// Name a copied bogie's axles and wheels wherever the original's are listed, so that
-/// they turn too.
-fn roll_too(
-    from: &Mdl,
-    mdl: &Mdl,
-    node: usize,
-    top: &str,
-    notes: &mut BTreeSet<String>,
-) -> Result<String, String> {
-    let (old, new) = (from.nodes(0), mdl.nodes(0));
-    let Some(at) = new.iter().position(|n| leaf(&n.node_path) == top) else {
-        return Ok(mdl.file.src.clone());
-    };
-    // The copy is built like the original, so they match one by one.
-    let names: BTreeMap<&str, &str> = subtree(&old, node)
-        .into_iter()
-        .zip(subtree(&new, at))
-        .map(|(a, b)| (leaf(&old[a].node_path), leaf(&new[b].node_path)))
-        .collect();
-    fn look(
-        t: &Table,
-        names: &BTreeMap<&str, &str>,
-        out: &mut Vec<(Node, Vec<String>)>,
-        odd: &mut bool,
-    ) {
-        for (k, v) in t.named() {
-            let Some(t) = v.as_table() else { continue };
-            let key = k.to_ascii_lowercase();
-            if key == "fakebogies" {
-                continue;
-            }
-            if ["axle", "wheel"].iter().any(|w| key.contains(w)) {
-                if t.array().all(|n| n.as_str().is_some()) {
-                    let more: Vec<String> = t
-                        .array()
-                        .filter_map(|n| names.get(n.as_str()?))
-                        .map(|n| quote(n))
-                        .collect();
-                    if !more.is_empty() {
-                        out.push((v.clone(), more));
-                    }
-                } else {
-                    *odd = true;
-                }
-            } else {
-                look(t, names, out, odd);
-            }
-        }
-        for t in t.array().filter_map(Node::as_table) {
-            look(t, names, out, odd);
-        }
-    }
-    let (mut found, mut odd) = (Vec::new(), false);
-    let meta = mdl.table().get_table("metadata");
-    for (_, v) in meta
-        .into_iter()
-        .flat_map(Table::named)
-        .filter(|(k, _)| k.ends_with("Vehicle"))
-    {
-        if let Some(t) = v.as_table() {
-            look(t, &names, &mut found, &mut odd);
-        }
-    }
-    let src = &mdl.file.src;
-    let mut e = Edits::new();
-    for (list, more) in &found {
-        for name in more {
-            mdl_edit::insert_entry(&mut e, src, list, name);
-        }
-    }
-    if odd {
-        notes.insert("The model lists its wheels in a way the editor doesn't know, so check that the copy's turn.".into());
-    }
-    e.apply(src).map_err(|e| e.to_string())
 }
 
 /// Move the lights and labels that are in one of the boxes but not on a node that

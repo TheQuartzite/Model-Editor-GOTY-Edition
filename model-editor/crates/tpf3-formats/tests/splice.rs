@@ -1116,3 +1116,221 @@ fn a_bogie_moves_and_a_copy_of_it_turns_its_wheels() {
         .src
         .contains(r#"axles = { "axle_1", "axle_2", "axle_1_2" }"#));
 }
+
+/// A wheel with its origin in the middle.
+fn wheel() -> RawMesh {
+    let mut m = block([-0.45, -0.12, -0.45], [0.45, 0.12, 0.45], 8, false);
+    // Round it off: the strips' top and bottom follow the circle.
+    for p in m.attrs[0].data.chunks_exact_mut(3) {
+        let h = (0.45f32 * 0.45 - p[0] * p[0]).max(0.0).sqrt();
+        p[2] = h * p[2].signum();
+    }
+    m
+}
+
+const BUS: &str = r#"function data() return {
+	version = 2,
+	boundingInfo = { bbMax = { 10, 1.5, 4 }, bbMin = { -10, -1.5, 0 } },
+	lods = {
+		{ node = { name = "RootNode", children = {
+			{ name = "body", mesh = "msh/far.msh", materials = { "mat/body.mtl" } },
+			{ name = "w1_lft", mesh = "msh/wheel.msh", materials = { "mat/body.mtl" }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 7,1,0.45,1 } },
+			{ name = "w1_rgt", mesh = "msh/wheel.msh", materials = { "mat/body.mtl" }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 7,-1,0.45,1 } },
+			{ name = "w2", mesh = "msh/wheel.msh", materials = { "mat/body.mtl" }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, -6,0,0.45,1 } },
+			{ name = "door_X", mesh = "msh/lamp.msh", materials = { "mat/body.mtl" }, transf = { 1,0,0,0, 0,1,0,0, 0,0,1,0, X,-1.4,2,1 },
+				animations = {
+					OPEN = { type = "FILE_REF", params = { id = "::/open.ani" } },
+					CLOSE = { type = "FILE_REF", params = { id = "::/close.ani" } },
+				} },
+		} }, visibleFrom = 0, visibleTo = 900 },
+	},
+	metadata = {
+		roadVehicle = { config = { axles = { "w2" }, fakeBogies = { { { group = "RootNode", offset = 0, position = 0 } } }, steeringParts = { }, wheels = { "w1_lft", "w1_rgt" } } },
+	},
+} end"#;
+
+fn bus(car: &Car, x: &str, side: &str) -> Car {
+    let (t, b) = wheel().write();
+    let msh = car.file.parent().unwrap().join("msh/wheel.msh");
+    fs::write(&msh, t).unwrap();
+    fs::write(msh.with_extension("msh.blob"), b).unwrap();
+    let text = BUS
+        .replace("OPEN", &format!("open_{side}"))
+        .replace("CLOSE", &format!("close_{side}"))
+        .replace('X', x);
+    fs::write(&car.file, text).unwrap();
+    Car::open(car.ws.clone(), &car.file)
+}
+
+fn names_in(car: &Car, key: &str) -> Vec<String> {
+    let meta = car.mdl.table().get_table("metadata").unwrap();
+    let config = meta.get_table("roadVehicle").unwrap();
+    let list = config.get_table("config").unwrap().get_table(key).unwrap();
+    list.array()
+        .map(|n| n.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn events_of(car: &Car, part: &str) -> Vec<String> {
+    let nodes = car.mdl.nodes(0);
+    let n = nodes.iter().find(|n| leaf(&n.node_path) == part).unwrap();
+    let mut all: Vec<String> = n.animations.iter().map(|a| a.0.clone()).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_spliced_bus_keeps_its_wheels_turning_and_its_doors_opening() {
+    let (_t, car, other) = cars();
+    let car = bus(&car, "2", "all_doors");
+    let other = bus(&other, "5", "doors_right");
+    let clean = tpf3_formats::validate::validate(&car.ws);
+    let repairs = |r: &tpf3_formats::validate::Report| -> Vec<Repair> {
+        let all = r.issues.iter().filter_map(|i| i.repair);
+        all.filter(|r| matches!(r, Repair::Wheels | Repair::Doors))
+            .collect()
+    };
+    assert_eq!(repairs(&clean), []);
+
+    // The other's front, with its own wheels and door.
+    let clip = other.copy(&front(4.0));
+    let mut s = spec(&clip, Spot::of(&clip), Some(0.1));
+    s.lods = vec![0];
+    let (new, _) = car.with(car.paste(&s));
+    let paths: Vec<String> = new
+        .mdl
+        .nodes(0)
+        .iter()
+        .map(|n| n.node_path.clone())
+        .collect();
+    // The cut took the old front wheels, so the new ones have their names and places.
+    assert_eq!(names_in(&new, "wheels"), ["w1_lft", "w1_rgt"], "{paths:?}");
+    assert!(new
+        .mdl
+        .placed_nodes(0)
+        .iter()
+        .any(|n| n.node_path == "RootNode/w1_lft"));
+    let both = [
+        "close_doors_left",
+        "close_doors_right",
+        "open_doors_left",
+        "open_doors_right",
+    ];
+    assert_eq!(events_of(&new, "door_2"), both);
+    assert_eq!(
+        events_of(&new, "door_5"),
+        ["close_doors_right", "open_doors_right"]
+    );
+
+    // Pasted beside the old ones they get names of their own, which are listed, and
+    // don't hang on the piece, or the game would take that for a bogie.
+    s.cut_out = None;
+    fs::write(&car.file, &car.mdl.file.src).unwrap();
+    let (new, _) = car.with(car.paste(&s));
+    assert_eq!(
+        names_in(&new, "wheels"),
+        ["w1_lft", "w1_rgt", "w1_lft_2", "w1_rgt_2"]
+    );
+    let there = |c: &Car, p: &str| c.mdl.placed_nodes(0).iter().any(|n| n.node_path == p);
+    assert!(there(&new, "RootNode/w1_lft_2"));
+
+    // As it came out before: not listed, on the piece, and the doors of both sorts.
+    let was = bounds(&new.triangles(0, "RootNode/w1_lft_2"));
+    let broken = fs::read_to_string(&new.file)
+        .unwrap()
+        .replace(r#", "w1_lft_2", "w1_rgt_2""#, "")
+        .replacen("open_doors_left", "open_all_doors", 1)
+        .replacen("close_doors_left", "close_all_doors", 1);
+    let cut = |text: String, event: &str| {
+        // Take out the first `event = { … } },`.
+        let a = text.find(event).unwrap();
+        let b = a + text[a..].find("} }").unwrap() + 3;
+        format!("{}{}", &text[..a], text[b..].trim_start_matches(','))
+    };
+    let broken = cut(cut(broken, "open_doors_right"), "close_doors_right");
+    fs::write(&new.file, broken).unwrap();
+    let new = Car::open(new.ws.clone(), &new.file);
+    assert_eq!(
+        events_of(&new, "door_2"),
+        ["close_all_doors", "open_all_doors"]
+    );
+    let report = tpf3_formats::validate::validate(&new.ws);
+    let mut found = repairs(&report);
+    found.sort_by_key(|r| *r == Repair::Doors);
+    assert_eq!(
+        found,
+        [Repair::Wheels, Repair::Doors],
+        "{:#?}",
+        report.issues
+    );
+    for r in found {
+        let opts = tpf3_formats::write::CommitOptions {
+            allow_overwrite: true,
+            backup_dir: None,
+            protected: Vec::new(),
+        };
+        r.plan(&new.ws).unwrap().commit(&opts).unwrap();
+    }
+    let mended = Car::open(new.ws.clone(), &new.file);
+    assert_eq!(repairs(&tpf3_formats::validate::validate(&new.ws)), []);
+    assert_eq!(names_in(&mended, "wheels").len(), 4);
+    assert_eq!(names_in(&mended, "axles"), ["w2"]);
+    assert_eq!(events_of(&mended, "door_2"), both);
+    let is = bounds(&mended.triangles(0, "RootNode/w1_lft_2"));
+    assert!((0..3).all(|k| near(was.lo[k], is.lo[k]) && near(was.hi[k], is.hi[k])));
+}
+
+/// As a bus came back from another program: wheels renamed in one LOD, their nodes
+/// emptied in the next, and a door without its animations close up.
+#[test]
+fn lost_wheel_names_and_door_animations_are_found_and_put_back() {
+    let (_t, car, _) = cars();
+    let car = bus(&car, "2", "doors_right");
+    let text = car.mdl.file.src.clone();
+    let a = text.find("\t\t{ node").unwrap();
+    let b = a + text[a..].find("visibleTo = 900 },").unwrap() + "visibleTo = 900 },".len();
+    let (near, far) = (text[a..b].to_string(), text[a..b].to_string());
+    let from = near.find("animations").unwrap();
+    let to = near.rfind("} },\n\t\t} }").unwrap();
+    let near = format!("{}{}", &near[..from], &near[to + 2..])
+        .replace("w1_lft", "w1_lft_ported")
+        .replace("w1_rgt", "w1_rgt_ported");
+    let mesh = r#"mesh = "msh/wheel.msh", materials = { "mat/body.mtl" },"#;
+    let far = far.replacen(
+        &format!(r#"name = "w1_lft", {mesh}"#),
+        &format!(r#"name = "w1_lft", children = {{ {{ name = "w1_lft_2", {mesh} }} }},"#),
+        1,
+    );
+    let broken = text.replace(&text[a..b], &format!("{near}\n{far}"));
+    fs::write(&car.file, broken).unwrap();
+    let broken = Car::open(car.ws.clone(), &car.file);
+    assert!(events_of(&broken, "door_2").is_empty());
+    let report = tpf3_formats::validate::validate(&car.ws);
+    let found: Vec<Repair> = report.issues.iter().filter_map(|i| i.repair).collect();
+    for r in [Repair::Wheels, Repair::Doors] {
+        assert!(found.contains(&r), "{:#?}", report.issues);
+        let opts = tpf3_formats::write::CommitOptions {
+            allow_overwrite: true,
+            backup_dir: None,
+            protected: Vec::new(),
+        };
+        r.plan(&car.ws).unwrap().commit(&opts).unwrap();
+    }
+    let new = Car::open(car.ws.clone(), &car.file);
+    for lod in 0..2 {
+        let drawn: Vec<String> = new
+            .mdl
+            .placed_nodes(lod)
+            .iter()
+            .map(|n| n.node_path.clone())
+            .collect();
+        assert_eq!(
+            drawn,
+            ["body", "w1_lft", "w1_rgt", "w2", "door_2"].map(|n| format!("RootNode/{n}"))
+        );
+    }
+    assert_eq!(
+        events_of(&new, "door_2"),
+        ["close_doors_right", "open_doors_right"]
+    );
+}

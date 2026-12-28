@@ -126,7 +126,8 @@ pub(crate) fn remove_entry(edits: &mut Edits, src: &str, start: usize, end: usiz
     let head = src[..start].trim_end_matches(blank);
     let tail = src[end..].trim_start_matches([' ', '\t', '\r']);
     let start = if head.ends_with('\n') && tail.starts_with('\n') {
-        head.len() - 1
+        // A file with Windows line ends loses both halves of one.
+        head.strip_suffix("\r\n").map_or(head.len() - 1, str::len)
     } else {
         start
     };

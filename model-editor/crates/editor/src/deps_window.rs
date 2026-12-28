@@ -15,8 +15,8 @@ use eframe::egui::{self, Color32, RichText};
 use tpf3_formats::deps::{self, Dependency};
 use tpf3_formats::export::{self, Action, ExportPlan, Source};
 use tpf3_formats::modio::human_size;
-use tpf3_formats::modjson::ModJson;
-use tpf3_formats::workspace::Workspace;
+use tpf3_formats::modjson::{with_modio_ids, ModJson};
+use tpf3_formats::workspace::{ModFolder, Workspace};
 
 use crate::config::{self, Config};
 use crate::theme;
@@ -239,10 +239,18 @@ impl DepsWindow {
             ui.label("This mod doesn't need any other mod: nothing in mod.json, modinfo.json or its files points at one.");
             return None;
         }
-        let missing = deps.iter().filter(|d| !d.found()).count();
+        let missing = deps
+            .iter()
+            .filter(|d| !d.found() && !d.optional && !d.only_in_scripts())
+            .count();
         ui.add_space(4.0);
         if missing == 0 {
-            ui.colored_label(theme::p().ok, format!("All {} found.", deps.len()));
+            let text = if deps.iter().all(Dependency::found) {
+                format!("All {} found.", deps.len())
+            } else {
+                "Every mod it needs was found. Some that it can do without were not.".into()
+            };
+            ui.colored_label(theme::p().ok, text);
         } else {
             ui.colored_label(
                 theme::p().warn,
@@ -256,7 +264,7 @@ impl DepsWindow {
                 ui.horizontal(|ui| {
                     let (txt, col) = if d.found() {
                         ("found", theme::p().ok)
-                    } else if d.optional {
+                    } else if d.optional || d.only_in_scripts() {
                         ("missing (optional)", theme::p().text_dim)
                     } else {
                         ("missing", theme::p().warn)
@@ -282,6 +290,9 @@ impl DepsWindow {
                 }
                 if !d.used_by.is_empty() {
                     why.push(format!("used by {} file(s)", d.used_by.len()));
+                }
+                if d.only_in_scripts() {
+                    why.push("only in scripts, which may do without it".into());
                 }
                 ui.weak(why.join(" · ")).on_hover_text(d.used_by.join("\n"));
                 if let Some(r) = &d.root {
@@ -318,7 +329,7 @@ impl DepsWindow {
                             .on_hover_text("Files of this mod use it, but mod.json doesn't list it, so the game may not load it first.")
                             .clicked()
                     {
-                        match declare(&self.mod_root, &d.mod_id, d.name.as_deref(), cfg) {
+                        match declare(&self.mod_root, d, cfg) {
                             Ok(()) => {
                                 self.message = Some((true, format!("Added {} to mod.json", d.mod_id)));
                                 event = Some(DepsEvent::ModJsonChanged);
@@ -601,8 +612,8 @@ fn where_from(root: &Path, cfg: &Config) -> String {
     format!("{place}: {}", root.display())
 }
 
-/// Add a dependency to the open mod's mod.json.
-fn declare(mod_root: &Path, id: &str, name: Option<&str>, cfg: &Config) -> Result<(), String> {
+/// Add a dependency to the open mod's mod.json, and its Mod.io number to modinfo.json.
+fn declare(mod_root: &Path, d: &Dependency, cfg: &Config) -> Result<(), String> {
     if cfg.protected_dirs().iter().any(|p| mod_root.starts_with(p)) {
         return Err("This mod is in the game or Mod Hub folder, which the editor never changes. Copy it to your mods folder first.".into());
     }
@@ -611,10 +622,21 @@ fn declare(mod_root: &Path, id: &str, name: Option<&str>, cfg: &Config) -> Resul
         std::fs::read_to_string(&path).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     let mut mj: ModJson =
         serde_json::from_str(&text).map_err(|e| format!("couldn't read mod.json: {e}"))?;
-    mj.add_dependency(id, name);
+    mj.add_dependency(&d.mod_id, d.name.as_deref());
     let bak = config::backup_dir().join("mod.json.before-dependency");
     let _ = std::fs::create_dir_all(config::backup_dir());
     let _ = std::fs::write(&bak, &text);
     tpf3_formats::write::write_atomic(&path, mj.to_json().as_bytes())
-        .map_err(|e| format!("couldn't write mod.json: {e}"))
+        .map_err(|e| format!("couldn't write mod.json: {e}"))?;
+    let path = ModFolder::new(mod_root).mod_info_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some(new) = with_modio_ids(&text, &d.modio_id) {
+        let _ = std::fs::write(
+            config::backup_dir().join("modinfo.json.before-dependency"),
+            &text,
+        );
+        tpf3_formats::write::write_atomic(&path, new.as_bytes())
+            .map_err(|e| format!("couldn't write modinfo.json: {e}"))?;
+    }
+    Ok(())
 }

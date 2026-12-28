@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crate::lua::Edits;
 use crate::mdl::Mdl;
-use crate::modjson::{Author, ModInfo, ModJson, MAX_NAME_LEN};
+use crate::modjson::{with_modio_ids, Author, ModInfo, ModJson, MAX_NAME_LEN};
 use crate::mtl::Mtl;
 use crate::path::{rebase_for_copy, ResPath, Resolved, Scope};
 use crate::workspace::{Location, ModFolder, Workspace};
@@ -116,7 +116,9 @@ impl std::error::Error for LiveryError {}
 
 /// File extensions in a `.mdl` that are paths relative to the model and must be
 /// rewritten when the model is copied. Other strings are left alone.
-const MODEL_RELATIVE_EXTS: &[&str] = &[".msh", ".mtl", ".ani", ".grp", ".mdl", ".snd", ".wav"];
+const MODEL_RELATIVE_EXTS: &[&str] = &[
+    ".msh", ".mtl", ".ani", ".grp", ".mdl", ".snd", ".wav", ".trf",
+];
 
 fn is_stem(s: &str) -> bool {
     crate::names::is_valid_mod_id(s)
@@ -385,9 +387,17 @@ pub fn plan_livery(
     }
 
     // --- mod.json ---
-    let existing_mod_json = fs::read_to_string(out_mod.mod_json_path())
-        .ok()
-        .and_then(|t| serde_json::from_str::<ModJson>(&t).ok());
+    // One that is there but can't be read is the user's: never write a new one over it.
+    let mod_json_path = out_mod.mod_json_path();
+    let unreadable = |e: String| LiveryError::Unreadable(mod_json_path.display().to_string(), e);
+    let existing_mod_json = if mod_json_path.exists() {
+        let text = fs::read_to_string(&mod_json_path).map_err(|e| unreadable(e.to_string()))?;
+        let m = serde_json::from_str::<ModJson>(text.trim_start_matches('\u{feff}'))
+            .map_err(|e| unreadable(e.to_string()))?;
+        Some(m)
+    } else {
+        None
+    };
     let mut mod_json = match existing_mod_json {
         Some(m) => m,
         None => {
@@ -419,7 +429,14 @@ pub fn plan_livery(
     }
     result.plan.add(out_mod.mod_json_path(), mod_json.to_json());
 
-    // --- modinfo.json (only for a new mod; an existing one is the user's) ---
+    // --- modinfo.json (an existing one is the user's and only gains the Mod.io
+    // numbers of the mods it needs) ---
+    let numbers = || deps.keys().filter_map(|id| ws.modio_ids.get(id));
+    if let Ok(text) = fs::read_to_string(out_mod.mod_info_path()) {
+        if let Some(new) = with_modio_ids(&text, numbers()) {
+            result.plan.add(out_mod.mod_info_path(), new);
+        }
+    }
     if !out_mod.mod_info_path().is_file() {
         let mut authors = vec![Author {
             name: spec.author.clone(),
@@ -461,7 +478,9 @@ pub fn plan_livery(
             tags: vec![crate::publish::tag_for(&mdl, &src.model.content_path).into()],
             extra: Default::default(),
         };
-        result.plan.add(out_mod.mod_info_path(), info.to_json());
+        let text = info.to_json();
+        let text = with_modio_ids(&text, numbers()).unwrap_or(text);
+        result.plan.add(out_mod.mod_info_path(), text);
         if spec.mod_name.chars().count() > MAX_NAME_LEN {
             result.notes.push(format!(
                 "The mod name was cut to {MAX_NAME_LEN} characters, TPF3's limit."

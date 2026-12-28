@@ -17,13 +17,13 @@ use tpf3_formats::fbx::{self, names, Files};
 use tpf3_formats::fileops::Done;
 use tpf3_formats::material::Catalog;
 use tpf3_formats::mdl::Mdl;
-use tpf3_formats::modjson::{suggest_mod_id, Author, ModInfo, ModJson, MAX_NAME_LEN};
+use tpf3_formats::modjson::{suggest_mod_id, MAX_NAME_LEN};
 use tpf3_formats::names::content_path_problems;
+use tpf3_formats::newmod::{self, NewMod};
 use tpf3_formats::parts::leaf;
 use tpf3_formats::path::{ResPath, Resolved};
 use tpf3_formats::publish::Audience;
 use tpf3_formats::workspace::Workspace;
-use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
 use crate::tool_icons::{
@@ -923,37 +923,13 @@ fn write_preview(i: &Import, dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn make_mod(root: &Path, id: &str, name: &str, a: &Around) -> Result<(), String> {
-    let info = ModInfo {
+    let new = NewMod {
+        id: id.to_string(),
         name: name.to_string(),
-        summary: None,
-        description: None,
-        authors: match a.author.is_empty() {
-            true => Vec::new(),
-            false => vec![Author {
-                name: a.author.to_string(),
-                role: None,
-                extra: Default::default(),
-            }],
-        },
-        tags: Vec::new(),
-        extra: Default::default(),
+        author: a.author.to_string(),
+        ..Default::default()
     };
-    let mut w = WritePlan::new();
-    w.add(
-        root.join("mod.json"),
-        ModJson::new(id).to_json().into_bytes(),
-    );
-    w.add(
-        root.join("_metadata/modinfo.json"),
-        info.to_json().into_bytes(),
-    );
-    w.commit(&CommitOptions {
-        allow_overwrite: false,
-        backup_dir: None,
-        protected: a.protected.clone(),
-    })
-    .map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(root.join("content")).map_err(|e| e.to_string())
+    newmod::create(root, &new, &a.protected)
 }
 
 #[cfg(test)]

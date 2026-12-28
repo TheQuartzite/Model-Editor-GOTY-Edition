@@ -1155,14 +1155,16 @@ pub fn find_models(ws: &Workspace) -> Vec<Resolved> {
     out
 }
 
-/// A changed `mod.json`: its path and new text, if it changed, and what to tell the
-/// person.
-type NewModJson = (Option<(PathBuf, String)>, Vec<String>);
+/// Changed files with their new text, and what to tell the person.
+type NewModFiles = (Vec<(PathBuf, String)>, Vec<String>);
 
-/// `mod.json` with the mods that an entry's files come from, if it lacks any:
-/// its path and new text, and what to tell the person. `models` are the texts of
-/// models written along with it.
-pub fn with_dependencies(ws: &Workspace, e: &Entry, models: &[&str]) -> Result<NewModJson, String> {
+/// `mod.json` and `modinfo.json` with the mods that an entry's files come from, if
+/// they lack any. `models` are the texts of models written along with it.
+pub fn with_dependencies(
+    ws: &Workspace,
+    e: &Entry,
+    models: &[&str],
+) -> Result<NewModFiles, String> {
     let ids = e
         .choices
         .iter()
@@ -1183,7 +1185,9 @@ pub fn with_dependencies(ws: &Workspace, e: &Entry, models: &[&str]) -> Result<N
     let mut notes = Default::default();
     let changed = crate::parts::dependencies(ws, &ids, &mut notes)?;
     Ok((
-        changed.map(|(path, _, after)| (path, after)),
+        (changed.into_iter())
+            .map(|(path, _, after)| (path, after))
+            .collect(),
         notes.into_iter().collect(),
     ))
 }

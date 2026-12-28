@@ -42,10 +42,11 @@ use crate::panwell::{
 use crate::parts::{
     self, apply, dependencies, edited, insert_children, insert_lights, is_scripted, leaf, mat_lua,
     plural, subtree, twin, without_lod, AddSpec, Change, RemoveOptions, Repath, SourceModel,
-    Target,
+    Target, DOORS_NOTE,
 };
 use crate::path::{reference_to, Resolved, Scope};
 use crate::ride;
+use crate::running;
 use crate::scene::{invert, ModelLocation};
 use crate::workspace::Workspace;
 
@@ -1083,14 +1084,18 @@ impl<'a> Work<'a> {
         Ok(changed.len())
     }
 
-    fn done(self, what: String) -> Change {
-        Change {
+    fn done(mut self, what: String) -> Result<Change, String> {
+        if let Some(mdl) = running::free_doors(&self.mdl)? {
+            self.mdl = mdl;
+            self.notes.insert(DOORS_NOTE.into());
+        }
+        Ok(Change {
             text: self.mdl.file.src.clone(),
             files: self.files,
             what,
             notes: self.notes.into_iter().collect(),
             ..Default::default()
-        }
+        })
     }
 }
 
@@ -1116,7 +1121,7 @@ pub fn cut(
         return Err("nothing that's ticked is inside the box".into());
     }
     let what = format!("Cut a piece out of {} ({})", w.stem, plural(n, "LOD"));
-    Ok(w.done(what))
+    w.done(what)
 }
 
 // ---- Pasting ----
@@ -1484,6 +1489,10 @@ pub fn paste(
         w.take(c.text)?;
     }
 
+    if let Some(mdl) = running::out_of_pieces(&w.mdl)? {
+        w.mdl = mdl;
+    }
+
     // Lights on the meshes that were cut through.
     if spec.lights {
         let nodes = source.nodes(0);
@@ -1559,10 +1568,10 @@ pub fn paste(
             w.take(text)?;
         }
     }
-    let mod_json = dependencies(ws, &mods, &mut w.notes)?;
+    let mod_files = dependencies(ws, &mods, &mut w.notes)?;
     let what = format!("Pasted a piece of {} into {}", clip.name, w.stem);
-    let mut change = w.done(what);
-    change.mod_json = mod_json;
+    let mut change = w.done(what)?;
+    change.mod_files = mod_files;
     change.mods = mods;
     change.tops = vec![group];
     Ok(change)

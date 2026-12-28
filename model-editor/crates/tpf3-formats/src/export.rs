@@ -410,14 +410,22 @@ pub fn plan(ws: &Workspace, sources: &[Source], dest_parent: &Path) -> Result<Ex
 
     // --- 5. mod.json and modinfo.json get the dependencies: the sources files
     // now come from, and any other mod an exported file already points into. ---
+    // One that only scripts name may be one they can do without: say so instead.
     let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut in_scripts: BTreeSet<String> = BTreeSet::new();
     for (f, t) in &texts {
         if out_set.contains_key(f) {
             continue;
         }
-        referenced.extend(crate::deps::scoped_ids(&t.raw));
+        let ids = crate::deps::scoped_ids(&t.raw);
+        if crate::deps::is_script(f) {
+            in_scripts.extend(ids);
+        } else {
+            referenced.extend(ids);
+        }
     }
     referenced.remove(&own_id);
+    in_scripts.remove(&own_id);
     let mut added_deps = Vec::new();
     let mj_text = fs::read_to_string(ws.current.mod_json_path()).unwrap_or_default();
     if let Ok(mut mj) = serde_json::from_str::<ModJson>(&mj_text) {
@@ -438,6 +446,14 @@ pub fn plan(ws: &Workspace, sources: &[Source], dest_parent: &Path) -> Result<Ex
                 mj.add_dependency(id, name);
                 added_deps.push(id.clone());
             }
+        }
+        in_scripts.retain(|id| !mj.depends_on(id));
+        if !in_scripts.is_empty() {
+            let list: Vec<&str> = in_scripts.iter().map(String::as_str).collect();
+            notes.push(format!(
+                "Only scripts name these mods, so they weren't added to mod.json: {}. Add any that the scripts can't do without.",
+                list.join(", ")
+            ));
         }
         if !added_deps.is_empty() {
             contents.insert("mod.json".into(), mj.to_json().into_bytes());

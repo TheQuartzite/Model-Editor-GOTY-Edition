@@ -9,6 +9,26 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.6 (2026-12-28)
+
+- **New · New mod · Start an empty mod.** Asks for a name and writes the mod's folder, mod.json and modinfo.json. In File, above the Mods list, or Ctrl+N.
+- **New · New mod · Where to begin.** A mod without models offers Import FBX and the Livery Wizard, which both put their model in it.
+- **New · Validate · More than vehicles.** Stations, scenery, tracks, bridges, tunnels, ground and grass: names every model, material, texture, script or picture they point to that isn't there.
+- **New · Validate · Scripts in mod.json.** Says so when mod.json tells the game to run a script that the mod doesn't have.
+- **New · Add or remove parts · Mod.io numbers.** Borrowing from a Mod Hub mod writes its Mod.io number to modinfo.json, so Mod.io links it. Other tools that borrow do the same.
+- **Fixed · Dependencies · Mods with revisionMax -1.** Published mods write -1 for "no limit". MCE couldn't read their mod.json, so what they need went unlisted.
+- **Fixed · Add or remove parts · Parts from other mods.** Adding one to a mod with revisionMax -1 in its mod.json stopped with an error. The dependency is now added.
+- **Changed · Dependencies · Mods named only in scripts.** They count as optional, since scripts often do without them, and an export no longer makes them required.
+- **Fixed · Labels and seats · Drivers only in the leading cab.** With vehicles coupled together, every cab had a driver. New ones are only in the cab the train is driven from.
+- **New · Labels and seats · Drivers already placed.** Says when they show in every vehicle of a train. Only in the leading vehicle puts them right, for either end.
+- **Fixed · Labels and seats · Cut the model open.** It left the roof in place in the 3D view. It hides everything above the height you set again.
+- **Fixed · Livery Wizard · Your mod.json is kept.** Adding a livery to a mod whose mod.json MCE couldn't read replaced that file with a new one. It now stops and says why.
+- **Fixed · Model Splicer · Pasted wheels turn.** The game turns only the wheels a vehicle lists. Wheels pasted from another vehicle are now listed, so they roll, and front ones steer.
+- **Fixed · Model Splicer · Doors of two vehicles.** One door that opens on one side kept all-door openings shut in the game. Those now open at stops on either side.
+- **New · Validate · Wheels and doors that won't move.** Finds wheels a vehicle doesn't list or lists under another name, and doors that lost their animations. Fix puts them right.
+- **Fixed · Livery Wizard · The script that moves the parts.** Liveries kept its path as it was in the original, so their wheels and doors could stand still in the game.
+- **New · Validate · Paths into the game without its ::.** A copied vehicle that names the game's files without :: has no moving parts or sound in the game. Fix adds it.
+
 ## 7.1.5 (2026-12-27)
 
 - **New · 3D preview · Draw calls.** Shown for every LOD in the corner of the 3D view. Point at them for the triangles of each LOD.

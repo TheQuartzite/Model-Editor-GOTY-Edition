@@ -6,13 +6,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::fileops::looks_like_file;
+use crate::lua::{Edits, Span};
 use crate::mdl::Mdl;
 use crate::modjson::{ModJson, SEVERITIES, SEVERITY_KEYS};
 use crate::panwell::CutModel;
+use crate::path::{ResPath, Resolved, Scope};
 use crate::ride::{self, Loose};
+use crate::running::{self, Idle};
 use crate::scene::ModelLocation;
 use crate::texture;
-use crate::workspace::Workspace;
+use crate::workspace::{Location, Workspace};
 use crate::write::WritePlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,6 +29,13 @@ pub enum Repair {
     /// Parts that hang beside the body rather than on it, so the game lets them drift
     /// from it.
     Loose,
+    /// Wheels of road vehicles that the vehicle doesn't list, so the game never turns them.
+    Wheels,
+    /// Doors that the game never opens, as the vehicle has others for one side only.
+    Doors,
+    /// Paths to the game's own files that leave out its `::`, so the game looks for them
+    /// in the mod.
+    GamePaths,
 }
 
 impl Repair {
@@ -36,6 +47,13 @@ impl Repair {
             }
             Repair::Loose => {
                 "Attach them to the body in every model of the mod. They stay where they are in the preview"
+            }
+            Repair::Wheels => "Give them the names the vehicle lists, or list them as wheels, in every model of the mod. Front ones steer, the others only roll",
+            Repair::Doors => {
+                "Give them the animations they have in the next LOD, or have them open at stops on either side, in every model of the mod"
+            }
+            Repair::GamePaths => {
+                "Put :: before the paths of the game's own files, in every model of the mod. Files that the mod has itself are left alone"
             }
         }
     }
@@ -75,30 +93,115 @@ impl Repair {
                     }
                 }
             }
-            Repair::Loose => {
-                for rel in folder.content_files() {
-                    let path = folder.content_dir().join(rel);
-                    if path.extension().is_none_or(|e| e != "mdl") {
-                        continue;
-                    }
-                    // One that can't be read has a message of its own.
-                    let Some(mdl) = fs::read_to_string(&path)
-                        .ok()
-                        .and_then(|t| Mdl::parse(t).ok())
-                    else {
-                        continue;
-                    };
-                    let found = loose_parts(ws, &path, &mdl);
-                    let new = ride::attach(&mdl, &found)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    if let Some(new) = new {
-                        plan.add(path, new.file.src);
-                    }
+            Repair::Loose => every_model(ws, &mut plan, |path, mdl| {
+                ride::attach(mdl, &loose_parts(ws, path, mdl))
+            })?,
+            Repair::Wheels => every_model(ws, &mut plan, |path, mdl| {
+                let named = running::name_back(mdl)?;
+                let now = named.as_ref().unwrap_or(mdl);
+                let turning = running::set_turning(now, &idle_wheels(ws, path, now))?;
+                Ok(turning.or(named))
+            })?,
+            Repair::Doors => every_model(ws, &mut plan, |_, mdl| {
+                let dressed = running::dress_doors(mdl)?;
+                let freed = running::free_doors(dressed.as_ref().unwrap_or(mdl))?;
+                Ok(freed.or(dressed))
+            })?,
+            Repair::GamePaths => every_model(ws, &mut plan, |_, mdl| {
+                let found = game_paths(ws, mdl);
+                if found.is_empty() {
+                    return Ok(None);
                 }
-            }
+                let mut e = Edits::new();
+                for (span, path) in found {
+                    e.replace_string(span, &format!("::{path}"));
+                }
+                let text = e.apply(&mdl.file.src).map_err(|e| e.to_string())?;
+                Mdl::parse(text).map(Some).map_err(|e| e.to_string())
+            })?,
         }
         Ok(plan)
     }
+}
+
+/// Write the models of the mod that `mend` changes.
+fn every_model(
+    ws: &Workspace,
+    plan: &mut WritePlan,
+    mend: impl Fn(&Path, &Mdl) -> Result<Option<Mdl>, String>,
+) -> Result<(), String> {
+    let folder = &ws.current;
+    for rel in folder.content_files() {
+        let path = folder.content_dir().join(rel);
+        if path.extension().is_none_or(|e| e != "mdl") {
+            continue;
+        }
+        // One that can't be read has a message of its own.
+        let Some(mdl) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| Mdl::parse(t).ok())
+        else {
+            continue;
+        };
+        let new = mend(&path, &mdl).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(new) = new {
+            plan.add(path, new.file.src);
+        }
+    }
+    Ok(())
+}
+
+/// True if there is such a file, or a definition written without its `.lua` or `.tl`.
+/// `None` if that can't be told.
+pub fn is_there(ws: &Workspace, at: &Resolved) -> Option<bool> {
+    let mut sure = true;
+    for end in ["", ".lua", ".tl"] {
+        let content_path = format!("{}{end}", at.content_path);
+        match ws.locate(&Resolved {
+            scope: at.scope.clone(),
+            content_path,
+        }) {
+            Location::Found(_) => return Some(true),
+            Location::Missing(_) => {}
+            Location::Unknown(_) => sure = false,
+        }
+    }
+    sure.then_some(false)
+}
+
+/// Paths such as `/vehicle/shared/default_road.trf` that lead into the mod, which has no
+/// such file, while the game has. The game's own models are written so, and a copy of one
+/// in a mod must say `::/vehicle/...`. Without the game folder, only what lies in a
+/// `shared` folder is taken for the game's.
+pub fn game_paths(ws: &Workspace, mdl: &Mdl) -> Vec<(Span, String)> {
+    let strings = mdl.file.all_strings().into_iter();
+    strings
+        .filter(|(s, _)| s.starts_with('/') && looks_like_file(s))
+        .filter(|(s, _)| {
+            let Ok(path) = ResPath::parse(s) else {
+                return false;
+            };
+            let own = path.resolve("", &Scope::Current);
+            let games = Resolved {
+                scope: Scope::BaseGame,
+                content_path: own.content_path.clone(),
+            };
+            let shared = || own.content_path.split('/').any(|dir| dir == "shared");
+            is_there(ws, &own) == Some(false) && is_there(ws, &games).unwrap_or_else(shared)
+        })
+        .map(|(s, span)| (span, s.to_string()))
+        .collect()
+}
+
+/// Wheels of a road vehicle that it doesn't list. Reads its meshes only if there may be
+/// any.
+pub fn idle_wheels(ws: &Workspace, file: &Path, mdl: &Mdl) -> Vec<Idle> {
+    if !running::may_idle(mdl) {
+        return Vec::new();
+    }
+    let model = CutModel::load(ws, &ModelLocation::find(ws, file), mdl);
+    let first = model.lods.first();
+    first.map_or_else(Vec::new, |list| running::idle_wheels(mdl, list))
 }
 
 /// Parts of a model that the game lets drift from the body. Reads its meshes only if

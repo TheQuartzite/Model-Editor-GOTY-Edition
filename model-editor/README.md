@@ -131,6 +131,21 @@ and rust textures (`::/vehicle/shared/mat/tex/`) don't turn up, it adds one note
 says why instead of an error for every material. A wrong base-game path is still an
 error.
 
+## Starting a mod
+
+File → New mod, **New mod…** above the Mods list, or Ctrl+N (`tpf3-model-editor --new-mod`).
+
+![The New mod window](docs/screenshots/new-mod.png)
+
+Give it a name. The mod id is made from your name and the mod's, as the TPF3 wiki
+recommends (`author_modname`), and names the mod's folder; you can type another. It goes in
+your staging area unless you choose another folder. An id that another of your mods has, or
+a folder that is there already, is refused.
+
+It writes `mod.json`, `_metadata/modinfo.json` and an empty `content/`, and opens the mod.
+From there **Import FBX…** makes a model in it, and the **Livery Wizard…** copies a vehicle
+into it. **Mod details…** edits its description, creators and tags.
+
 ## The Livery Wizard
 
 Tools → Livery Wizard, the **LIVERY WIZARD** button, or Ctrl+L.
@@ -610,7 +625,9 @@ every LOD (`--splice-shorten`). Both ends move by half of it, so the middle stay
   little more away at the piece's own ends.
 - **Keep this model's bogies and wheels** leaves the piece's out, because the game turns
   only the wheels that the vehicle's details name. A bogie that was cut out of the same
-  model goes back under its own name.
+  model goes back under its own name. Without the tick, the piece's wheels are added to
+  those the vehicle lists, so that they turn; front wheels that go to the other end no
+  longer steer.
 - **Attach to** is the part the piece moves with. It starts at the body there: the
   game sets the body on the track by its bogies, and a piece attached to the vehicle
   itself stays behind on slopes and in curves. On a tilting train it is the leaning
@@ -771,6 +788,12 @@ removed. The numbers can be typed too.
   a person is set in front of the backrest and turned the way it faces. **Rows of seats**
   fills a coach at once: rows, distance, seats on either side of the aisle, and facing
   forwards, backwards or each other.
+- **Drivers** of a train are only in the cab it is driven from. **Driving** says in which
+  direction one is there, and by itself counts for every vehicle of the train alike. **Only
+  in the leading vehicle** ties the driver to a part that the game shows only there, such as
+  a headlight, or to a new empty one if the model has none. A vehicle with a cab at each end
+  needs two drivers, one for each direction. If a model's drivers show in every vehicle, the
+  panel says so and has a button that puts them right.
 - **Entry points** are the ways passengers walk in and out. **Put one at each door** finds
   the doors by their opening animations. The file has no link between an entry point and
   a door, so when a door moves, its entry point has to be moved too.
@@ -1322,6 +1345,12 @@ Besides missing files and paths, **Validate** runs the rules in the official
 - the bounding box encloses the lights;
 - parts at the body are attached to it, and don't hang from the vehicle itself beside
   it, where the game would leave them behind on slopes; **Fix** attaches them;
+- wheels go by the names the vehicle lists, or the game doesn't turn them, and round parts
+  on the road that a road vehicle doesn't list are named; **Fix** renames or lists them;
+- doors have their animations in the near LODs too, and all-door openings aren't mixed with
+  doors of one side, which on road vehicles and ships keeps them shut; **Fix** mends both;
+- the script that turns wheels and opens doors exists, and paths to the game's own files
+  start with `::`, as the game looks for them in the mod otherwise; **Fix** adds it;
 - a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
   48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);
@@ -1370,6 +1399,7 @@ can be changed in Settings → Keyboard shortcuts.
 | Command | Default |
 |---|---|
 | Command menu | Ctrl+K |
+| New mod | Ctrl+N |
 | Open model / mod folder | Ctrl+O / Ctrl+Shift+O |
 | Copy / rename model or material | Ctrl+D / F2 |
 | Materials | Ctrl+Shift+T |

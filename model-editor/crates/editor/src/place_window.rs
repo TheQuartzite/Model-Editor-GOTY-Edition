@@ -454,6 +454,11 @@ impl PlaceWindow {
                 }
                 self.before("", was, now);
                 self.add(new);
+                if self.tab == Tab::Seats && self.crew && self.places.is_train() {
+                    for i in self.chosen.clone() {
+                        self.places.lead(i);
+                    }
+                }
                 // One seat after the other is usual, one label isn't.
                 if self.tab == Tab::Labels || self.rows && self.tab == Tab::Seats {
                     self.adding = false;
@@ -993,6 +998,9 @@ impl PlaceWindow {
             return;
         }
         ui.label(dim("Click one in the 3D view or here. Shift-click adds more, and Shift-drag draws a box round them. Drag it, or its arrows and ring."));
+        if self.tab == Tab::Seats {
+            self.drivers_everywhere(ui, now);
+        }
         self.list(ui, n);
         if self.chosen.is_empty() {
             return;
@@ -1020,6 +1028,27 @@ impl PlaceWindow {
         };
         if was.places != self.places {
             self.before(what, was, now);
+        }
+    }
+
+    /// Says so when drivers show in every vehicle of a train, and puts it right.
+    fn drivers_everywhere(&mut self, ui: &mut egui::Ui, now: f64) {
+        let all = self.places.everywhere_drivers();
+        let text = match all.len() {
+            0 => return,
+            1 => "The driver shows in every vehicle of a train.".to_string(),
+            n => format!("{n} drivers show in every vehicle of a train."),
+        };
+        ui.colored_label(theme::p().warn, text);
+        if theme::button(ui, "Only in the leading vehicle")
+            .on_hover_text("Each is then only in the cab the train is driven from: those facing the front while it runs forwards, those facing the rear while it runs backwards. A direction you set stays.")
+            .clicked()
+        {
+            let was = self.draft();
+            for i in all {
+                self.places.lead(i);
+            }
+            self.before("", was, now);
         }
     }
 
@@ -1272,6 +1301,11 @@ impl PlaceWindow {
                     .clicked()
                 {
                     self.add(self.copies(|t| t.mirrored(0)));
+                    if self.tab == Tab::Seats {
+                        for i in self.chosen.clone() {
+                            self.places.follow_direction(i);
+                        }
+                    }
                     did = true;
                 }
                 if theme::button(ui, "Remove")
@@ -1652,6 +1686,8 @@ impl PlaceWindow {
         let quarter = [0.0, 180.0, 90.0, -90.0];
         let near = |a: f64| ((heading - a + 540.0).rem_euclid(360.0) - 180.0).abs() < 1.0;
         let mut turn_to = None;
+        let mut lead = None;
+        let mut turned_round = false;
         form_row(ui, "Faces", "", |ui| {
             let names = ["Front", "Rear", "Left", "Right"];
             let now = quarter.iter().position(|q| near(*q)).unwrap_or(4);
@@ -1674,7 +1710,7 @@ impl PlaceWindow {
             form_row(
                 ui,
                 "Driving",
-                "In a train that runs both ways: when this driver is there",
+                "In a train that runs both ways: when this driver is there. It counts for every vehicle of the train alike.",
                 |ui| {
                     let names = ["Always", "Forwards", "Backwards"];
                     let at = match s.forward {
@@ -1684,19 +1720,19 @@ impl PlaceWindow {
                     };
                     if let Some(i) = theme::segments(ui, "places-forward", &names, at) {
                         s.forward = [None, Some(true), Some(false)][i];
+                        turned_round = true;
                     }
                 },
             );
-            if let Some(n) = self.places.nodes.iter().find(|n| n.leading) {
-                let mut on = s.node == n.name;
-                if ui.checkbox(&mut on, "Only at the head of the train").on_hover_text(format!("Hides the driver when another vehicle is in front, by putting them on {}, which the game shows only at the head of a train", n.name)).changed() {
-                    s.node = match on {
-                        true => n.name.clone(),
-                        false => {
-                            let all = &self.places.nodes;
-                            all.first().map(|n| n.name.clone()).unwrap_or_default()
-                        }
-                    };
+            let mut on = self.places.cab_of(&s.node).is_some();
+            if self.places.is_train() || on {
+                let hint = "Only the vehicle that leads the train then has this driver. The seat goes on a part that the game shows only there, such as a headlight, or on a new empty one.";
+                if ui
+                    .checkbox(&mut on, "Only in the leading vehicle")
+                    .on_hover_text(hint)
+                    .changed()
+                {
+                    lead = Some(on);
                 }
             }
         }
@@ -1748,6 +1784,15 @@ impl PlaceWindow {
             }
             if let Some(d) = turn_to {
                 o.set_heading(d);
+            }
+            if !self.places.seats.items[i].now.crew {
+                continue;
+            }
+            match lead {
+                Some(true) => self.places.lead(i),
+                Some(false) => self.places.unlead(i),
+                None if turned_round => self.places.follow_direction(i),
+                None => {}
             }
         }
     }
@@ -2137,6 +2182,17 @@ mod tests {
         assert!(w.places.seats.items.is_empty() && !w.is_changed());
         w.step_back(true);
         assert_eq!(w.places.seats.items.len(), 24);
+    }
+
+    #[test]
+    fn a_new_driver_only_leads() {
+        let mut w = window(Tab::Seats);
+        let view = Viewport::new(None);
+        (w.adding, w.crew) = (true, true);
+        w.act(click(5.0, 0.5), &view, 0.0);
+        assert!(w.places.everywhere_drivers().is_empty());
+        w.step_back(false);
+        assert!(!w.is_changed());
     }
 
     #[test]

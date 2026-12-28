@@ -30,6 +30,7 @@ mod model_details;
 mod model_edit;
 mod model_tree;
 mod nameplate;
+mod new_mod;
 mod pan_well;
 mod pantographs;
 mod part_groups;

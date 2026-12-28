@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use crate::budget;
+use crate::defs::{self, Named};
 use crate::lua::{line_col, ParseError, Span};
 use crate::mdl::Mdl;
 use crate::modjson::{check_mod_info, check_mod_json, SEVERITY_KEYS};
@@ -18,6 +19,7 @@ use crate::names::content_path_problems;
 use crate::path::{ResPath, Resolved, Scope};
 use crate::publish::{self, Audience};
 use crate::repair::{self, Repair};
+use crate::running;
 use crate::texture::levels_for;
 use crate::workspace::{Location, Workspace};
 
@@ -168,6 +170,8 @@ struct Ctx<'a> {
     referenced: BTreeSet<String>,
     /// Missing dependency → files that need it.
     undeclared: BTreeMap<String, BTreeSet<String>>,
+    /// What definitions point to and isn't there → the places that name it.
+    lost: BTreeMap<Resolved, Vec<Issue>>,
     /// Why some references couldn't be checked → how many.
     unchecked: BTreeMap<String, usize>,
     /// What was looked up already: the models of a mod mostly name the same files.
@@ -212,6 +216,7 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
         dependencies: BTreeSet::new(),
         referenced: BTreeSet::new(),
         undeclared: BTreeMap::new(),
+        lost: BTreeMap::new(),
         unchecked: BTreeMap::new(),
         seen: Default::default(),
         budget: Default::default(),
@@ -264,6 +269,11 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
     for f in &files {
         cx.check_menu_entry(f);
     }
+    cx.check_mod_scripts();
+    for f in files.iter().filter(|f| defs::kind(f).is_some()) {
+        cx.check_definition(f);
+    }
+    cx.report_lost();
     for f in files
         .iter()
         .filter(|f| f.to_ascii_lowercase().ends_with(".wav"))
@@ -681,10 +691,12 @@ impl Ctx<'_> {
             });
         }
         self.check_loose_parts(rel, &mdl);
+        self.check_running(rel, &mdl);
         self.check_cost(rel, &mdl);
         self.check_mesh_attributes(rel, &src, &mdl);
         self.check_animations(rel, &src, &mdl);
         self.check_sound_config(rel, &src, &mdl);
+        self.check_script(rel, &src, &mdl);
     }
 
     /// Draw calls, triangles and lights, by the wiki's Best Practices. A model that
@@ -802,6 +814,133 @@ impl Ctx<'_> {
         self.report.repairable(Repair::Loose);
     }
 
+    /// Wheels that the game won't turn, and doors that it won't open.
+    fn check_running(&mut self, rel: &str, mdl: &Mdl) {
+        let list = |names: &[String]| match names {
+            [one] => (format!("\"{one}\""), true),
+            [one, rest @ ..] => (format!("\"{one}\" and {} more", rest.len()), false),
+            [] => unreachable!("only called with some"),
+        };
+        let at = format!("content/{rel}");
+        let file = self.ws.current.content_dir().join(rel);
+        let renamed = running::renamed(mdl);
+        if let Some(first) = renamed.first() {
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!(
+                    "the vehicle lists the wheel \"{}\", but the part is called \"{}\", so the game won't turn it",
+                    first.listed, first.name
+                ),
+                Some("the game finds wheels by the names in `axles`, `wheels` and `steeringParts`"),
+            );
+            self.report.repairable(Repair::Wheels);
+        }
+        let idle: Vec<String> = repair::idle_wheels(self.ws, &file, mdl)
+            .into_iter()
+            .map(|i| i.name)
+            .filter(|n| !renamed.iter().any(|r| r.name == *n))
+            .collect();
+        if !idle.is_empty() {
+            let (names, one) = list(&idle);
+            let (looks, it) = if one {
+                ("looks like a wheel", "it")
+            } else {
+                ("look like wheels", "them")
+            };
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!("{names} {looks}, but roadVehicle.config doesn't list {it}, so the game won't turn {it}"),
+                Some("name front wheels in `wheels`, which roll and steer, and the others in `axles`"),
+            );
+            self.report.repairable(Repair::Wheels);
+        }
+        let bare = running::bare_doors(mdl);
+        if !bare.is_empty() {
+            let (names, _) = list(&bare);
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!(
+                    "{names} won't open close up: the door animations are only in a farther LOD"
+                ),
+                Some("each LOD needs its own `animations` on the door's node"),
+            );
+            self.report.repairable(Repair::Doors);
+        }
+        let stuck = running::stuck_doors(mdl);
+        if !stuck.is_empty() {
+            let (names, one) = list(&stuck);
+            self.report.push(
+                Severity::Warning,
+                Some(&at),
+                None,
+                format!("{names} won't open in the game: {} by open_all_doors, while another part has doors for one side", if one { "it opens" } else { "they open" }),
+                Some("the game plays open_all_doors only if no part has open_doors_left or open_doors_right"),
+            );
+            self.report.repairable(Repair::Doors);
+        }
+    }
+
+    /// The script that moves a vehicle's parts, and paths that lack the game's `::`.
+    fn check_script(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let astray = repair::game_paths(self.ws, mdl);
+        let config = mdl
+            .table()
+            .get_table("metadata")
+            .and_then(|m| m.get_table("transformatorConfig"));
+        let script = config
+            .and_then(|c| c.get_table("transformator"))
+            .and_then(|t| t.get("name"));
+        if let Some((n, name)) = script.and_then(|n| Some((n, n.as_str()?))) {
+            let at = ResPath::parse(name).map(|p| p.resolve(rel, &Scope::Current));
+            // The game's own scripts, and other mods', may lie where MCE can't look.
+            let gone = at.is_ok_and(|at| {
+                self.ws.is_current(&at.scope) && repair::is_there(self.ws, &at) == Some(false)
+            });
+            if gone && !name.is_empty() {
+                let games = astray.iter().any(|(span, _)| *span == n.span);
+                let hint = if games {
+                    format!("it is the game's own script, so write \"::{name}\"")
+                } else {
+                    "scripts of the game start with ::/, e.g. \"::/vehicle/shared/default_road.trf\"".into()
+                };
+                self.report.push(
+                    Severity::Error,
+                    Some(&format!("content/{rel}")),
+                    Some(line_col(src, n.span.start).0),
+                    format!("script \"{name}\" isn't in this mod, so wheels won't turn and doors won't open in the game"),
+                    Some(&hint),
+                );
+                if games {
+                    self.report.repairable(Repair::GamePaths);
+                }
+            }
+        }
+        let others: Vec<&(Span, String)> = astray
+            .iter()
+            .filter(|(span, _)| script.is_none_or(|n| n.span != *span))
+            .collect();
+        if let [(span, first), rest @ ..] = others.as_slice() {
+            let more = match rest.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            self.report.push(
+                Severity::Error,
+                Some(&format!("content/{rel}")),
+                Some(line_col(src, span.start).0),
+                format!("\"{first}\"{more} should start with ::, as the game has the file and this mod doesn't"),
+                Some("a path that starts with / leads into the mod itself; ::/ leads into the game"),
+            );
+            self.report.repairable(Repair::GamePaths);
+        }
+    }
+
     /// The sound set a model names, and the files it plays instead of the set's.
     fn check_sound_config(&mut self, rel: &str, src: &str, mdl: &Mdl) {
         let Some(sound) = mdl
@@ -897,12 +1036,170 @@ impl Ctx<'_> {
                 None,
             );
         }
+        // What a construction points to is looked up with the other definitions.
+        if kind == crate::asset_menu::Kind::Construction {
+            return;
+        }
         let Ok(c) = &entry.choices else { return };
         for t in crate::lua::string_tokens(&src).unwrap_or_default() {
             if !t.joined && c.list.iter().any(|x| x.model == t.text) {
                 self.check_ref(rel, &src, t.span, &t.text, "model");
             }
         }
+    }
+
+    /// The scripts that mod.json has the game run.
+    fn check_mod_scripts(&mut self) {
+        let Ok(src) = fs::read_to_string(self.ws.current.mod_json_path()) else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(src.trim_start_matches('\u{feff}')) else {
+            return;
+        };
+        for key in ["preRunScript", "runScript", "postRunScript"] {
+            let Some(name) = v[key]["fileName"].as_str().filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let file = name.split('@').next().unwrap_or(name);
+            let Ok(path) = ResPath::parse(file) else {
+                continue;
+            };
+            let at = path.resolve("mod.json", &Scope::Current);
+            if self.ws.is_current(&at.scope) && self.on_disk(&at).is_none() {
+                let line = src.find(&format!("\"{key}\"")).map(|i| line_col(&src, i).0);
+                self.report.push(
+                    Severity::Error,
+                    Some("mod.json"),
+                    line,
+                    format!(
+                        "{key} \"{name}\" not found: the mod has no {}.lua or .tl",
+                        at.content_path
+                    ),
+                    None,
+                );
+            }
+        }
+    }
+
+    /// The name on disk of something that is named without its `.lua` or `.tl`.
+    fn on_disk(&self, r: &Resolved) -> Option<&'static str> {
+        [".lua", ".tl"].into_iter().find(|ext| {
+            let file = Resolved {
+                scope: r.scope.clone(),
+                content_path: format!("{}{ext}", r.content_path),
+            };
+            matches!(self.locate(&file), Location::Found(_))
+        })
+    }
+
+    /// Stations, scenery, tracks, bridges, ground and so on: the files they point to
+    /// must exist.
+    fn check_definition(&mut self, rel: &str) {
+        let Some(src) = self.read_lua(rel) else {
+            return;
+        };
+        let refs = match defs::references(&src) {
+            Ok(r) => r,
+            Err(e) => return self.parse_failed(rel, &src, &e),
+        };
+        for r in refs {
+            // Paths that can't be read are for `check_ref` to report.
+            let at = ResPath::parse(&r.path)
+                .map(|p| p.resolve(rel, &Scope::Current))
+                .ok();
+            match (r.named, at) {
+                (Named::WithoutLua, Some(at)) => {
+                    let ext = self.on_disk(&at);
+                    if ext.is_none()
+                        && at.scope == Scope::BaseGame
+                        && self.ws.base_content.is_some()
+                    {
+                        // The game may keep some of these in ways of its own.
+                        let why = "the game's scripts and definitions that weren't found in its folder may be built in";
+                        *self.unchecked.entry(why.into()).or_default() += 1;
+                        continue;
+                    }
+                    let file = format!("{}{}", r.path, ext.unwrap_or(".lua"));
+                    self.check_named(rel, &src, r.span, &file, r.what, Some(at));
+                }
+                (Named::Picture, Some(at)) => self.check_picture(rel, &src, r.span, &r.path, &at),
+                (_, at) => self.check_named(rel, &src, r.span, &r.path, r.what, at),
+            }
+        }
+    }
+
+    /// [`Self::check_ref`] for a name in a definition, which keeps what is missing for
+    /// [`Self::report_lost`]: the files of a station may all name the same thing.
+    fn check_named(
+        &mut self,
+        rel: &str,
+        src: &str,
+        span: Span,
+        written: &str,
+        what: &str,
+        at: Option<Resolved>,
+    ) {
+        let before = self.report.issues.len();
+        let found = self.check_ref(rel, src, span, written, what).is_some();
+        let error = |i: &Issue| i.severity == Severity::Error;
+        let Some(at) = at.filter(|_| !found) else {
+            return;
+        };
+        if self.report.issues.len() > before && self.report.issues.last().is_some_and(error) {
+            self.lost
+                .entry(at)
+                .or_default()
+                .extend(self.report.issues.pop());
+        }
+    }
+
+    /// What definitions name and isn't there, once each. Only warnings: a name in a
+    /// file that is code may never be used.
+    fn report_lost(&mut self) {
+        for (at, places) in std::mem::take(&mut self.lost) {
+            let n = places.len() - 1;
+            let Some(mut first) = places.into_iter().next() else {
+                continue;
+            };
+            if n > 0 {
+                let s = if n == 1 { "" } else { "s" };
+                first
+                    .message
+                    .push_str(&format!(", also named in {n} more file{s}"));
+            }
+            let in_game = Resolved {
+                scope: Scope::BaseGame,
+                content_path: at.content_path.clone(),
+            };
+            let games = at.scope != Scope::BaseGame
+                && (matches!(self.locate(&in_game), Location::Found(_))
+                    || self.on_disk(&in_game).is_some());
+            first.severity = Severity::Warning;
+            first.hint = Some(if games {
+                format!("the game has one there; to use that, write \"{in_game}\"")
+            } else {
+                "it won't be there in the game if this file uses it".into()
+            });
+            self.report.issues.push(first);
+        }
+    }
+
+    /// A picture for the menus. `check_menu_entry` looks after those of constructions.
+    fn check_picture(&mut self, rel: &str, src: &str, span: Span, written: &str, at: &Resolved) {
+        if defs::kind(rel) == Some("con")
+            || self.ws.content_root(&at.scope).is_err()
+            || crate::asset_menu::picture_file(self.ws, at).is_some()
+            || self.ws.base_file_doubt(at).is_some()
+        {
+            return;
+        }
+        self.report.push(
+            Severity::Warning,
+            Some(&format!("content/{rel}")),
+            Some(line_col(src, span.start).0),
+            format!("the picture {written} isn't there"),
+            None,
+        );
     }
 
     /// The game wants mono, 16-bit, 48,000 Hz sounds.

@@ -28,6 +28,7 @@ pub enum ToolIcon {
     Ball,
     Cube,
     Folder,
+    NewFolder,
     Magnifier,
     Download,
     Copies,
@@ -316,6 +317,20 @@ impl ToolIcon {
                     (2.0, 20.0),
                 ]);
                 line(&[(2.0, 11.5), (22.0, 11.5)]);
+            }
+            ToolIcon::NewFolder => {
+                // The folder, with a plus in place of its corner.
+                line(&[
+                    (12.0, 20.0),
+                    (2.0, 20.0),
+                    (2.0, 4.0),
+                    (9.0, 4.0),
+                    (11.5, 7.5),
+                    (22.0, 7.5),
+                    (22.0, 11.0),
+                ]);
+                line(&[(18.0, 13.5), (18.0, 22.5)]);
+                line(&[(13.5, 18.0), (22.5, 18.0)]);
             }
             ToolIcon::Magnifier => {
                 ring((10.0, 10.0), 7.5);

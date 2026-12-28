@@ -454,6 +454,11 @@ fn start_page(
             "Opens the Livery Wizard.",
         ),
         (
+            Cmd::NewMod,
+            "Start a new mod",
+            "Makes an empty mod to fill with the other tools.",
+        ),
+        (
             Cmd::OpenMod,
             "Open a mod",
             "Opens a mod folder and lists its models.",

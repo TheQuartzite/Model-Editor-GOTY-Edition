@@ -38,6 +38,7 @@ return {
 		description = { name = _("VEHICLE_BUS_NAME"), description = _("VEHICLE_BUS_DESC") },
 		availability = { yearFrom = 1995, yearTo = 0 },
 		soundConfig = { soundSet = { name = "sound/bus.snd" } },
+		transformatorConfig = { transformator = { name = "bus.trf" } },
 	},
 }
 end
@@ -90,6 +91,11 @@ fn original_mod(root: &Path) {
     );
     write(root, "content/shared/wheel.msh.blob", "\0");
     write(root, "content/vehicle/bus/city/sound/bus.snd.lua", SND);
+    write(
+        root,
+        "content/vehicle/bus/city/bus.trf.lua",
+        "function data() return { } end",
+    );
     write(root, "content/vehicle/bus/city/mat/body.mtl", BODY_MTL);
     write(
         root,
@@ -194,6 +200,10 @@ fn repaint_from_another_mod_writes_a_valid_mod() {
     assert!(
         mdl_text.contains("\"someone_bus::/vehicle/bus/city/sound/bus.snd\""),
         "the repaint sounds like the original"
+    );
+    assert!(
+        mdl_text.contains("\"someone_bus::/vehicle/bus/city/bus.trf\""),
+        "the repaint moves like the original"
     );
     assert!(
         mdl_text.contains("\"VEHICLE_BUS_DESC\""),
@@ -326,7 +336,7 @@ fn wizard_mistakes_are_explained() {
     write(dir.path(), "x.dds", "dds");
     let spec = LiverySpec {
         textures: vec![TextureChoice {
-            material: body,
+            material: body.clone(),
             map: "map_emissive".into(),
             file: dir.path().join("x.dds"),
         }],
@@ -334,4 +344,16 @@ fn wizard_mistakes_are_explained() {
     };
     let e = plan_livery(&ws, &src, &spec).unwrap_err().to_string();
     assert!(e.contains("no map_emissive"), "{e}");
+    let spec = LiverySpec {
+        textures: vec![TextureChoice {
+            material: body,
+            map: "map_albedo_opacity".into(),
+            file: dir.path().join("x.dds"),
+        }],
+        ..spec
+    };
+    // A mod.json that can't be read is never replaced with a new one.
+    write(&dir.path().join("out"), "mod.json", "{ \"modId\": \"q\", ");
+    let e = plan_livery(&ws, &src, &spec).unwrap_err().to_string();
+    assert!(e.contains("mod.json"), "{e}");
 }

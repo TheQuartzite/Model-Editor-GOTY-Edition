@@ -128,6 +128,8 @@ pub struct Workspace {
     pub base_content: Option<PathBuf>,
     /// Other mods by `modId` → their `content/` folder.
     pub other_mods: BTreeMap<String, PathBuf>,
+    /// The Mod.io numbers of mods in the Mod Hub folder, by `modId`.
+    pub modio_ids: BTreeMap<String, String>,
 }
 
 impl Workspace {
@@ -139,6 +141,7 @@ impl Workspace {
             current_id,
             base_content: None,
             other_mods: BTreeMap::new(),
+            modio_ids: BTreeMap::new(),
         }
     }
 
@@ -204,6 +207,10 @@ impl Workspace {
             };
             let m = ModFolder::new(root);
             if let Some(id) = m.mod_id() {
+                let number = e.file_name().to_string_lossy().into_owned();
+                if number.bytes().all(|b| b.is_ascii_digit()) {
+                    self.modio_ids.insert(id.clone(), number);
+                }
                 self.other_mods.entry(id).or_insert_with(|| m.content_dir());
                 n += 1;
             }

@@ -5,8 +5,10 @@ use std::path::Path;
 
 use tpf3_formats::path::rebase_for_copy;
 use tpf3_formats::path::Scope;
+use tpf3_formats::repair::Repair;
 use tpf3_formats::validate::{validate, Severity};
 use tpf3_formats::workspace::Workspace;
+use tpf3_formats::write::CommitOptions;
 
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
@@ -485,4 +487,129 @@ fn sound_sets_are_checked() {
     has(Severity::Error, "sound \"gone.wav\" not found");
     has(Severity::Warning, "22050 Hz");
     assert_eq!(r.issues.len(), 4, "{:#?}", r.issues);
+}
+
+/// Stations, tracks and the like name scripts and each other without the `.lua`.
+#[test]
+fn what_definitions_point_to_must_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = dir.path().join("mine");
+    base_mod(&m, "mine");
+    write(
+        &m,
+        "mod.json",
+        r#"{ "modId": "mine", "revision": 1, "runScript": { "fileName": "mine::/mod.script@runFn" },
+            "postRunScript": { "fileName": "mine::/gone.script@runFn" } }"#,
+    );
+    write(&m, "content/mod.script.tl", "return {}");
+    write(&m, "content/track/ui/t@2x.tga", "");
+    write(
+        &m,
+        "content/track/t.street.lua",
+        "function data() return {} end",
+    );
+    write(
+        &m,
+        "content/track/t.street_template.lua",
+        r#"local dir = "x/" function data() return {
+            icon = "ui/t.tga", previewIcon = "ui/lost.tga",
+            streetStyle = "mine::/track/t.street", fillGroundTex = "::/track/ballast.gtex",
+            catenaryAdd = "wires.street_template", a = dir .. "joined.mdl",
+        } end"#,
+    );
+    write(
+        &m,
+        "content/hut/hut.con.lua",
+        r#"function data() return {
+            updateScript = { fileName = "hut.script@updateFn" },
+            model = "/vehicle/bus/bus.mdl", other = "/hut/hut.mdl", far = "someone::/x.mdl",
+        } end"#,
+    );
+    let r = validate(&Workspace::new(&m));
+    let mut got: Vec<String> = (r.issues.iter())
+        .filter(|i| i.severity != Severity::Info)
+        .map(|i| i.message.split(" (").next().unwrap().to_string())
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "model \"/hut/hut.mdl\" not found",
+            "postRunScript \"mine::/gone.script@runFn\" not found: the mod has no gone.script.lua or .tl",
+            "script \"hut.script.lua\" not found",
+            "the picture ui/lost.tga isn't there",
+            "track or street \"wires.street_template.lua\" not found",
+            "uses files from mod 'someone', but mod.json doesn't list it as a dependency",
+        ]
+    );
+}
+
+#[test]
+fn a_copied_vehicle_must_name_the_games_files_with_colons() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("mods/quarter_bus_1");
+    base_mod(&root, "quarter_bus");
+    let rel = "content/vehicle/bus/city/city.mdl";
+    let copied = MDL.replace(
+        "metadata = {",
+        r#"metadata = {
+		soundConfig = { soundSet = { name = "/vehicle/bus/shared/sound/bus.snd" } },
+		transformatorConfig = { transformator = { name = "/vehicle/shared/default_road.trf" } },
+		note = { "/vehicle/bus/emissive/lights.mtl", "/vehicle/bus/own/shared/own.trf" },"#,
+    );
+    write(&root, "content/vehicle/bus/own/shared/own.trf.lua", "");
+    write(&root, rel, &copied);
+    let game = dir.path().join("game");
+    let base = game.join("base/content");
+    write(&base, "vehicle/shared/default_road.trf.lua", "");
+    write(&base, "vehicle/bus/shared/sound/bus.snd.lua", "");
+    write(&base, "vehicle/bus/emissive/lights.mtl", "");
+
+    let mended = |ws: &Workspace| {
+        let report = validate(ws);
+        let script = report
+            .issues
+            .iter()
+            .find(|i| {
+                i.message
+                    .starts_with("script \"/vehicle/shared/default_road.trf\"")
+            })
+            .unwrap_or_else(|| panic!("{:#?}", report.issues));
+        assert_eq!(script.severity, Severity::Error);
+        assert_eq!(script.repair, Some(Repair::GamePaths));
+        let opts = CommitOptions {
+            allow_overwrite: true,
+            backup_dir: None,
+            protected: Vec::new(),
+        };
+        let plan = Repair::GamePaths.plan(ws).unwrap();
+        plan.commit(&opts).unwrap();
+        let left = validate(ws).issues;
+        assert!(
+            left.iter().all(|i| i.repair != Some(Repair::GamePaths)),
+            "{left:#?}"
+        );
+        fs::read_to_string(root.join(rel)).unwrap()
+    };
+    // Without the game folder, what lies in a shared folder is surely the game's.
+    let blind = mended(&Workspace::new(root.clone()));
+    let some = copied
+        .replace("\"/vehicle/bus/shared", "\"::/vehicle/bus/shared")
+        .replace("\"/vehicle/shared", "\"::/vehicle/shared");
+    assert_eq!(blind, some);
+
+    write(&root, rel, &copied);
+    let mut ws = Workspace::new(root.clone());
+    assert!(ws.set_game_dir(&game));
+    let all = some.replace("\"/vehicle/bus/emissive", "\"::/vehicle/bus/emissive");
+    assert_eq!(mended(&ws), all);
+
+    // A script that neither has can't be put right.
+    write(&root, rel, &copied.replace("default_road", "gone"));
+    let report = validate(&ws);
+    let gone = report
+        .issues
+        .iter()
+        .find(|i| i.message.contains("gone.trf"));
+    assert_eq!(gone.unwrap().repair, None);
 }

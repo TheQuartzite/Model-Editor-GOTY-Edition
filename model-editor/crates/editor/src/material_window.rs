@@ -18,6 +18,7 @@ use tpf3_formats::material::{
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mdl_edit::{self, num};
 use tpf3_formats::mtl::{friendly_map_name, type_is_skinned, type_needs_uv1, Mtl};
+use tpf3_formats::needs;
 use tpf3_formats::path::{reference_to, Resolved, Scope};
 use tpf3_formats::scene;
 use tpf3_formats::workspace::{Location, Workspace};
@@ -613,6 +614,10 @@ impl MaterialWindow {
                 }
                 select = Some(reference);
             }
+        }
+        for note in needs::add_to(ws, &mut files) {
+            message.push_str(". ");
+            message.push_str(&note);
         }
         crashlog::action(format!("material: {message}"));
         match fileops::write_files(message, files, backup, protected) {

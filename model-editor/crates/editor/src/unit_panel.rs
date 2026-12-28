@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, RichText};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mu::{self, CarFlags, MultipleUnit, UnitPart};
+use tpf3_formats::needs;
 use tpf3_formats::scene::{ConsistCar, ModelLocation};
 use tpf3_formats::workspace::Workspace;
 use tpf3_formats::write::{CommitOptions, WritePlan};
@@ -166,6 +167,7 @@ impl UnitEditor {
     /// Write the unit. `force` overwrites a file that changed on disk meanwhile.
     fn save(
         &mut self,
+        ws: &Workspace,
         protected: Vec<PathBuf>,
         backup: PathBuf,
         force: bool,
@@ -182,8 +184,12 @@ impl UnitEditor {
             Some(src) => self.unit.apply_to(src).map_err(|e| e.to_string())?,
             None => self.unit.to_new_file(),
         };
+        let mut files = vec![(self.file.clone(), Some(text.clone().into_bytes()))];
+        let notes = needs::add_to(ws, &mut files);
         let mut plan = WritePlan::new();
-        plan.add(self.file.clone(), text.clone().into_bytes());
+        for (path, bytes) in files {
+            plan.add(path, bytes.unwrap_or_default());
+        }
         let report = plan
             .commit(&CommitOptions {
                 allow_overwrite: true,
@@ -195,14 +201,15 @@ impl UnitEditor {
         self.disk = Some(text);
         self.saved = self.unit.clone();
         self.changed_outside = false;
-        Ok(match report.backup_folder {
+        let saved = match report.backup_folder {
             Some(b) => format!(
                 "Saved {} (the old one is backed up in {})",
                 self.file.display(),
                 b.display()
             ),
             None => format!("Saved {}", self.file.display()),
-        })
+        };
+        Ok([vec![saved], notes].concat().join(". "))
     }
 
     fn revert(&mut self, ws: &Workspace) {
@@ -522,7 +529,7 @@ if theme::small_button_ex(ui, "Up", i > 0)
                 .on_hover_text("Write the .mu.lua. Anything else in the file stays as it is; the old file is backed up.")
                 .clicked()
             {
-                ev = match self.save(protected.clone(), backup.clone(), false) {
+                ev = match self.save(ws, protected.clone(), backup.clone(), false) {
                     Ok(m) => UnitEvent::Status(m),
                     Err(e) => UnitEvent::Status(format!("Not saved: {e}")),
                 };
@@ -555,7 +562,7 @@ if theme::small_button_ex(ui, "Up", i > 0)
             ui.horizontal(|ui| {
                 theme::button_group(ui, |ui| {
                     if theme::button(ui, "Save anyway").clicked() {
-                        ev = match self.save(protected.clone(), backup.clone(), true) {
+                        ev = match self.save(ws, protected.clone(), backup.clone(), true) {
                             Ok(m) => UnitEvent::Status(m),
                             Err(e) => UnitEvent::Status(format!("Not saved: {e}")),
                         };

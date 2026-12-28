@@ -10,6 +10,7 @@ use crate::fileops::looks_like_file;
 use crate::lua::{Edits, Span};
 use crate::mdl::Mdl;
 use crate::modjson::{ModJson, SEVERITIES, SEVERITY_KEYS};
+use crate::needs;
 use crate::panwell::CutModel;
 use crate::path::{ResPath, Resolved, Scope};
 use crate::ride::{self, Loose};
@@ -36,6 +37,10 @@ pub enum Repair {
     /// Paths to the game's own files that leave out its `::`, so the game looks for them
     /// in the mod.
     GamePaths,
+    /// Mods that files of this one come from and mod.json doesn't list, or not in full.
+    Dependencies,
+    /// Paths to files of a mod that this one needs, without that mod's id.
+    ModPaths,
 }
 
 impl Repair {
@@ -54,6 +59,10 @@ impl Repair {
             }
             Repair::GamePaths => {
                 "Put :: before the paths of the game's own files, in every model of the mod. Files that the mod has itself are left alone"
+            }
+            Repair::Dependencies => "List every mod whose files this one uses in mod.json, with all the fields that published mods write",
+            Repair::ModPaths => {
+                "Put the id of the needed mod before the paths of its files, in every model of the mod"
             }
         }
     }
@@ -112,16 +121,40 @@ impl Repair {
                 if found.is_empty() {
                     return Ok(None);
                 }
-                let mut e = Edits::new();
-                for (span, path) in found {
-                    e.replace_string(span, &format!("::{path}"));
-                }
-                let text = e.apply(&mdl.file.src).map_err(|e| e.to_string())?;
-                Mdl::parse(text).map(Some).map_err(|e| e.to_string())
+                let new = found.into_iter().map(|(s, path)| (s, format!("::{path}")));
+                with_paths(mdl, new).map(Some)
             })?,
+            Repair::Dependencies => {
+                for (path, _, after) in needs::repaired(ws)? {
+                    plan.add(path, after);
+                }
+            }
+            Repair::ModPaths => {
+                let listed = needs::listed(ws);
+                every_model(ws, &mut plan, |path, mdl| {
+                    let Some(at) = ws.resolve_file(path) else {
+                        return Ok(None);
+                    };
+                    let found = needs::stray_paths(ws, &listed, &at.content_path, mdl);
+                    if found.is_empty() {
+                        return Ok(None);
+                    }
+                    with_paths(mdl, found).map(Some)
+                })?
+            }
         }
         Ok(plan)
     }
+}
+
+/// The model with these strings in it replaced.
+fn with_paths(mdl: &Mdl, new: impl IntoIterator<Item = (Span, String)>) -> Result<Mdl, String> {
+    let mut e = Edits::new();
+    for (span, path) in new {
+        e.replace_string(span, &path);
+    }
+    let text = e.apply(&mdl.file.src).map_err(|e| e.to_string())?;
+    Mdl::parse(text).map_err(|e| e.to_string())
 }
 
 /// Write the models of the mod that `mend` changes.

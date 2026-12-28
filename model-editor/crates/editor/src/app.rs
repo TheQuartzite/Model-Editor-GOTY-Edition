@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, RichText};
 use tpf3_formats::fileops::{self, Op};
 use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mtl::{friendly_map_name, Mtl};
+use tpf3_formats::needs;
 use tpf3_formats::path::{ResPath, Resolved, Scope};
 use tpf3_formats::publish::Audience;
 use tpf3_formats::repair::Repair;
@@ -584,6 +585,7 @@ impl App {
         for r in &cfg.extra_mods {
             ws.add_mod_root(r);
         }
+        ws.set_game_mod_dirs(&cfg.game_mod_dirs());
         ws
     }
 
@@ -3534,7 +3536,8 @@ if theme::button(ui, "Report it…").clicked() {
         match w.show(ctx, model.as_ref()) {
             SoundEvent::None => {}
             SoundEvent::Close => return,
-            SoundEvent::Write(x) => {
+            SoundEvent::Write(mut x) => {
+                let notes = needs::add_to(&self.ws, &mut x.files);
                 crashlog::action(format!("{}: {} files", x.message, x.files.len()));
                 match fileops::write_files(
                     x.message,
@@ -3543,7 +3546,7 @@ if theme::button(ui, "Report it…").clicked() {
                     self.cfg.protected_dirs(),
                 ) {
                     Ok(done) => {
-                        self.status = done.message.clone();
+                        self.status = [vec![done.message.clone()], notes].concat().join(". ");
                         self.last_file_op = Some(done);
                         if x.model {
                             self.after_file_change(None);

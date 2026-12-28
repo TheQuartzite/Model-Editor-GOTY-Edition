@@ -130,6 +130,10 @@ pub struct Workspace {
     pub other_mods: BTreeMap<String, PathBuf>,
     /// The Mod.io numbers of mods in the Mod Hub folder, by `modId`.
     pub modio_ids: BTreeMap<String, String>,
+    /// Mods the game itself finds outside the Mod Hub, by `modId` → their folder. Empty if
+    /// it isn't known where the game looks.
+    pub game_mods: BTreeMap<String, PathBuf>,
+    game_dirs_known: bool,
 }
 
 impl Workspace {
@@ -142,7 +146,37 @@ impl Workspace {
             base_content: None,
             other_mods: BTreeMap::new(),
             modio_ids: BTreeMap::new(),
+            game_mods: BTreeMap::new(),
+            game_dirs_known: false,
         }
+    }
+
+    /// Say where the game looks for mods beside the Mod Hub: its staging area first, then
+    /// its folder for mods installed by hand.
+    pub fn set_game_mod_dirs(&mut self, dirs: &[PathBuf]) {
+        let found = (dirs.iter())
+            .filter_map(|d| fs::read_dir(d).ok())
+            .flat_map(|d| d.flatten())
+            .map(|e| ModFolder::new(e.path()));
+        for m in found {
+            if let Some(id) = m.mod_id() {
+                self.game_mods.entry(id).or_insert(m.root);
+            }
+        }
+        self.game_dirs_known = !dirs.is_empty();
+    }
+
+    /// Whether the game finds this mod. `None` if that isn't known.
+    pub fn game_sees(&self, id: &str) -> Option<bool> {
+        let install = self
+            .base_content
+            .as_ref()
+            .and_then(|c| c.ancestors().nth(2));
+        let dlc =
+            || (self.other_mods.get(id).zip(install)).is_some_and(|(m, dir)| m.starts_with(dir));
+        let hub = || self.modio_ids.contains_key(id);
+        self.game_dirs_known
+            .then(|| self.game_mods.contains_key(id) || hub() || dlc())
     }
 
     /// Point at the game install. Accepts the install folder (containing

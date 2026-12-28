@@ -1351,6 +1351,11 @@ Besides missing files and paths, **Validate** runs the rules in the official
   doors of one side, which on road vehicles and ships keeps them shut; **Fix** mends both;
 - the script that turns wheels and opens doors exists, and paths to the game's own files
   start with `::`, as the game looks for them in the mod otherwise; **Fix** adds it;
+- mods that this one needs are listed in `mod.json` with all the fields that published mods
+  write, and paths to their files start with their id; **Fix** does both;
+- those mods, and the ones they need in turn, are where the game looks for mods, in a
+  revision that `mod.json` accepts. The game also wants them switched on in its mod list,
+  which MCE can't see;
 - a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
   48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);

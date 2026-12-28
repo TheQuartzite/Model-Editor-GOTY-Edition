@@ -46,6 +46,24 @@ pub struct Dependency {
     pub extra: Map<String, Value>,
 }
 
+impl Dependency {
+    /// Write out every field that published mods do, an unknown `url` as "" like theirs.
+    /// What is there stays; the rest gets what leaving it out means.
+    pub fn complete(&mut self, name: &str) {
+        self.target.revision_min.get_or_insert(1);
+        self.target.revision_max.get_or_insert(-1);
+        let info = self.mod_info.get_or_insert_with(|| DependencyInfo {
+            display_name: None,
+            url: None,
+            extra: Map::new(),
+        });
+        info.display_name.get_or_insert_with(|| name.to_string());
+        info.url.get_or_insert_with(String::new);
+        self.load_before.get_or_insert(true);
+        self.optional.get_or_insert(false);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModRef {
@@ -102,22 +120,20 @@ impl ModJson {
         if self.depends_on(mod_id) {
             return;
         }
-        self.dependencies.push(Dependency {
+        let mut d = Dependency {
             target: ModRef {
                 mod_id: mod_id.to_string(),
-                revision_min: Some(1),
-                revision_max: Some(-1),
+                revision_min: None,
+                revision_max: None,
                 extra: Map::new(),
             },
-            mod_info: display_name.map(|n| DependencyInfo {
-                display_name: Some(n.to_string()),
-                url: None,
-                extra: Map::new(),
-            }),
-            load_before: Some(true),
-            optional: Some(false),
+            mod_info: None,
+            load_before: None,
+            optional: None,
             extra: Map::new(),
-        });
+        };
+        d.complete(display_name.unwrap_or(mod_id));
+        self.dependencies.push(d);
     }
 
     pub fn to_json(&self) -> String {

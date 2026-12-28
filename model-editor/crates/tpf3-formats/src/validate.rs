@@ -12,10 +12,11 @@ use crate::budget;
 use crate::defs::{self, Named};
 use crate::lua::{line_col, ParseError, Span};
 use crate::mdl::Mdl;
-use crate::modjson::{check_mod_info, check_mod_json, SEVERITY_KEYS};
+use crate::modjson::{check_mod_info, check_mod_json, ModJson, SEVERITY_KEYS};
 use crate::msh;
 use crate::mtl::Mtl;
 use crate::names::content_path_problems;
+use crate::needs;
 use crate::path::{ResPath, Resolved, Scope};
 use crate::publish::{self, Audience};
 use crate::repair::{self, Repair};
@@ -166,6 +167,8 @@ struct Ctx<'a> {
     ws: &'a Workspace,
     report: Report,
     dependencies: BTreeSet<String>,
+    /// Those of them that MCE knows → their `content/` folder.
+    listed: BTreeMap<String, PathBuf>,
     /// Files in this mod that something points to (content paths).
     referenced: BTreeSet<String>,
     /// Missing dependency → files that need it.
@@ -214,6 +217,7 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
         ws,
         report: Report::default(),
         dependencies: BTreeSet::new(),
+        listed: BTreeMap::new(),
         referenced: BTreeSet::new(),
         undeclared: BTreeMap::new(),
         lost: BTreeMap::new(),
@@ -317,6 +321,9 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
             ),
             Some("add it to \"dependencies\" in mod.json so the game loads it first"),
         );
+        if ws.other_mods.contains_key(&id) {
+            cx.report.repairable(Repair::Dependencies);
+        }
     }
     for (why, n) in std::mem::take(&mut cx.unchecked) {
         let s = if n == 1 { "" } else { "s" };
@@ -427,6 +434,29 @@ impl Ctx<'_> {
                     self.dependencies.insert(id.to_string());
                 }
             }
+        }
+        self.listed = needs::listed(self.ws);
+        if let Ok(mj) = serde_json::from_value::<ModJson>(v) {
+            let sparse = needs::sparse(&mj).join(", ");
+            if !sparse.is_empty() {
+                self.report.push(
+                    Severity::Info,
+                    Some("mod.json"),
+                    None,
+                    format!("the dependency on {sparse} lacks fields that published mods write"),
+                    Some("the wiki calls most of them optional, but the game has ignored mods whose mod.json lacked other fields"),
+                );
+                self.report.repairable(Repair::Dependencies);
+            }
+        }
+        for t in needs::troubles(self.ws) {
+            let severity = if t.sure {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            self.report
+                .push(severity, Some("mod.json"), None, t.message, Some(t.hint));
         }
     }
 
@@ -888,6 +918,21 @@ impl Ctx<'_> {
 
     /// The script that moves a vehicle's parts, and paths that lack the game's `::`.
     fn check_script(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let strays = needs::stray_paths(self.ws, &self.listed, rel, mdl);
+        if let [(span, new), rest @ ..] = strays.as_slice() {
+            let more = match rest.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            self.report.push(
+                Severity::Error,
+                Some(&format!("content/{rel}")),
+                Some(line_col(src, span.start).0),
+                format!("the path of \"{new}\"{more} lacks the id of the mod that has the file"),
+                Some("listing a mod in mod.json isn't enough: the game looks in this mod unless the path starts with the other one's id and ::"),
+            );
+            self.report.repairable(Repair::ModPaths);
+        }
         let astray = repair::game_paths(self.ws, mdl);
         let config = mdl
             .table()

@@ -200,7 +200,9 @@ fn a_repaint_must_declare_its_dependency_and_can_be_checked_against_it() {
     write(
         &repaint,
         "mod.json",
-        r#"{ "modId": "quarter_bus_red", "revision": 1, "dependencies": [ { "mod": { "modId": "someone_bus" } } ] }"#,
+        r#"{ "modId": "quarter_bus_red", "revision": 1, "dependencies": [ {
+            "mod": { "modId": "someone_bus", "revisionMin": 1, "revisionMax": -1 },
+            "modInfo": { "displayName": "Bus", "url": "" }, "loadBefore": true, "optional": false } ] }"#,
     );
     let r = validate(&ws);
     assert!(r.issues.is_empty(), "{:#?}", r.issues);

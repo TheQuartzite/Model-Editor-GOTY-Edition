@@ -217,6 +217,26 @@ impl Config {
         (!own && !protected).then_some(found)
     }
 
+    /// Where the game looks for mods beside the Mod Hub: its staging area, and the folder
+    /// next to it for mods installed by hand. Empty if that isn't known.
+    pub fn game_mod_dirs(&self) -> Vec<PathBuf> {
+        let steam = || {
+            platform::home()
+                .map(|h| tpf3_formats::modio::detect_staging_dirs(&h))
+                .unwrap_or_default()
+        };
+        // Your own staging area may be the very one the game reads.
+        let own = || {
+            self.staging_area()
+                .filter(|s| steam().iter().any(|d| same_folder(d, s)))
+        };
+        let Some(staging) = self.game_staging_area().or_else(own) else {
+            return Vec::new();
+        };
+        let by_hand = staging.with_file_name("mods");
+        vec![staging, by_hand]
+    }
+
     /// Steam's staging areas on this computer, one per account, without your own.
     pub fn game_staging_choices(&self) -> Vec<PathBuf> {
         let own = self.staging_area();

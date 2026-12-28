@@ -8,6 +8,7 @@ use std::sync::mpsc;
 
 use eframe::egui::{self, RichText};
 use tpf3_formats::mtl::Mtl;
+use tpf3_formats::needs;
 use tpf3_formats::path::{reference_to, Resolved, Scope};
 use tpf3_formats::workspace::Workspace;
 use tpf3_formats::write::{CommitOptions, WritePlan};
@@ -545,7 +546,11 @@ pub fn apply(
             "that texture slot isn't in the material any more (was it changed on disk?)".into(),
         );
     }
-    plan.add(b.mtl_file.clone(), after.clone().into_bytes());
+    let mut files = vec![(b.mtl_file.clone(), Some(after.clone().into_bytes()))];
+    let notes = needs::add_to(ws, &mut files);
+    for (path, bytes) in files {
+        plan.add(path, bytes.unwrap_or_default());
+    }
     plan.commit(&CommitOptions {
         allow_overwrite: true,
         backup_dir: Some(backup_dir.to_path_buf()),
@@ -555,6 +560,10 @@ pub fn apply(
     let mut message = format!("Now using {reference}");
     if let Some(d) = copied {
         message.push_str(&format!(" (copied to {})", d.display()));
+    }
+    for note in notes {
+        message.push_str(". ");
+        message.push_str(&note);
     }
     Ok(Swapped {
         message,

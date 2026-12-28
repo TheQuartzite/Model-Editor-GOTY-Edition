@@ -152,6 +152,9 @@ fn setup() -> Setup {
     let donor = write_mod(&other, "donor", "loco.mdl", DONOR);
     let mut ws = Workspace::new(&root);
     ws.add_mod_root(&other).unwrap();
+    ws.modio_ids.insert("donor".into(), "555".into());
+    fs::create_dir_all(root.join("_metadata")).unwrap();
+    fs::write(root.join("_metadata/modinfo.json"), r#"{ "name": "Mine" }"#).unwrap();
     let at = |id: &str, f: &str| Resolved {
         scope: Scope::Mod(id.into()),
         content_path: format!("vehicle/train/{id}/{f}"),
@@ -386,7 +389,8 @@ fn brings_a_part_in_from_another_mod() {
             "light {p:?} outside"
         );
     }
-    let (_, _, mj) = c.mod_json.clone().unwrap();
+    let (_, _, mj) = c.mod_files[0].clone();
+    assert!(c.mod_files[1].2.contains("\"555\""), "its Mod.io number");
     assert!(mj.contains("\"donor\""));
     // It writes, loads in the preview and undoes.
     let done = c.commit(&s.file, CAR, &s.root.join("bak"), vec![]).unwrap();
@@ -425,7 +429,7 @@ fn duplicates_a_part_of_the_same_model_without_a_dependency() {
         lights: false,
     };
     let c = parts::add_parts(&s.ws, &s.at, &m, &spec).unwrap();
-    assert!(c.mod_json.is_none());
+    assert!(c.mod_files.is_empty());
     let m2 = Mdl::parse(c.text).unwrap();
     let n = m2
         .placed_nodes(0)

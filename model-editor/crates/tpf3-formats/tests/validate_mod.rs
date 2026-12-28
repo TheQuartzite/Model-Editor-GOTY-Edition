@@ -486,3 +486,58 @@ fn sound_sets_are_checked() {
     has(Severity::Warning, "22050 Hz");
     assert_eq!(r.issues.len(), 4, "{:#?}", r.issues);
 }
+
+/// Stations, tracks and the like name scripts and each other without the `.lua`.
+#[test]
+fn what_definitions_point_to_must_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = dir.path().join("mine");
+    base_mod(&m, "mine");
+    write(
+        &m,
+        "mod.json",
+        r#"{ "modId": "mine", "revision": 1, "runScript": { "fileName": "mine::/mod.script@runFn" },
+            "postRunScript": { "fileName": "mine::/gone.script@runFn" } }"#,
+    );
+    write(&m, "content/mod.script.tl", "return {}");
+    write(&m, "content/track/ui/t@2x.tga", "");
+    write(
+        &m,
+        "content/track/t.street.lua",
+        "function data() return {} end",
+    );
+    write(
+        &m,
+        "content/track/t.street_template.lua",
+        r#"local dir = "x/" function data() return {
+            icon = "ui/t.tga", previewIcon = "ui/lost.tga",
+            streetStyle = "mine::/track/t.street", fillGroundTex = "::/track/ballast.gtex",
+            catenaryAdd = "wires.street_template", a = dir .. "joined.mdl",
+        } end"#,
+    );
+    write(
+        &m,
+        "content/hut/hut.con.lua",
+        r#"function data() return {
+            updateScript = { fileName = "hut.script@updateFn" },
+            model = "/vehicle/bus/bus.mdl", other = "/hut/hut.mdl", far = "someone::/x.mdl",
+        } end"#,
+    );
+    let r = validate(&Workspace::new(&m));
+    let mut got: Vec<String> = (r.issues.iter())
+        .filter(|i| i.severity != Severity::Info)
+        .map(|i| i.message.split(" (").next().unwrap().to_string())
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "model \"/hut/hut.mdl\" not found",
+            "postRunScript \"mine::/gone.script@runFn\" not found: the mod has no gone.script.lua or .tl",
+            "script \"hut.script.lua\" not found",
+            "the picture ui/lost.tga isn't there",
+            "track or street \"wires.street_template.lua\" not found",
+            "uses files from mod 'someone', but mod.json doesn't list it as a dependency",
+        ]
+    );
+}

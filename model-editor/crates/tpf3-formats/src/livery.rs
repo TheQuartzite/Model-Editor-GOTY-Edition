@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crate::lua::Edits;
 use crate::mdl::Mdl;
-use crate::modjson::{Author, ModInfo, ModJson, MAX_NAME_LEN};
+use crate::modjson::{with_modio_ids, Author, ModInfo, ModJson, MAX_NAME_LEN};
 use crate::mtl::Mtl;
 use crate::path::{rebase_for_copy, ResPath, Resolved, Scope};
 use crate::workspace::{Location, ModFolder, Workspace};
@@ -427,7 +427,14 @@ pub fn plan_livery(
     }
     result.plan.add(out_mod.mod_json_path(), mod_json.to_json());
 
-    // --- modinfo.json (only for a new mod; an existing one is the user's) ---
+    // --- modinfo.json (an existing one is the user's and only gains the Mod.io
+    // numbers of the mods it needs) ---
+    let numbers = || deps.keys().filter_map(|id| ws.modio_ids.get(id));
+    if let Ok(text) = fs::read_to_string(out_mod.mod_info_path()) {
+        if let Some(new) = with_modio_ids(&text, numbers()) {
+            result.plan.add(out_mod.mod_info_path(), new);
+        }
+    }
     if !out_mod.mod_info_path().is_file() {
         let mut authors = vec![Author {
             name: spec.author.clone(),
@@ -469,7 +476,9 @@ pub fn plan_livery(
             tags: vec![crate::publish::tag_for(&mdl, &src.model.content_path).into()],
             extra: Default::default(),
         };
-        result.plan.add(out_mod.mod_info_path(), info.to_json());
+        let text = info.to_json();
+        let text = with_modio_ids(&text, numbers()).unwrap_or(text);
+        result.plan.add(out_mod.mod_info_path(), text);
         if spec.mod_name.chars().count() > MAX_NAME_LEN {
             result.notes.push(format!(
                 "The mod name was cut to {MAX_NAME_LEN} characters, TPF3's limit."

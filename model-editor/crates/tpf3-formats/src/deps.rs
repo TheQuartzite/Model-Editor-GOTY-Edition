@@ -452,6 +452,7 @@ mod tests {
         let mut ws = Workspace::new(&me);
         ws.add_mods_dir(&mods);
         ws.add_hub_dir(&hub);
+        assert_eq!(ws.modio_ids["base_bus"], "777");
         let deps = find(&ws, &hub_index(std::slice::from_ref(&hub)));
         let get = |id: &str| deps.iter().find(|d| d.mod_id == id).unwrap();
 

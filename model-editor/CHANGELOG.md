@@ -13,6 +13,9 @@ characters. The version at the top must be the app's own: a test checks it.
 
 - **New · New mod · Start an empty mod.** Asks for a name and writes the mod's folder, mod.json and modinfo.json. In File, above the Mods list, or Ctrl+N.
 - **New · New mod · Where to begin.** A mod without models offers Import FBX and the Livery Wizard, which both put their model in it.
+- **New · Validate · More than vehicles.** Stations, scenery, tracks, bridges, tunnels, ground and grass: names every model, material, texture, script or picture they point to that isn't there.
+- **New · Validate · Scripts in mod.json.** Says so when mod.json tells the game to run a script that the mod doesn't have.
+- **New · Add or remove parts · Mod.io numbers.** Borrowing from a Mod Hub mod writes its Mod.io number to modinfo.json, so Mod.io links it. Other tools that borrow do the same.
 - **Fixed · Dependencies · Mods with revisionMax -1.** Published mods write -1 for "no limit". MCE couldn't read their mod.json, so what they need went unlisted.
 - **Fixed · Add or remove parts · Parts from other mods.** Adding one to a mod with revisionMax -1 in its mod.json stopped with an error. The dependency is now added.
 - **Changed · Dependencies · Mods named only in scripts.** They count as optional, since scripts often do without them, and an export no longer makes them required.

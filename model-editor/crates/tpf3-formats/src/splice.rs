@@ -1559,10 +1559,10 @@ pub fn paste(
             w.take(text)?;
         }
     }
-    let mod_json = dependencies(ws, &mods, &mut w.notes)?;
+    let mod_files = dependencies(ws, &mods, &mut w.notes)?;
     let what = format!("Pasted a piece of {} into {}", clip.name, w.stem);
     let mut change = w.done(what);
-    change.mod_json = mod_json;
+    change.mod_files = mod_files;
     change.mods = mods;
     change.tops = vec![group];
     Ok(change)

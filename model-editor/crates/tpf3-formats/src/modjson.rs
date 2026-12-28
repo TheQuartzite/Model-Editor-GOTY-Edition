@@ -163,6 +163,35 @@ impl ModInfo {
     }
 }
 
+/// `modinfo.json` with these Mod.io numbers among its dependencies, by which Mod.io
+/// links the mods that one needs. `None` if it has them all or can't be read.
+pub fn with_modio_ids<'a>(
+    modinfo: &str,
+    numbers: impl IntoIterator<Item = &'a String>,
+) -> Option<String> {
+    let mut v: Value = serde_json::from_str(modinfo.trim_start_matches('\u{feff}')).ok()?;
+    let list = v
+        .as_object_mut()?
+        .entry("dependencies")
+        .or_insert(json!([]));
+    if list.is_null() {
+        *list = json!([]);
+    }
+    let list = list.as_array_mut()?;
+    let had = list.len();
+    for n in numbers {
+        let listed = list.iter().any(|x| match x {
+            Value::String(s) => s.trim() == n,
+            Value::Number(x) => x.to_string() == *n,
+            _ => false,
+        });
+        if !listed {
+            list.push(json!(n));
+        }
+    }
+    (list.len() > had).then(|| pretty(&v))
+}
+
 fn pretty<T: Serialize>(v: &T) -> String {
     let mut s = serde_json::to_string_pretty(v).expect("plain data always serializes");
     s.push('\n');
@@ -325,6 +354,20 @@ mod tests {
             v["dependencies"][1]["mod"],
             json!({ "modId": "other", "revisionMin": 1, "revisionMax": -1 })
         );
+    }
+
+    #[test]
+    fn modio_numbers_are_added_once() {
+        let t = r#"{ "name": "Mine", "dependencies": ["777", 888], "url": "" }"#;
+        let (a, b, new) = ("777".to_string(), "888".to_string(), "999".to_string());
+        assert_eq!(with_modio_ids(t, [&a, &b]), None);
+        let v: Value = serde_json::from_str(&with_modio_ids(t, [&a, &new]).unwrap()).unwrap();
+        let want = json!({ "name": "Mine", "dependencies": ["777", 888, "999"], "url": "" });
+        assert_eq!(v, want);
+        for t in [r#"{ "name": "M" }"#, r#"{ "dependencies": null }"#] {
+            assert!(with_modio_ids(t, [&new]).unwrap().contains("999"));
+        }
+        assert_eq!(with_modio_ids("broken", [&new]), None);
     }
 
     #[test]

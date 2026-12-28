@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use crate::budget;
+use crate::defs::{self, Named};
 use crate::lua::{line_col, ParseError, Span};
 use crate::mdl::Mdl;
 use crate::modjson::{check_mod_info, check_mod_json, SEVERITY_KEYS};
@@ -168,6 +169,8 @@ struct Ctx<'a> {
     referenced: BTreeSet<String>,
     /// Missing dependency → files that need it.
     undeclared: BTreeMap<String, BTreeSet<String>>,
+    /// What definitions point to and isn't there → the places that name it.
+    lost: BTreeMap<Resolved, Vec<Issue>>,
     /// Why some references couldn't be checked → how many.
     unchecked: BTreeMap<String, usize>,
     /// What was looked up already: the models of a mod mostly name the same files.
@@ -212,6 +215,7 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
         dependencies: BTreeSet::new(),
         referenced: BTreeSet::new(),
         undeclared: BTreeMap::new(),
+        lost: BTreeMap::new(),
         unchecked: BTreeMap::new(),
         seen: Default::default(),
         budget: Default::default(),
@@ -264,6 +268,11 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
     for f in &files {
         cx.check_menu_entry(f);
     }
+    cx.check_mod_scripts();
+    for f in files.iter().filter(|f| defs::kind(f).is_some()) {
+        cx.check_definition(f);
+    }
+    cx.report_lost();
     for f in files
         .iter()
         .filter(|f| f.to_ascii_lowercase().ends_with(".wav"))
@@ -897,12 +906,170 @@ impl Ctx<'_> {
                 None,
             );
         }
+        // What a construction points to is looked up with the other definitions.
+        if kind == crate::asset_menu::Kind::Construction {
+            return;
+        }
         let Ok(c) = &entry.choices else { return };
         for t in crate::lua::string_tokens(&src).unwrap_or_default() {
             if !t.joined && c.list.iter().any(|x| x.model == t.text) {
                 self.check_ref(rel, &src, t.span, &t.text, "model");
             }
         }
+    }
+
+    /// The scripts that mod.json has the game run.
+    fn check_mod_scripts(&mut self) {
+        let Ok(src) = fs::read_to_string(self.ws.current.mod_json_path()) else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(src.trim_start_matches('\u{feff}')) else {
+            return;
+        };
+        for key in ["preRunScript", "runScript", "postRunScript"] {
+            let Some(name) = v[key]["fileName"].as_str().filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let file = name.split('@').next().unwrap_or(name);
+            let Ok(path) = ResPath::parse(file) else {
+                continue;
+            };
+            let at = path.resolve("mod.json", &Scope::Current);
+            if self.ws.is_current(&at.scope) && self.on_disk(&at).is_none() {
+                let line = src.find(&format!("\"{key}\"")).map(|i| line_col(&src, i).0);
+                self.report.push(
+                    Severity::Error,
+                    Some("mod.json"),
+                    line,
+                    format!(
+                        "{key} \"{name}\" not found: the mod has no {}.lua or .tl",
+                        at.content_path
+                    ),
+                    None,
+                );
+            }
+        }
+    }
+
+    /// The name on disk of something that is named without its `.lua` or `.tl`.
+    fn on_disk(&self, r: &Resolved) -> Option<&'static str> {
+        [".lua", ".tl"].into_iter().find(|ext| {
+            let file = Resolved {
+                scope: r.scope.clone(),
+                content_path: format!("{}{ext}", r.content_path),
+            };
+            matches!(self.locate(&file), Location::Found(_))
+        })
+    }
+
+    /// Stations, scenery, tracks, bridges, ground and so on: the files they point to
+    /// must exist.
+    fn check_definition(&mut self, rel: &str) {
+        let Some(src) = self.read_lua(rel) else {
+            return;
+        };
+        let refs = match defs::references(&src) {
+            Ok(r) => r,
+            Err(e) => return self.parse_failed(rel, &src, &e),
+        };
+        for r in refs {
+            // Paths that can't be read are for `check_ref` to report.
+            let at = ResPath::parse(&r.path)
+                .map(|p| p.resolve(rel, &Scope::Current))
+                .ok();
+            match (r.named, at) {
+                (Named::WithoutLua, Some(at)) => {
+                    let ext = self.on_disk(&at);
+                    if ext.is_none()
+                        && at.scope == Scope::BaseGame
+                        && self.ws.base_content.is_some()
+                    {
+                        // The game may keep some of these in ways of its own.
+                        let why = "the game's scripts and definitions that weren't found in its folder may be built in";
+                        *self.unchecked.entry(why.into()).or_default() += 1;
+                        continue;
+                    }
+                    let file = format!("{}{}", r.path, ext.unwrap_or(".lua"));
+                    self.check_named(rel, &src, r.span, &file, r.what, Some(at));
+                }
+                (Named::Picture, Some(at)) => self.check_picture(rel, &src, r.span, &r.path, &at),
+                (_, at) => self.check_named(rel, &src, r.span, &r.path, r.what, at),
+            }
+        }
+    }
+
+    /// [`Self::check_ref`] for a name in a definition, which keeps what is missing for
+    /// [`Self::report_lost`]: the files of a station may all name the same thing.
+    fn check_named(
+        &mut self,
+        rel: &str,
+        src: &str,
+        span: Span,
+        written: &str,
+        what: &str,
+        at: Option<Resolved>,
+    ) {
+        let before = self.report.issues.len();
+        let found = self.check_ref(rel, src, span, written, what).is_some();
+        let error = |i: &Issue| i.severity == Severity::Error;
+        let Some(at) = at.filter(|_| !found) else {
+            return;
+        };
+        if self.report.issues.len() > before && self.report.issues.last().is_some_and(error) {
+            self.lost
+                .entry(at)
+                .or_default()
+                .extend(self.report.issues.pop());
+        }
+    }
+
+    /// What definitions name and isn't there, once each. Only warnings: a name in a
+    /// file that is code may never be used.
+    fn report_lost(&mut self) {
+        for (at, places) in std::mem::take(&mut self.lost) {
+            let n = places.len() - 1;
+            let Some(mut first) = places.into_iter().next() else {
+                continue;
+            };
+            if n > 0 {
+                let s = if n == 1 { "" } else { "s" };
+                first
+                    .message
+                    .push_str(&format!(", also named in {n} more file{s}"));
+            }
+            let in_game = Resolved {
+                scope: Scope::BaseGame,
+                content_path: at.content_path.clone(),
+            };
+            let games = at.scope != Scope::BaseGame
+                && (matches!(self.locate(&in_game), Location::Found(_))
+                    || self.on_disk(&in_game).is_some());
+            first.severity = Severity::Warning;
+            first.hint = Some(if games {
+                format!("the game has one there; to use that, write \"{in_game}\"")
+            } else {
+                "it won't be there in the game if this file uses it".into()
+            });
+            self.report.issues.push(first);
+        }
+    }
+
+    /// A picture for the menus. `check_menu_entry` looks after those of constructions.
+    fn check_picture(&mut self, rel: &str, src: &str, span: Span, written: &str, at: &Resolved) {
+        if defs::kind(rel) == Some("con")
+            || self.ws.content_root(&at.scope).is_err()
+            || crate::asset_menu::picture_file(self.ws, at).is_some()
+            || self.ws.base_file_doubt(at).is_some()
+        {
+            return;
+        }
+        self.report.push(
+            Severity::Warning,
+            Some(&format!("content/{rel}")),
+            Some(line_col(src, span.start).0),
+            format!("the picture {written} isn't there"),
+            None,
+        );
     }
 
     /// The game wants mono, 16-bit, 48,000 Hz sounds.

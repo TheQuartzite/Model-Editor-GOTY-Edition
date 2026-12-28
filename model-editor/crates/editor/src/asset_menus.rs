@@ -601,8 +601,8 @@ impl AssetMenusWindow {
         };
         files.push((file, Some(text.into_bytes())));
         let texts: Vec<&str> = lit.iter().map(|c| c.text.as_str()).collect();
-        let (mod_json, notes) = menu::with_dependencies(&self.ws, &e, &texts)?;
-        files.extend(mod_json.map(|(p, t)| (p, Some(t.into_bytes()))));
+        let (mod_files, notes) = menu::with_dependencies(&self.ws, &e, &texts)?;
+        files.extend((mod_files.into_iter()).map(|(p, t)| (p, Some(t.into_bytes()))));
         let mut message = match &o.saved {
             Some(_) => format!("Saved the menu entry {}", e.name),
             None => format!("Made the menu entry {}", e.name),

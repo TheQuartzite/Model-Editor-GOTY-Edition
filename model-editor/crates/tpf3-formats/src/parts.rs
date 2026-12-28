@@ -25,7 +25,7 @@ use crate::mdl_edit::{
     set_field, world_of,
 };
 use crate::model_checks::light_positions;
-use crate::modjson::{ModInfo, ModJson};
+use crate::modjson::{with_modio_ids, ModInfo, ModJson};
 use crate::msh;
 use crate::panto;
 use crate::path::{reference_to, ResPath, Resolved, Scope};
@@ -40,8 +40,8 @@ pub struct Change {
     pub text: String,
     /// New files to write beside it (cut meshes).
     pub files: Vec<(PathBuf, Vec<u8>)>,
-    /// `mod.json`, when it gains a dependency: file, text before, text after.
-    pub mod_json: Option<(PathBuf, String, String)>,
+    /// `mod.json` and `modinfo.json`, when they gain a dependency.
+    pub mod_files: Vec<Rewrite>,
     /// What was done, for the status bar.
     pub what: String,
     /// Things worth knowing about it.
@@ -74,7 +74,7 @@ impl Change {
         }
         w.add(mdl_file.to_path_buf(), self.text.clone().into_bytes());
         let mut changed = vec![(mdl_file.to_path_buf(), Some(before.to_string()), self.text)];
-        if let Some((p, a, b)) = self.mod_json {
+        for (p, a, b) in self.mod_files {
             w.add(p.clone(), b.clone().into_bytes());
             changed.push((p, Some(a), b));
         }
@@ -972,7 +972,7 @@ pub fn add_parts(
         }
         notes.insert(format!("\"{m}\" wasn't found, so check that path."));
     }
-    let mod_json = dependencies(ws, &re.mods, &mut notes)?;
+    let mod_files = dependencies(ws, &re.mods, &mut notes)?;
     if n_lights > 0 {
         notes.insert(format!(
             "Brought {} along.",
@@ -983,7 +983,7 @@ pub fn add_parts(
     Ok(Change {
         text,
         files: Vec::new(),
-        mod_json,
+        mod_files,
         what: if added.len() <= 4 {
             format!("Added {}", added.join(", "))
         } else {
@@ -1255,42 +1255,54 @@ fn light_texts(
     Ok(out)
 }
 
-/// `mod.json` with the mods in `ids` added, if any are missing from it.
+/// A text file that changes: where it is, its text before and after.
+pub type Rewrite = (PathBuf, String, String);
+
+/// What has to change for the open mod to need the mods in `ids`: `mod.json`, if it
+/// lacks any, and `modinfo.json`, if it lacks a Mod.io number that is known.
 pub(crate) fn dependencies(
     ws: &Workspace,
     ids: &BTreeSet<String>,
     notes: &mut BTreeSet<String>,
-) -> Result<Option<(PathBuf, String, String)>, String> {
+) -> Result<Vec<Rewrite>, String> {
+    let mut out = Vec::new();
     if ids.is_empty() {
-        return Ok(None);
+        return Ok(out);
     }
     let path = ws.current.mod_json_path();
     let before =
         std::fs::read_to_string(&path).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     let mut mj: ModJson =
         serde_json::from_str(&before).map_err(|e| format!("couldn't read mod.json: {e}"))?;
-    let mut any = false;
-    for id in ids
-        .iter()
-        .filter(|id| !mj.depends_on(id))
-        .cloned()
-        .collect::<Vec<_>>()
-    {
+    let new: Vec<&String> = ids.iter().filter(|id| !mj.depends_on(id)).collect();
+    for id in &new {
         let name = ws
             .other_mods
-            .get(&id)
+            .get(*id)
             .and_then(|c| c.parent())
             .and_then(|r| std::fs::read_to_string(ModFolder::new(r).mod_info_path()).ok())
             .and_then(|t| serde_json::from_str::<ModInfo>(&t).ok())
             .map(|i| i.name);
-        mj.add_dependency(&id, name.as_deref());
+        mj.add_dependency(id, name.as_deref());
         notes.insert(format!(
             "Your mod now needs \"{}\" (added to mod.json): players must have it too.",
-            name.unwrap_or(id)
+            name.as_ref().unwrap_or(id)
         ));
-        any = true;
     }
-    Ok(any.then(|| (path, before, mj.to_json())))
+    if !new.is_empty() {
+        out.push((path, before, mj.to_json()));
+    }
+    let numbers = ids.iter().filter_map(|id| ws.modio_ids.get(id));
+    let path = ws.current.mod_info_path();
+    if let Ok(before) = std::fs::read_to_string(&path) {
+        if let Some(after) = with_modio_ids(&before, numbers) {
+            notes.insert(
+                "Its Mod.io number was added to modinfo.json, so that Mod.io links it.".into(),
+            );
+            out.push((path, before, after));
+        }
+    }
+    Ok(out)
 }
 
 /// A move/turn/scale about `pivot`, which ends up at `to`.

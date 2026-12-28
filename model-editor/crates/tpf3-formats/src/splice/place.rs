@@ -776,13 +776,15 @@ pub fn place(
         w.notes.extend(c.notes);
         w.take(c.text)?;
     }
-    let mut mod_json = None;
+    let mut mod_files = Vec::new();
     if p.copy {
         for (i, by) in &first.moves {
             let c = copy_node(ws, file, at, mdl, &w, *i, by, turned)?;
             w.notes
                 .extend(c.notes.into_iter().filter(|n| !n.contains("bounding box")));
-            mod_json = c.mod_json.or(mod_json);
+            if !c.mod_files.is_empty() {
+                mod_files = c.mod_files;
+            }
             let top = c.tops.first().cloned().unwrap_or_default();
             w.take(c.text)?;
             let text = roll_too(mdl, &w.mdl, *i, &top, &mut w.notes)?;
@@ -812,7 +814,7 @@ pub fn place(
     };
     let did = if p.copy { "Copied" } else { "Moved" };
     let mut c = w.done(format!("{did} {what}"));
-    c.mod_json = mod_json;
+    c.mod_files = mod_files;
     Ok(c)
 }
 

@@ -82,7 +82,8 @@ pub struct Import {
     pub text: String,
     /// The other files by content path.
     pub files: BTreeMap<String, Vec<u8>>,
-    pub mod_json: Option<(PathBuf, String, String)>,
+    /// `mod.json` and `modinfo.json`, when they gain a dependency.
+    pub mod_files: Vec<parts::Rewrite>,
     pub notes: Vec<String>,
     /// For each LOD: triangles and parts with a mesh.
     pub lods: Vec<(usize, usize)>,
@@ -1504,12 +1505,12 @@ fn finish(
             ));
         }
     }
-    let mod_json = parts::dependencies(b.ws, &b.mods, &mut b.notes)?;
+    let mod_files = parts::dependencies(b.ws, &b.mods, &mut b.notes)?;
     Ok(Import {
         model: b.model,
         text,
         files: b.files,
-        mod_json,
+        mod_files,
         notes: b.notes.into_iter().collect(),
         lods,
         size: size.0,
@@ -1540,7 +1541,7 @@ impl Import {
             .collect();
         // The model comes last: until then nothing points at the rest.
         all.push((mdl, self.text.into_bytes()));
-        if let Some((p, _, after)) = self.mod_json {
+        for (p, _, after) in self.mod_files {
             all.push((p, after.into_bytes()));
         }
         let (mut created, mut modified) = (Vec::new(), Vec::new());

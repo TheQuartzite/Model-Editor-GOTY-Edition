@@ -53,6 +53,7 @@ pub mod asset_menu;
 pub mod audio;
 pub mod budget;
 pub mod decal;
+pub mod defs;
 pub mod deps;
 pub mod export;
 pub mod fbx;

@@ -26,6 +26,8 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Fixed · Model Splicer · Pasted wheels turn.** The game turns only the wheels a vehicle lists. Wheels pasted from another vehicle are now listed, so they roll, and front ones steer.
 - **Fixed · Model Splicer · Doors of two vehicles.** One door that opens on one side kept all-door openings shut in the game. Those now open at stops on either side.
 - **New · Validate · Wheels and doors that won't move.** Finds wheels a vehicle doesn't list or lists under another name, and doors that lost their animations. Fix puts them right.
+- **Fixed · Livery Wizard · The script that moves the parts.** Liveries kept its path as it was in the original, so their wheels and doors could stand still in the game.
+- **New · Validate · Paths into the game without its ::.** A copied vehicle that names the game's files without :: has no moving parts or sound in the game. Fix adds it.
 
 ## 7.1.5 (2026-12-27)
 

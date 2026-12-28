@@ -116,7 +116,9 @@ impl std::error::Error for LiveryError {}
 
 /// File extensions in a `.mdl` that are paths relative to the model and must be
 /// rewritten when the model is copied. Other strings are left alone.
-const MODEL_RELATIVE_EXTS: &[&str] = &[".msh", ".mtl", ".ani", ".grp", ".mdl", ".snd", ".wav"];
+const MODEL_RELATIVE_EXTS: &[&str] = &[
+    ".msh", ".mtl", ".ani", ".grp", ".mdl", ".snd", ".wav", ".trf",
+];
 
 fn is_stem(s: &str) -> bool {
     crate::names::is_valid_mod_id(s)

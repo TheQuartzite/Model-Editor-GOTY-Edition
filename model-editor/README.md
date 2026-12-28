@@ -1349,6 +1349,8 @@ Besides missing files and paths, **Validate** runs the rules in the official
   on the road that a road vehicle doesn't list are named; **Fix** renames or lists them;
 - doors have their animations in the near LODs too, and all-door openings aren't mixed with
   doors of one side, which on road vehicles and ships keeps them shut; **Fix** mends both;
+- the script that turns wheels and opens doors exists, and paths to the game's own files
+  start with `::`, as the game looks for them in the mod otherwise; **Fix** adds it;
 - a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
   48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);

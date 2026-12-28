@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::fileops::looks_like_file;
+use crate::lua::{Edits, Span};
 use crate::mdl::Mdl;
 use crate::modjson::{ModJson, SEVERITIES, SEVERITY_KEYS};
 use crate::panwell::CutModel;
+use crate::path::{ResPath, Resolved, Scope};
 use crate::ride::{self, Loose};
 use crate::running::{self, Idle};
 use crate::scene::ModelLocation;
 use crate::texture;
-use crate::workspace::Workspace;
+use crate::workspace::{Location, Workspace};
 use crate::write::WritePlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +33,9 @@ pub enum Repair {
     Wheels,
     /// Doors that the game never opens, as the vehicle has others for one side only.
     Doors,
+    /// Paths to the game's own files that leave out its `::`, so the game looks for them
+    /// in the mod.
+    GamePaths,
 }
 
 impl Repair {
@@ -45,6 +51,9 @@ impl Repair {
             Repair::Wheels => "Give them the names the vehicle lists, or list them as wheels, in every model of the mod. Front ones steer, the others only roll",
             Repair::Doors => {
                 "Give them the animations they have in the next LOD, or have them open at stops on either side, in every model of the mod"
+            }
+            Repair::GamePaths => {
+                "Put :: before the paths of the game's own files, in every model of the mod. Files that the mod has itself are left alone"
             }
         }
     }
@@ -98,6 +107,18 @@ impl Repair {
                 let freed = running::free_doors(dressed.as_ref().unwrap_or(mdl))?;
                 Ok(freed.or(dressed))
             })?,
+            Repair::GamePaths => every_model(ws, &mut plan, |_, mdl| {
+                let found = game_paths(ws, mdl);
+                if found.is_empty() {
+                    return Ok(None);
+                }
+                let mut e = Edits::new();
+                for (span, path) in found {
+                    e.replace_string(span, &format!("::{path}"));
+                }
+                let text = e.apply(&mdl.file.src).map_err(|e| e.to_string())?;
+                Mdl::parse(text).map(Some).map_err(|e| e.to_string())
+            })?,
         }
         Ok(plan)
     }
@@ -128,6 +149,48 @@ fn every_model(
         }
     }
     Ok(())
+}
+
+/// True if there is such a file, or a definition written without its `.lua` or `.tl`.
+/// `None` if that can't be told.
+pub fn is_there(ws: &Workspace, at: &Resolved) -> Option<bool> {
+    let mut sure = true;
+    for end in ["", ".lua", ".tl"] {
+        let content_path = format!("{}{end}", at.content_path);
+        match ws.locate(&Resolved {
+            scope: at.scope.clone(),
+            content_path,
+        }) {
+            Location::Found(_) => return Some(true),
+            Location::Missing(_) => {}
+            Location::Unknown(_) => sure = false,
+        }
+    }
+    sure.then_some(false)
+}
+
+/// Paths such as `/vehicle/shared/default_road.trf` that lead into the mod, which has no
+/// such file, while the game has. The game's own models are written so, and a copy of one
+/// in a mod must say `::/vehicle/...`. Without the game folder, only what lies in a
+/// `shared` folder is taken for the game's.
+pub fn game_paths(ws: &Workspace, mdl: &Mdl) -> Vec<(Span, String)> {
+    let strings = mdl.file.all_strings().into_iter();
+    strings
+        .filter(|(s, _)| s.starts_with('/') && looks_like_file(s))
+        .filter(|(s, _)| {
+            let Ok(path) = ResPath::parse(s) else {
+                return false;
+            };
+            let own = path.resolve("", &Scope::Current);
+            let games = Resolved {
+                scope: Scope::BaseGame,
+                content_path: own.content_path.clone(),
+            };
+            let shared = || own.content_path.split('/').any(|dir| dir == "shared");
+            is_there(ws, &own) == Some(false) && is_there(ws, &games).unwrap_or_else(shared)
+        })
+        .map(|(s, span)| (span, s.to_string()))
+        .collect()
 }
 
 /// Wheels of a road vehicle that it doesn't list. Reads its meshes only if there may be

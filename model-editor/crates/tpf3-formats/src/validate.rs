@@ -696,6 +696,7 @@ impl Ctx<'_> {
         self.check_mesh_attributes(rel, &src, &mdl);
         self.check_animations(rel, &src, &mdl);
         self.check_sound_config(rel, &src, &mdl);
+        self.check_script(rel, &src, &mdl);
     }
 
     /// Draw calls, triangles and lights, by the wiki's Best Practices. A model that
@@ -882,6 +883,61 @@ impl Ctx<'_> {
                 Some("the game plays open_all_doors only if no part has open_doors_left or open_doors_right"),
             );
             self.report.repairable(Repair::Doors);
+        }
+    }
+
+    /// The script that moves a vehicle's parts, and paths that lack the game's `::`.
+    fn check_script(&mut self, rel: &str, src: &str, mdl: &Mdl) {
+        let astray = repair::game_paths(self.ws, mdl);
+        let config = mdl
+            .table()
+            .get_table("metadata")
+            .and_then(|m| m.get_table("transformatorConfig"));
+        let script = config
+            .and_then(|c| c.get_table("transformator"))
+            .and_then(|t| t.get("name"));
+        if let Some((n, name)) = script.and_then(|n| Some((n, n.as_str()?))) {
+            let at = ResPath::parse(name).map(|p| p.resolve(rel, &Scope::Current));
+            // The game's own scripts, and other mods', may lie where MCE can't look.
+            let gone = at.is_ok_and(|at| {
+                self.ws.is_current(&at.scope) && repair::is_there(self.ws, &at) == Some(false)
+            });
+            if gone && !name.is_empty() {
+                let games = astray.iter().any(|(span, _)| *span == n.span);
+                let hint = if games {
+                    format!("it is the game's own script, so write \"::{name}\"")
+                } else {
+                    "scripts of the game start with ::/, e.g. \"::/vehicle/shared/default_road.trf\"".into()
+                };
+                self.report.push(
+                    Severity::Error,
+                    Some(&format!("content/{rel}")),
+                    Some(line_col(src, n.span.start).0),
+                    format!("script \"{name}\" isn't in this mod, so wheels won't turn and doors won't open in the game"),
+                    Some(&hint),
+                );
+                if games {
+                    self.report.repairable(Repair::GamePaths);
+                }
+            }
+        }
+        let others: Vec<&(Span, String)> = astray
+            .iter()
+            .filter(|(span, _)| script.is_none_or(|n| n.span != *span))
+            .collect();
+        if let [(span, first), rest @ ..] = others.as_slice() {
+            let more = match rest.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            self.report.push(
+                Severity::Error,
+                Some(&format!("content/{rel}")),
+                Some(line_col(src, span.start).0),
+                format!("\"{first}\"{more} should start with ::, as the game has the file and this mod doesn't"),
+                Some("a path that starts with / leads into the mod itself; ::/ leads into the game"),
+            );
+            self.report.repairable(Repair::GamePaths);
         }
     }
 

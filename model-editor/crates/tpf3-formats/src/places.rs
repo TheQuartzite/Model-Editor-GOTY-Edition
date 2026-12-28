@@ -11,12 +11,13 @@
 //! to only the values that changed. Entries whose values the file computes are left
 //! alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::lua::{quote, Edits, Node, Table, Value};
 use crate::mdl::{mat_mul, Mdl, IDENTITY};
 use crate::mdl_edit::{insert_entry, num, remove_entry, set_field};
 use crate::mdl_tree::{at, keys, set_at};
+use crate::parts::{checked, insert_children};
 use crate::scene::invert;
 
 pub type Point = [f64; 3];
@@ -201,8 +202,21 @@ pub struct Place {
     pub world: [f64; 16],
     /// Every LOD has a node of that name.
     pub everywhere: bool,
-    /// Shown only at the head of a train going forwards.
-    pub leading: bool,
+    /// Shown only on the vehicle that leads the train: while it runs forwards
+    /// (true) or backwards (false).
+    pub cab: Option<bool>,
+    /// The nearest node above it with a name.
+    pub above: String,
+    /// Not in the file yet: made when something on it is saved.
+    pub new: bool,
+}
+
+/// The animation event that shows a node only on the leading vehicle.
+fn cab_event(forwards: bool) -> &'static str {
+    match forwards {
+        true => "front_forward_parts",
+        false => "front_backward_parts",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -215,6 +229,8 @@ pub struct Places {
     was_licence: Option<String>,
     /// The nodes something can go along with. Those without a name are left out.
     pub nodes: Vec<Place>,
+    train: bool,
+    reversible: bool,
 }
 
 /// All that `write` made, and what is worth knowing about it.
@@ -314,14 +330,30 @@ impl Places {
                 name: name(i).to_string(),
                 world: worlds[i],
                 everywhere: others.iter().all(|o| o.contains(name(i))),
-                leading: infos[i]
-                    .animations
-                    .iter()
-                    .any(|(e, _)| e == "front_forward_parts_on"),
+                cab: [true, false].into_iter().find(|f| {
+                    let e = cab_event(*f);
+                    let has = |e: String| infos[i].animations.iter().any(|(k, _)| *k == e);
+                    has(format!("{e}_on")) && has(format!("{e}_off"))
+                }),
+                above: std::iter::successors(infos[i].parent, |p| infos[*p].parent)
+                    .map(name)
+                    .find(|n| !n.is_empty() && !n.starts_with('#'))
+                    .unwrap_or("")
+                    .to_string(),
+                new: false,
             })
             .collect();
+        let vehicle = at(&mdl.file.root, &keys("metadata.transportVehicle"));
+        let vehicle = vehicle.and_then(Node::as_table);
+        let old = at(&mdl.file.root, &keys("metadata.railVehicle")).is_some();
         let mut p = Places {
             nodes,
+            train: vehicle
+                .and_then(|v| v.get_str("carrier"))
+                .map_or(old, |c| c == "RAIL"),
+            reversible: vehicle
+                .and_then(|v| v.get("reversible"))
+                .is_some_and(|n| matches!(n.value, Value::Bool(true))),
             ..Default::default()
         };
         // By name, or by number as TPF2 did.
@@ -408,6 +440,141 @@ impl Places {
             .map_or(IDENTITY, |n| n.world)
     }
 
+    /// The travel direction in which the node of that name is shown on the leading
+    /// vehicle only, if it is such a node.
+    pub fn cab_of(&self, node: &str) -> Option<bool> {
+        self.nodes.iter().find(|n| n.name == node)?.cab
+    }
+
+    /// Whether it's a vehicle of a train, where only one cab is driven from.
+    pub fn is_train(&self) -> bool {
+        self.train
+    }
+
+    /// The drivers that show in every vehicle of a train.
+    pub fn everywhere_drivers(&self) -> Vec<usize> {
+        let all = self.seats.items.iter().enumerate();
+        all.filter(|(_, s)| self.train && s.now.crew && self.cab_of(&s.now.node).is_none())
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Show seat `i` only on the leading vehicle, in the direction it's for, or else
+    /// the one it faces. By the docs a seat does that when its node does: `forward`
+    /// alone only tells the directions apart, in every vehicle.
+    pub fn lead(&mut self, i: usize) {
+        let s = &self.seats.items[i].now;
+        let forwards = s.forward.unwrap_or(s.heading().abs() <= 90.0);
+        let node = self.cab_node(forwards, &s.node.clone());
+        let s = &mut self.seats.items[i].now;
+        (s.node, s.forward) = (node, Some(forwards));
+    }
+
+    /// Put a driver that only leads on a node for the direction it's for now.
+    pub fn follow_direction(&mut self, i: usize) {
+        let s = &self.seats.items[i].now;
+        if let (true, Some(was)) = (s.crew, self.cab_of(&s.node)) {
+            match s.forward {
+                Some(f) if f != was => self.lead(i),
+                // Such a node is there in one direction only.
+                None => self.unlead(i),
+                _ => {}
+            }
+        }
+    }
+
+    /// Show seat `i` in every vehicle again.
+    pub fn unlead(&mut self, i: usize) {
+        let node = self.seats.items[i].now.node.clone();
+        self.seats.items[i].now.node = self.off_cab(&node);
+    }
+
+    /// The nearest node at or above that one that's always there.
+    fn off_cab(&self, node: &str) -> String {
+        let mut at = node;
+        for _ in 0..self.nodes.len() {
+            match self.nodes.iter().find(|n| n.name == at) {
+                Some(n) if n.cab.is_some() => at = &n.above,
+                _ => break,
+            }
+        }
+        at.to_string()
+    }
+
+    /// The name of a node shown only on the leading vehicle: one of the model's own,
+    /// such as a headlight, or a new empty one beside what is on `beside`.
+    fn cab_node(&mut self, forwards: bool, beside: &str) -> String {
+        if self.cab_of(beside) == Some(forwards) {
+            return beside.to_string();
+        }
+        // What is found by its name has to be the first of that name.
+        let own = self.nodes.iter().enumerate().filter(|(i, n)| {
+            n.cab == Some(forwards) && !self.nodes[..*i].iter().any(|o| o.name == n.name)
+        });
+        if let Some((_, n)) = own.max_by_key(|(i, n)| (n.everywhere, std::cmp::Reverse(*i))) {
+            return n.name.clone();
+        }
+        let above = self.off_cab(beside);
+        let base = if forwards {
+            "driver_forward"
+        } else {
+            "driver_backward"
+        };
+        let name = (1..)
+            .map(|i| match i {
+                1 => base.to_string(),
+                i => format!("{base}_{i}"),
+            })
+            .find(|n| !self.nodes.iter().any(|o| o.name == *n))
+            .expect("there is always a free number");
+        self.nodes.push(Place {
+            name: name.clone(),
+            world: self.world_of(&above),
+            everywhere: true,
+            cab: Some(forwards),
+            above,
+            new: true,
+        });
+        name
+    }
+
+    /// Make the new nodes that seats are on, in every LOD.
+    fn make_nodes(&self, text: String) -> Result<String, String> {
+        let used = |n: &&Place| n.new && self.seats.items.iter().any(|s| s.now.node == n.name);
+        let new: Vec<&Place> = self.nodes.iter().filter(used).collect();
+        if new.is_empty() {
+            return Ok(text);
+        }
+        let mdl = Mdl::parse(text).map_err(|e| e.to_string())?;
+        let mut kids: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+        for lod in 0..mdl.lods().len() {
+            let infos = mdl.nodes(lod);
+            if infos.is_empty() {
+                continue;
+            }
+            for n in &new {
+                let on = infos
+                    .iter()
+                    .position(|i| i.node_path.rsplit('/').next() == Some(&n.above))
+                    .unwrap_or(0);
+                let e = n.cab.map_or("", cab_event);
+                let one = |e: String| {
+                    format!("{e} = {{ params = {{ id = \"::/vehicle/shared/ani/{e}.ani\", }}, type = \"FILE_REF\", }}")
+                };
+                kids.entry((lod, on)).or_default().push(format!(
+                    "{{ animations = {{ {}, {}, }}, name = {}, transf = {}, }}",
+                    one(format!("{e}_off")),
+                    one(format!("{e}_on")),
+                    quote(&n.name),
+                    list(&IDENTITY)
+                ));
+            }
+        }
+        let mut e = Edits::new();
+        insert_children(&mut e, &mdl, kids)?;
+        checked(e, &mdl.file.src)
+    }
+
     pub fn is_changed(&self) -> bool {
         self.labels.is_changed()
             || self.seats.is_changed()
@@ -445,8 +612,13 @@ impl Places {
         let had_provider = at(&mdl.file.root, &keys("metadata.seatProvider")).is_some();
         if self.seats.is_changed() {
             let gone = self.seats.removed();
+            text = self.make_nodes(text)?;
             text = write_list(text, seats, &self.seats, &|s| self.seat_fields(s))?;
             text = self.renumber(text, &gone, &mut notes)?;
+            let backwards = |s: &Item<Seat>| s.now.crew && self.cab_of(&s.now.node) == Some(false);
+            if self.seats.items.iter().any(backwards) && !self.reversible {
+                notes.push("A driver is only there while the train runs backwards, and this vehicle isn't set as reversible (Edit model, Details).".into());
+            }
         }
         if self.licence_changed()
             || (!had_provider && seats.contains("seatProvider") && !self.seats.items.is_empty())
@@ -969,6 +1141,10 @@ impl Seat {
         let (h, mut at) = (self.heading(), self.at());
         at[axis] = -at[axis];
         s.set_heading(if axis == 1 { -h } else { 180.0 - h });
+        if axis == 0 && s.crew {
+            // The cab at the other end is for the other direction.
+            s.forward = s.forward.map(|f| !f);
+        }
         set_column(&mut s.place, 3, at);
         s
     }
@@ -1111,6 +1287,42 @@ mod tests {
 
     fn parse(s: &str) -> Mdl {
         Mdl::parse(s).unwrap()
+    }
+
+    #[test]
+    fn a_driver_only_leads() {
+        let m = parse(SRC);
+        let mut p = Places::read(&m);
+        assert!(p.is_train());
+        assert_eq!(p.everywhere_drivers(), [0]);
+        // One at the other end, looking the other way.
+        let rear = p.seats.items[0].now.mirrored(0);
+        p.seats.items.push(Item {
+            from: None,
+            now: rear,
+        });
+        p.lead(0);
+        p.lead(3);
+        let w = p.write(&m).unwrap();
+        assert!(w.notes.iter().any(|n| n.contains("reversible")));
+        let q = Places::read(&parse(&w.text));
+        assert!(q.everywhere_drivers().is_empty());
+        let got = |i: usize| {
+            let s = &q.seats.items[i].now;
+            (q.cab_of(&s.node), s.forward, s.at())
+        };
+        assert_eq!(got(0), (Some(true), Some(true), [7.0, 0.5, 1.2]));
+        assert_eq!(got(3), (Some(false), Some(false), [-7.0, 0.5, 1.2]));
+        let above = |n: &str| q.nodes.iter().find(|x| x.name == n).unwrap().above.clone();
+        assert_eq!(above(&q.seats.items[0].now.node), "body");
+        // A node that does it already is used again, and it can be undone.
+        let mut q = q;
+        let n = q.nodes.len();
+        q.unlead(0);
+        assert_eq!(q.seats.items[0].now.node, "body");
+        q.lead(0);
+        assert_eq!(q.nodes.len(), n);
+        assert_eq!(q.write(&parse(&w.text)).unwrap().text, w.text);
     }
 
     #[test]

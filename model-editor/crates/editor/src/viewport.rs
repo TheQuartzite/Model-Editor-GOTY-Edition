@@ -4313,7 +4313,7 @@ impl Renderer {
 
             self.paint_flare(gl, f, &f.flare.under, false);
             self.paint_outline(gl, f);
-            clip_off(f.reveal.map(|r| r.solid));
+            clip_off(f.reveal.map(|r| r.solid).or(f.cut));
             gl.uniform_1_f32(u("u_real").as_ref(), if real { 1.0 } else { 0.0 });
             let mode = if f.mask { 8 } else { f.view.mode.code() };
             gl.uniform_1_i32(u("u_mode").as_ref(), mode);

@@ -786,6 +786,12 @@ removed. The numbers can be typed too.
   a person is set in front of the backrest and turned the way it faces. **Rows of seats**
   fills a coach at once: rows, distance, seats on either side of the aisle, and facing
   forwards, backwards or each other.
+- **Drivers** of a train are only in the cab it is driven from. **Driving** says in which
+  direction one is there, and by itself counts for every vehicle of the train alike. **Only
+  in the leading vehicle** ties the driver to a part that the game shows only there, such as
+  a headlight, or to a new empty one if the model has none. A vehicle with a cab at each end
+  needs two drivers, one for each direction. If a model's drivers show in every vehicle, the
+  panel says so and has a button that puts them right.
 - **Entry points** are the ways passengers walk in and out. **Put one at each door** finds
   the doors by their opening animations. The file has no link between an entry point and
   a door, so when a door moves, its entry point has to be moved too.

@@ -19,6 +19,9 @@ characters. The version at the top must be the app's own: a test checks it.
 - **Fixed · Dependencies · Mods with revisionMax -1.** Published mods write -1 for "no limit". MCE couldn't read their mod.json, so what they need went unlisted.
 - **Fixed · Add or remove parts · Parts from other mods.** Adding one to a mod with revisionMax -1 in its mod.json stopped with an error. The dependency is now added.
 - **Changed · Dependencies · Mods named only in scripts.** They count as optional, since scripts often do without them, and an export no longer makes them required.
+- **Fixed · Labels and seats · Drivers only in the leading cab.** With vehicles coupled together, every cab had a driver. New ones are only in the cab the train is driven from.
+- **New · Labels and seats · Drivers already placed.** Says when they show in every vehicle of a train. Only in the leading vehicle puts them right, for either end.
+- **Fixed · Labels and seats · Cut the model open.** It left the roof in place in the 3D view. It hides everything above the height you set again.
 - **Fixed · Livery Wizard · Your mod.json is kept.** Adding a livery to a mod whose mod.json MCE couldn't read replaced that file with a new one. It now stops and says why.
 
 ## 7.1.5 (2026-12-27)

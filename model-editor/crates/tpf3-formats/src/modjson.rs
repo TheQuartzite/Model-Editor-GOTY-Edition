@@ -50,10 +50,11 @@ pub struct Dependency {
 #[serde(rename_all = "camelCase")]
 pub struct ModRef {
     pub mod_id: String,
+    /// The lowest and highest revision that will do. Left out or -1 means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision_min: Option<u32>,
+    pub revision_min: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision_max: Option<u32>,
+    pub revision_max: Option<i64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -95,7 +96,8 @@ impl ModJson {
         self.dependencies.iter().any(|d| d.target.mod_id == mod_id)
     }
 
-    /// Add a required dependency (does nothing if it's already listed).
+    /// Add a required dependency, any revision of it, in the form published mods use
+    /// (does nothing if it's already listed).
     pub fn add_dependency(&mut self, mod_id: &str, display_name: Option<&str>) {
         if self.depends_on(mod_id) {
             return;
@@ -103,8 +105,8 @@ impl ModJson {
         self.dependencies.push(Dependency {
             target: ModRef {
                 mod_id: mod_id.to_string(),
-                revision_min: None,
-                revision_max: None,
+                revision_min: Some(1),
+                revision_max: Some(-1),
                 extra: Map::new(),
             },
             mod_info: display_name.map(|n| DependencyInfo {
@@ -305,6 +307,24 @@ mod tests {
         m.add_dependency("orig", None);
         assert_eq!(m.dependencies.len(), 1);
         assert!(m.to_json().contains("\"mod\": {"));
+    }
+
+    /// Published mods write -1 for "no limit", as the wiki says.
+    #[test]
+    fn reads_and_keeps_open_revision_limits() {
+        let t = r#"{ "modId": "a_b", "revision": 212, "dependencies": [ {
+            "mod": { "modId": "a_base", "revisionMin": 1, "revisionMax": -1 },
+            "modInfo": { "displayName": "Base", "url": "" },
+            "loadBefore": true, "optional": true } ] }"#;
+        let mut m: ModJson = serde_json::from_str(t).unwrap();
+        m.add_dependency("other", Some("Other"));
+        let v: Value = serde_json::from_str(&m.to_json()).unwrap();
+        let was: Value = serde_json::from_str(t).unwrap();
+        assert_eq!(v["dependencies"][0], was["dependencies"][0]);
+        assert_eq!(
+            v["dependencies"][1]["mod"],
+            json!({ "modId": "other", "revisionMin": 1, "revisionMax": -1 })
+        );
     }
 
     #[test]

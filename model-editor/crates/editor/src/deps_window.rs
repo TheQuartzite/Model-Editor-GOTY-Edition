@@ -239,10 +239,18 @@ impl DepsWindow {
             ui.label("This mod doesn't need any other mod: nothing in mod.json, modinfo.json or its files points at one.");
             return None;
         }
-        let missing = deps.iter().filter(|d| !d.found()).count();
+        let missing = deps
+            .iter()
+            .filter(|d| !d.found() && !d.optional && !d.only_in_scripts())
+            .count();
         ui.add_space(4.0);
         if missing == 0 {
-            ui.colored_label(theme::p().ok, format!("All {} found.", deps.len()));
+            let text = if deps.iter().all(Dependency::found) {
+                format!("All {} found.", deps.len())
+            } else {
+                "Every mod it needs was found. Some that it can do without were not.".into()
+            };
+            ui.colored_label(theme::p().ok, text);
         } else {
             ui.colored_label(
                 theme::p().warn,
@@ -256,7 +264,7 @@ impl DepsWindow {
                 ui.horizontal(|ui| {
                     let (txt, col) = if d.found() {
                         ("found", theme::p().ok)
-                    } else if d.optional {
+                    } else if d.optional || d.only_in_scripts() {
                         ("missing (optional)", theme::p().text_dim)
                     } else {
                         ("missing", theme::p().warn)
@@ -282,6 +290,9 @@ impl DepsWindow {
                 }
                 if !d.used_by.is_empty() {
                     why.push(format!("used by {} file(s)", d.used_by.len()));
+                }
+                if d.only_in_scripts() {
+                    why.push("only in scripts, which may do without it".into());
                 }
                 ui.weak(why.join(" · ")).on_hover_text(d.used_by.join("\n"));
                 if let Some(r) = &d.root {

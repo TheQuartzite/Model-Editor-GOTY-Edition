@@ -69,6 +69,14 @@ impl Dependency {
         }
     }
 
+    /// Named only by scripts and declared nowhere. Scripts often look whether another
+    /// mod is there and do without it if not, so this isn't a mod it surely needs.
+    pub fn only_in_scripts(&self) -> bool {
+        !self.declared_anywhere()
+            && !self.used_by.is_empty()
+            && self.used_by.iter().all(|f| is_script(f))
+    }
+
     /// Declared somewhere but never used by a file, or used but not declared.
     pub fn declared_anywhere(&self) -> bool {
         self.declared || self.declared_modio
@@ -165,6 +173,22 @@ pub fn is_text_kind(content_path: &str) -> bool {
     !BINARY.iter().any(|e| lower.ends_with(e))
 }
 
+/// Files that run code (`x.script.lua`, `x.gs.lua`, `x.tl`, a plain `x.lua`), as
+/// against those that describe a resource, such as `x.con.lua` or `x.mdl`.
+pub fn is_script(content_path: &str) -> bool {
+    let lower = content_path.to_ascii_lowercase();
+    if lower.ends_with(".tl") {
+        return true;
+    }
+    let Some(stem) = lower.strip_suffix(".lua") else {
+        return false;
+    };
+    match stem.rsplit('/').next().unwrap_or(stem).rsplit_once('.') {
+        Some((_, kind)) => kind == "script" || kind == "gs",
+        None => true,
+    }
+}
+
 /// Mod ids written as `"some_mod::...` (or with `'`) in a text file. The base
 /// game's `::` (empty id) isn't included.
 pub fn scoped_ids(text: &str) -> BTreeSet<String> {
@@ -219,7 +243,12 @@ pub fn find(ws: &Workspace, hub: &BTreeMap<String, PathBuf>) -> Vec<Dependency> 
         let needs = read_needs(&root);
         let direct = via.is_none();
         let mut ids: BTreeSet<String> = needs.declared.keys().cloned().collect();
-        ids.extend(needs.used.keys().cloned());
+        // What only a dependency's scripts name is its own business.
+        ids.extend(
+            (needs.used.iter())
+                .filter(|(_, files)| direct || !files.iter().all(|f| is_script(f)))
+                .map(|(id, _)| id.clone()),
+        );
 
         let mut found_here: Vec<Dependency> = Vec::new();
         for id in &ids {
@@ -362,6 +391,34 @@ mod tests {
                -- ::label:: not_a_mod::x  "Other_Case::x"  "x_1::y""#,
         );
         assert_eq!(ids.into_iter().collect::<Vec<_>>(), vec!["base_bus", "x_1"]);
+    }
+
+    #[test]
+    fn a_mod_only_scripts_name_may_be_absent() {
+        let t = tempfile::tempdir().unwrap();
+        let mods = t.path().join("mods");
+        let me = mods.join("me");
+        make_mod(&me, "me", &["base"]);
+        make_mod(&mods.join("base"), "base", &[]);
+        let ask = r#"local ok, m = pcall(require, "extra::/x.lua")"#;
+        write(&me.join("content/a/look.lua"), ask);
+        write(&me.join("content/a/b.script.lua"), ask);
+        write(
+            &me.join("content/a/b.con.lua"),
+            r#"function data() return { m = "needed::/x.mdl" } end"#,
+        );
+        write(
+            &mods.join("base/content/c.script.tl"),
+            r#"pcall(require, "deeper::/x.lua")"#,
+        );
+        let mut ws = Workspace::new(&me);
+        ws.add_mods_dir(&mods);
+        let deps = find(&ws, &BTreeMap::new());
+        let get = |id: &str| deps.iter().find(|d| d.mod_id == id);
+        assert!(get("extra").unwrap().only_in_scripts());
+        assert!(!get("needed").unwrap().only_in_scripts());
+        assert!(!get("base").unwrap().only_in_scripts());
+        assert!(get("deeper").is_none());
     }
 
     #[test]

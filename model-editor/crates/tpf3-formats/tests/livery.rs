@@ -326,7 +326,7 @@ fn wizard_mistakes_are_explained() {
     write(dir.path(), "x.dds", "dds");
     let spec = LiverySpec {
         textures: vec![TextureChoice {
-            material: body,
+            material: body.clone(),
             map: "map_emissive".into(),
             file: dir.path().join("x.dds"),
         }],
@@ -334,4 +334,16 @@ fn wizard_mistakes_are_explained() {
     };
     let e = plan_livery(&ws, &src, &spec).unwrap_err().to_string();
     assert!(e.contains("no map_emissive"), "{e}");
+    let spec = LiverySpec {
+        textures: vec![TextureChoice {
+            material: body,
+            map: "map_albedo_opacity".into(),
+            file: dir.path().join("x.dds"),
+        }],
+        ..spec
+    };
+    // A mod.json that can't be read is never replaced with a new one.
+    write(&dir.path().join("out"), "mod.json", "{ \"modId\": \"q\", ");
+    let e = plan_livery(&ws, &src, &spec).unwrap_err().to_string();
+    assert!(e.contains("mod.json"), "{e}");
 }

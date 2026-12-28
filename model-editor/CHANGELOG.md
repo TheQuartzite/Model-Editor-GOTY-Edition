@@ -13,6 +13,10 @@ characters. The version at the top must be the app's own: a test checks it.
 
 - **New · New mod · Start an empty mod.** Asks for a name and writes the mod's folder, mod.json and modinfo.json. In File, above the Mods list, or Ctrl+N.
 - **New · New mod · Where to begin.** A mod without models offers Import FBX and the Livery Wizard, which both put their model in it.
+- **Fixed · Dependencies & export · Mods with revisionMax -1.** Published mods write -1 for "no limit". MCE couldn't read their mod.json, so what they need went unlisted.
+- **Fixed · Add or remove parts · Parts from other mods.** Adding one to a mod with revisionMax -1 in its mod.json stopped with an error. The dependency is now added.
+- **Changed · Dependencies & export · Mods named only in scripts.** They count as optional, since scripts often do without them, and an export no longer makes them required.
+- **Fixed · Livery Wizard · Your mod.json is kept.** Adding a livery to a mod whose mod.json MCE couldn't read replaced that file with a new one. It now stops and says why.
 
 ## 7.1.5 (2026-12-27)
 

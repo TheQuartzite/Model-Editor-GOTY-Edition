@@ -385,9 +385,17 @@ pub fn plan_livery(
     }
 
     // --- mod.json ---
-    let existing_mod_json = fs::read_to_string(out_mod.mod_json_path())
-        .ok()
-        .and_then(|t| serde_json::from_str::<ModJson>(&t).ok());
+    // One that is there but can't be read is the user's: never write a new one over it.
+    let mod_json_path = out_mod.mod_json_path();
+    let unreadable = |e: String| LiveryError::Unreadable(mod_json_path.display().to_string(), e);
+    let existing_mod_json = if mod_json_path.exists() {
+        let text = fs::read_to_string(&mod_json_path).map_err(|e| unreadable(e.to_string()))?;
+        let m = serde_json::from_str::<ModJson>(text.trim_start_matches('\u{feff}'))
+            .map_err(|e| unreadable(e.to_string()))?;
+        Some(m)
+    } else {
+        None
+    };
     let mut mod_json = match existing_mod_json {
         Some(m) => m,
         None => {

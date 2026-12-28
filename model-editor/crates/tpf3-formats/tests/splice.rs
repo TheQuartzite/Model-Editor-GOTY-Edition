@@ -1121,7 +1121,7 @@ fn a_bogie_moves_and_a_copy_of_it_turns_its_wheels() {
 fn wheel() -> RawMesh {
     let mut m = block([-0.45, -0.12, -0.45], [0.45, 0.12, 0.45], 8, false);
     // Round it off: the strips' top and bottom follow the circle.
-    for p in m.attrs[0].data.chunks_exact_mut(3) {
+    for p in m.attrs[0].data.as_chunks_mut::<3>().0 {
         let h = (0.45f32 * 0.45 - p[0] * p[0]).max(0.0).sqrt();
         p[2] = h * p[2].signum();
     }

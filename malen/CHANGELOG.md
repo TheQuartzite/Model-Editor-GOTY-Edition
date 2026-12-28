@@ -7,9 +7,9 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
-## 7.1.6 (2026-12-27)
+## 7.1.6 (2026-12-28)
 
-- **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. The new Modular Creation Engine can start an empty mod.
+- **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. The new Modular Creation Engine can start an empty mod, and Validate finds why wheels and doors stand still.
 
 ## 7.1.5 (2026-12-27)
 

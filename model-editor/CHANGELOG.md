@@ -9,7 +9,7 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
-## 7.1.6 (2026-12-27)
+## 7.1.6 (2026-12-28)
 
 - **New · New mod · Start an empty mod.** Asks for a name and writes the mod's folder, mod.json and modinfo.json. In File, above the Mods list, or Ctrl+N.
 - **New · New mod · Where to begin.** A mod without models offers Import FBX and the Livery Wizard, which both put their model in it.

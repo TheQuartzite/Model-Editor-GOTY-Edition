@@ -221,6 +221,7 @@ const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 const LABELS: &str = "Labels";
 const UPDATES: &str = "Updates";
 const DISCORD: &str = "Discord";
+const TOUCH: &str = "Touch screen";
 
 /// The command that opens a tool of the changelog.
 fn command_for(tool: &str) -> Option<Cmd> {
@@ -319,6 +320,7 @@ fn place_of(tool: &str) -> Place {
         "Menus" => ("The top of the window".into(), false),
         "Buttons and lists" => ("Help › Settings › Embellishments".into(), false),
         DISCORD => ("Help › Settings › Discord".into(), true),
+        TOUCH => ("Help › Settings › Touch".into(), true),
         "App menu" => ("The Help menu, in the AppImage".into(), false),
         "Copy and paste" => ("Every text box".into(), false),
         "Windows" => ("The Releases page on GitHub".into(), false),
@@ -335,6 +337,7 @@ enum SettingsTab {
     #[default]
     General,
     Embellishments,
+    Touch,
     Discord,
 }
 
@@ -1303,9 +1306,19 @@ if theme::button(ui, "Report it…").clicked() {
         let mut audience = None;
         let may_choose = self.mod_locked().is_none();
         let may_repair = self.repairing.is_none() && self.mod_locked().is_none();
-        let panel = egui::Panel::bottom("problems")
-            .resizable(true)
-            .default_size(160.0)
+        // Set out for fingers, a tool's panel needs the height more. Tapping a count
+        // still lists them.
+        let brief = theme::touch::active()
+            && (self.other_tool_open() || self.wizard.is_some())
+            && self.problem_filter.is_none();
+        let panel = if brief {
+            egui::Panel::bottom("problems-brief").resizable(false)
+        } else {
+            egui::Panel::bottom("problems")
+                .resizable(true)
+                .default_size(160.0)
+        };
+        let panel = panel
             .frame(theme::panel_frame())
             .show(ui, |ui| {
                 let key = self
@@ -1376,6 +1389,9 @@ if theme::button(ui, "Report it…").clicked() {
                         });
                     }
                 });
+                if brief {
+                    return;
+                }
                 ui.add_space(4.0);
                 let filter = self.problem_filter;
                 // Each kind keeps its own place in the list.
@@ -3278,6 +3294,10 @@ if theme::button(ui, "Report it…").clicked() {
                 self.settings_open = true;
                 self.settings_tab = SettingsTab::Discord;
             }
+            Some(TOUCH) => {
+                self.settings_open = true;
+                self.settings_tab = SettingsTab::Touch;
+            }
             Some(tool) => {
                 if let Some(c) = command_for(tool) {
                     self.run(c, ctx);
@@ -3323,6 +3343,9 @@ if theme::button(ui, "Report it…").clicked() {
     fn note_used(&mut self) {
         if self.settings_open && self.settings_tab == SettingsTab::Discord {
             self.log.used(DISCORD);
+        }
+        if self.settings_open && self.settings_tab == SettingsTab::Touch {
+            self.log.used(TOUCH);
         }
         let parts = self.parts.is_some();
         let open = [
@@ -4643,23 +4666,39 @@ if theme::button(ui, "Report it…").clicked() {
         egui::Panel::bottom("status")
             .frame(theme::chrome_frame())
             .show(ui, |ui| {
+                let touch = theme::touch::wants_bar(ui.ctx());
                 ui.horizontal(|ui| {
+                    // They share a row, as a small screen has none to spare.
+                    if touch {
+                        self.touch_bar(ui);
+                        ui.add_space(6.0);
+                    }
                     let key = hash(&self.status);
                     theme::tag(ui, "status-tag", key, "STATUS", theme::p().ok);
-                    ui.label(
-                        RichText::new(&self.status)
-                            .size(12.0)
-                            .color(theme::p().muted),
-                    );
                     let showing = self
                         .last_file_op
                         .as_ref()
                         .is_some_and(|d| d.message == self.status);
-                    if showing
-                        && theme::button(ui, "Undo")
-                            .on_hover_text("Put the files back the way they were before")
-                            .clicked()
-                    {
+                    let undo = |ui: &mut egui::Ui| {
+                        showing
+                            && theme::button(ui, "Undo")
+                                .on_hover_text("Put the files back the way they were before")
+                                .clicked()
+                    };
+                    let text = RichText::new(&self.status)
+                        .size(12.0)
+                        .color(theme::p().muted);
+                    let undone = if touch {
+                        // Before the text, which may need all that is left.
+                        let undone = undo(ui);
+                        ui.add(egui::Label::new(text).truncate())
+                            .on_hover_text(&self.status);
+                        undone
+                    } else {
+                        ui.label(text);
+                        undo(ui)
+                    };
+                    if undone {
                         self.undo_file_op();
                     }
                 });
@@ -4796,6 +4835,8 @@ if theme::button(ui, "Report it…").clicked() {
         let presence = &self.discord;
         let mut shown = self.cfg.discord;
         let mut discord_changed = false;
+        let mut touch = self.cfg.touch;
+        let mut touch_changed = false;
         egui::Window::new("Settings")
             .open(&mut open)
             .default_width(520.0)
@@ -4803,6 +4844,7 @@ if theme::button(ui, "Report it…").clicked() {
                 ui.horizontal(|ui| {
                     ui.selectable_value(tab, SettingsTab::General, "General");
                     ui.selectable_value(tab, SettingsTab::Embellishments, "Embellishments");
+                    ui.selectable_value(tab, SettingsTab::Touch, "Touch");
                     if presence.available() {
                         ui.selectable_value(tab, SettingsTab::Discord, DISCORD);
                     }
@@ -4810,6 +4852,10 @@ if theme::button(ui, "Report it…").clicked() {
                 ui.separator();
                 if *tab == SettingsTab::Embellishments {
                     fx.show(ui);
+                    return;
+                }
+                if *tab == SettingsTab::Touch {
+                    touch_changed = theme::touch::settings(ui, &mut touch);
                     return;
                 }
                 if *tab == SettingsTab::Discord {
@@ -4949,6 +4995,10 @@ if theme::button(ui, "Report it…").clicked() {
                     save = true;
                 }
             });
+        if touch_changed {
+            self.cfg.touch = touch;
+            self.save_config();
+        }
         if discord_changed {
             self.cfg.discord = shown;
             self.save_config();
@@ -5050,7 +5100,50 @@ impl App {
     }
 }
 
+impl App {
+    /// What a mouse does with its other buttons and the keyboard, for one finger.
+    fn touch_bar(&self, ui: &mut egui::Ui) {
+        use theme::touch::{self, Held, Item};
+        let none = Held::default();
+        let turn = Item::Plain(
+            "Turn",
+            "One finger turns the model, and moves decals and handles",
+        );
+        let pan = Item::Hold(
+            "Move view",
+            "One finger moves the view, like the right mouse button",
+            Held {
+                right: true,
+                ..none
+            },
+        );
+        let sun = Item::Hold(
+            "Sun",
+            "One finger moves the sun, like Ctrl with a mouse",
+            Held { ctrl: true, ..none },
+        );
+        let shift = Item::Hold(
+            "Shift",
+            "Holds Shift: adds to what is picked, and turns in steps",
+            Held {
+                shift: true,
+                ..none
+            },
+        );
+        let esc = Item::Press(
+            "Esc",
+            "Presses Esc: lets go of what is picked",
+            egui::Key::Escape,
+        );
+        touch::bar(ui, &[&[turn, pan, sun], &[Item::Zoom], &[shift], &[esc]]);
+    }
+}
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        theme::touch::hook(ctx, raw, self.cfg.touch);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.updates.poll(&ctx);

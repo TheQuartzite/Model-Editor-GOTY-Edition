@@ -136,7 +136,7 @@ impl SheetWindow {
                 self.view = None;
             }
         });
-        ui.weak("Shift+click adds to the picked part. Wheel to zoom, right drag to move.");
+        ui.weak("Shift+click adds to the picked part. Wheel or pinch to zoom, right drag or two fingers to move.");
         whole
     }
 
@@ -165,6 +165,13 @@ impl SheetWindow {
                 zoom = new;
                 self.view = Some((zoom, middle));
             }
+        }
+        if let Some(v) = theme::touch::view(ui, rect, false) {
+            let off = v.at - rect.center();
+            let new = (zoom * v.zoom).clamp(fit.min(1.0) * 0.5, CLOSEST);
+            middle += (off - v.pan) / zoom - off / new;
+            zoom = new;
+            self.view = Some((zoom, middle));
         }
         if self.view.is_some() {
             // Never lose sight of the sheet.

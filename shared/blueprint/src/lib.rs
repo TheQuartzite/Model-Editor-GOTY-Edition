@@ -6,6 +6,7 @@
 //! a short hover and press animation, mono section labels and count pills.
 
 pub mod art;
+pub mod touch;
 pub mod tour;
 mod wall;
 pub mod welcome;
@@ -87,7 +88,19 @@ pub fn semibold() -> FontFamily {
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
-    ctx.style_mut_of(egui::Theme::Dark, style);
+    dress(ctx);
+}
+
+/// Apply the style, bigger while the window is set out for fingers.
+pub(crate) fn dress(ctx: &egui::Context) {
+    let big = touch::active();
+    let mut s = egui::Style::default();
+    style(&mut s);
+    if big {
+        touch::enlarge(&mut s);
+    }
+    ctx.set_style_of(egui::Theme::Dark, s);
+    ctx.options_mut(|o| touch::input_options(&mut o.input_options, big));
 }
 
 const SANS: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");

@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Stroke};
 
-use crate::theme;
+use crate::theme::{self, touch::reach};
 
 pub type Point = [f64; 3];
 
@@ -266,7 +266,11 @@ impl Handles {
     }
 
     fn under(&self, e: &Eye, pos: Pos2) -> Option<Hold> {
-        let near = |p: Point| e.spot(p).map(|s| s.distance(pos)).filter(|d| *d < NEAR);
+        let near = |p: Point| {
+            e.spot(p)
+                .map(|s| s.distance(pos))
+                .filter(|d| *d < reach(NEAR))
+        };
         let corners = self
             .corners
             .iter()
@@ -279,7 +283,7 @@ impl Handles {
                 e.spot(self.tip(i))?,
             );
             let d = to_line(pos, a, b);
-            (d < 9.0 || b.distance(pos) < NEAR).then_some((Hold::Way(i), d))
+            (d < reach(9.0) || b.distance(pos) < reach(NEAR)).then_some((Hold::Way(i), d))
         });
         let best = corners.chain(ways).min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((h, _)) = best {
@@ -287,7 +291,7 @@ impl Handles {
         }
         let ring: Vec<Pos2> = self.ring().into_iter().filter_map(|p| e.spot(p)).collect();
         ring.windows(2)
-            .any(|w| to_line(pos, w[0], w[1]) < 7.0)
+            .any(|w| to_line(pos, w[0], w[1]) < reach(7.0))
             .then_some(Hold::Turn)
     }
 }
@@ -320,9 +324,9 @@ impl Placer {
     fn mark_under(&self, e: &Eye, pos: Pos2) -> Option<usize> {
         let hits = self.marks.iter().enumerate().filter_map(|(i, m)| {
             let face: Vec<Pos2> = m.face.iter().filter_map(|p| e.spot(*p)).collect();
-            let near = e.spot(m.at)?.distance(pos) < 9.0
+            let near = e.spot(m.at)?.distance(pos) < reach(9.0)
                 || m.lines.iter().any(|l| {
-                    matches!((e.spot(l[0]), e.spot(l[1])), (Some(a), Some(b)) if to_line(pos, a, b) < 4.0)
+                    matches!((e.spot(l[0]), e.spot(l[1])), (Some(a), Some(b)) if to_line(pos, a, b) < reach(4.0))
                 });
             if !near && !(face.len() == m.face.len() && inside(pos, &face)) {
                 return None;

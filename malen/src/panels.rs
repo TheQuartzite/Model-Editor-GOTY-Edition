@@ -4,7 +4,7 @@ use blueprint as theme;
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, vec2};
 
 use crate::adjust::{Adjustment, CHANNEL_NAMES, ChannelOp};
-use crate::app::{CHANGES, DISCORD, FIRST_START, MODS, MalenApp, REPORT, UPDATES, WRAPPED};
+use crate::app::{CHANGES, DISCORD, FIRST_START, MODS, MalenApp, REPORT, TOUCH, UPDATES, WRAPPED};
 use crate::canvas::Drag;
 use crate::desktop::MenuEntry;
 use crate::dialogs::Dialog;
@@ -95,13 +95,12 @@ impl MalenApp {
                 if ui.add_enabled(has_doc, egui::Button::new("Save As…").shortcut_text("Ctrl+Shift+S")).clicked() {
                     self.save(self.current, true, false);
                 }
-                if self.discord.available() {
-                    ui.separator();
-                    let r = ui.button("Settings…");
-                    if marked(&self.log, ui, r, DISCORD, "").clicked() {
-                        self.settings_open = true;
-                        ui.close();
-                    }
+                ui.separator();
+                let r = ui.button("Settings…");
+                let news = if self.log.news(TOUCH).is_some() { TOUCH } else { DISCORD };
+                if marked(&self.log, ui, r, news, "").clicked() {
+                    self.settings_open = true;
+                    ui.close();
                 }
                 ui.separator();
                 if ui.add_enabled(has_doc, egui::Button::new("Close").shortcut_text("Ctrl+W")).clicked() {
@@ -739,7 +738,7 @@ impl MalenApp {
 
     pub fn tool_column(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        let size = Vec2::splat(28.0);
+        let size = Vec2::splat(if theme::touch::active() { 38.0 } else { 28.0 });
         egui::Grid::new("toolgrid")
             .spacing(vec2(4.0, 4.0))
             .show(ui, |ui| {
@@ -910,44 +909,40 @@ impl MalenApp {
             self.dialog = self.doc().map(crate::dialogs::Dialog::layer_props);
         }
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("Add")
+            if theme::small_button(ui, "Add")
                 .on_hover_text("Add new layer")
                 .clicked()
             {
                 self.add_layer();
             }
-            if ui.small_button("Delete").clicked() {
+            if theme::small_button(ui, "Delete").clicked() {
                 self.delete_layer();
             }
-            if ui.small_button("Duplicate").clicked() {
+            if theme::small_button(ui, "Duplicate").clicked() {
                 self.duplicate_layer();
             }
-            if ui.small_button("Merge down").clicked() {
+            if theme::small_button(ui, "Merge down").clicked() {
                 self.merge_down();
             }
-            if ui
-                .small_button("Up")
+            if theme::small_button(ui, "Up")
                 .on_hover_text("Move layer up")
                 .clicked()
             {
                 self.move_layer(true);
             }
-            if ui
-                .small_button("Down")
+            if theme::small_button(ui, "Down")
                 .on_hover_text("Move layer down")
                 .clicked()
             {
                 self.move_layer(false);
             }
-            if ui
-                .small_button("Centre")
+            if theme::small_button(ui, "Centre")
                 .on_hover_text(CENTRE_LAYER)
                 .clicked()
             {
                 self.centre(true);
             }
-            if ui.small_button("Properties").clicked() {
+            if theme::small_button(ui, "Properties").clicked() {
                 self.dialog = self.doc().map(Dialog::layer_props);
             }
         });
@@ -1003,8 +998,7 @@ impl MalenApp {
             ui.color_edit_button_srgba_unmultiplied(&mut self.settings.primary);
             ui.label("Secondary");
             ui.color_edit_button_srgba_unmultiplied(&mut self.settings.secondary);
-            if ui
-                .small_button("Swap")
+            if theme::small_button(ui, "Swap")
                 .on_hover_text("Swap primary and secondary (X)")
                 .clicked()
             {
@@ -1050,12 +1044,19 @@ impl MalenApp {
             [70, 90, 110],
             [150, 30, 40],
         ];
+        let (side, per_row) = if theme::touch::active() {
+            (34.0, 6)
+        } else {
+            (18.0, 12)
+        };
         egui::Grid::new("palette")
+            // As wide as the squares: without it, a column is as wide as a button.
+            .min_col_width(side)
             .spacing(vec2(2.0, 2.0))
             .show(ui, |ui| {
                 for (i, c) in PALETTE.iter().enumerate() {
                     let col = [c[0], c[1], c[2], 255];
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
                     ui.painter()
                         .rect_filled(r, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
                     if resp.clicked() {
@@ -1064,11 +1065,59 @@ impl MalenApp {
                     if resp.secondary_clicked() {
                         self.settings.secondary = col;
                     }
-                    if i % 12 == 11 {
+                    if i % per_row == per_row - 1 {
                         ui.end_row();
                     }
                 }
             });
+    }
+
+    /// What a mouse does with its other buttons and the keyboard, for one finger.
+    pub fn touch_bar(&self, ui: &mut egui::Ui) {
+        use theme::touch::{self, Held, Item};
+        let none = Held::default();
+        let tool = Item::Plain(
+            "Use tool",
+            "One finger uses the tool that is chosen on the left",
+        );
+        let right = Item::Hold(
+            "Right button",
+            "One finger is the right mouse button: the other colour, or taking off a selection",
+            Held {
+                right: true,
+                ..none
+            },
+        );
+        let pan = Item::Hold(
+            "Move view",
+            "One finger moves the view, whatever the tool",
+            Held { pan: true, ..none },
+        );
+        let key = |name, about, held| Item::Hold(name, about, held);
+        let shift = key(
+            "Shift",
+            "Holds Shift: square shapes, turning in steps",
+            Held {
+                shift: true,
+                ..none
+            },
+        );
+        let ctrl = key(
+            "Ctrl",
+            "Holds Ctrl: adds to a selection",
+            Held { ctrl: true, ..none },
+        );
+        let enter = Item::Press("Enter", "Presses Enter: places a shape", egui::Key::Enter);
+        let esc = Item::Press("Esc", "Presses Esc: drops a shape", egui::Key::Escape);
+        touch::bar(
+            ui,
+            &[
+                &[tool, right, pan],
+                &[Item::Zoom],
+                &[shift, ctrl],
+                &[enter, esc],
+            ],
+        );
     }
 
     pub fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1209,8 +1258,7 @@ impl MalenApp {
                                 if let Some(p) = &d.path {
                                     r.on_hover_text(p.display().to_string());
                                 }
-                                if ui
-                                    .small_button("×")
+                                if theme::small_button(ui, "×")
                                     .on_hover_text("Close (Ctrl+W)")
                                     .clicked()
                                 {

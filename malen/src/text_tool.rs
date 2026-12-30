@@ -12,6 +12,7 @@ use crate::doc::Doc;
 use crate::paint::Ink;
 use crate::shapes::{Grab, Preview, ShapeBox};
 use crate::text::{self, Editor, Layout, MAX_SIZE, MIN_SIZE, Placement, TextStyle};
+use blueprint::touch::reach;
 
 /// Text on the canvas that hasn't been finished yet.
 pub struct PendingText {
@@ -192,15 +193,15 @@ impl MalenApp {
             .filter(|t| t.preview.doc == self.current)?;
         let doc = self.docs.get(self.current)?;
         let b = pt.frame();
-        if move_handle(doc, rect, &b).distance(p) <= 12.0 {
+        if move_handle(doc, rect, &b).distance(p) <= reach(12.0) {
             return Some(TextGrab::Frame(Grab::Move));
         }
         if !pt.edit.text().is_empty() {
-            if rotate_handle(doc, rect, &b).distance(p) <= 8.0 {
+            if rotate_handle(doc, rect, &b).distance(p) <= reach(8.0) {
                 return Some(TextGrab::Frame(Grab::Rotate));
             }
             for (hx, hy) in CORNERS {
-                if frame_point(doc, rect, &b, (hx as f32, hy as f32)).distance(p) <= 8.0 {
+                if frame_point(doc, rect, &b, (hx as f32, hy as f32)).distance(p) <= reach(8.0) {
                     return Some(TextGrab::Frame(Grab::Handle(hx, hy)));
                 }
             }
@@ -209,7 +210,7 @@ impl MalenApp {
         let out = (l.0.abs() - b.hw).max(l.1.abs() - b.hh) * doc.view.zoom;
         if out <= 0.0 {
             Some(TextGrab::Caret)
-        } else if out <= 9.0 {
+        } else if out <= reach(9.0) {
             Some(TextGrab::Frame(Grab::Move))
         } else {
             None

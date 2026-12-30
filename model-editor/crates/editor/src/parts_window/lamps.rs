@@ -354,7 +354,7 @@ impl Setup {
                 .into_iter()
                 .chain((0..lamps.len()).rev())
                 .filter(|i| *i < lamps.len())
-                .find(|i| far(&lamps[*i]) < 6.0)
+                .find(|i| far(&lamps[*i]) < theme::touch::reach(6.0))
                 .map(|i| (i, far(&lamps[i]) > -edge(&lamps[i])))
         };
         let mut changed = false;

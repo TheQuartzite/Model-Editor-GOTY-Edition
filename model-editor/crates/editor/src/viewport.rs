@@ -831,9 +831,10 @@ impl Viewport {
         if response.drag_started_by(egui::PointerButton::Primary) {
             let from = ui.input(|i| i.pointer.press_origin());
             self.well_drag = from.and_then(|pos| {
-                let edge = well_handles(&o)
-                    .iter()
-                    .position(|h| project(&vp, *h, rect).is_some_and(|s| s.distance(pos) < 12.0));
+                let edge = well_handles(&o).iter().position(|h| {
+                    project(&vp, *h, rect)
+                        .is_some_and(|s| s.distance(pos) < theme::touch::reach(12.0))
+                });
                 if let Some(i) = edge {
                     return Some(WellHandle::Edge(i));
                 }
@@ -1501,19 +1502,13 @@ if theme::button(ui, "Frame")
             if response.dragged_by(egui::PointerButton::Secondary)
                 || response.dragged_by(egui::PointerButton::Middle)
             {
-                let d = response.drag_delta();
-                let s = cam.distance * 0.0015;
-                let (sy, cy) = cam.yaw.sin_cos();
-                // Right and up as seen on screen.
-                let right = [-sy, cy, 0.0];
-                let up = [
-                    -cam.pitch.sin() * cy,
-                    -cam.pitch.sin() * sy,
-                    cam.pitch.cos(),
-                ];
-                for k in 0..3 {
-                    cam.target[k] += (-d.x * right[k] + d.y * up[k]) * s;
-                }
+                move_view(cam, response.drag_delta());
+            }
+            // Two fingers, and the touch bar.
+            if let Some(v) = theme::touch::view(ui, rect, true) {
+                move_view(cam, v.pan);
+                cam.distance = (cam.distance / v.zoom).clamp(0.05, 5000.0);
+                ctx.request_repaint();
             }
             // Also with the pointer on a label's number.
             if response.contains_pointer() {
@@ -4733,6 +4728,22 @@ pub(crate) fn along_line(
     (d > 1e-3).then(|| (b * dot(ray, w) - dot(dir, w)) / d)
 }
 
+/// Move the model across the screen by `d` points.
+fn move_view(cam: &mut Camera, d: egui::Vec2) {
+    let s = cam.distance * 0.0015;
+    let (sy, cy) = cam.yaw.sin_cos();
+    // Right and up as seen on screen.
+    let right = [-sy, cy, 0.0];
+    let up = [
+        -cam.pitch.sin() * cy,
+        -cam.pitch.sin() * sy,
+        cam.pitch.cos(),
+    ];
+    for k in 0..3 {
+        cam.target[k] += (-d.x * right[k] + d.y * up[k]) * s;
+    }
+}
+
 /// The handle under the mouse.
 fn nearest_handle(
     handles: &[Handle],
@@ -4747,7 +4758,7 @@ fn nearest_handle(
             let p = project(vp, h.at.map(|v| v as f32), rect)?;
             Some((i, p.distance(pos)))
         })
-        .filter(|(_, d)| *d < 13.0)
+        .filter(|(_, d)| *d < theme::touch::reach(13.0))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
 }

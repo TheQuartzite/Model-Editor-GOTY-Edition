@@ -60,6 +60,8 @@ pub struct Config {
     pub embellishments: crate::theme::Motion,
     /// Settings › Discord.
     pub discord: discord::Options,
+    /// Settings › Touch.
+    pub touch: crate::theme::touch::Options,
 }
 
 fn yes() -> bool {

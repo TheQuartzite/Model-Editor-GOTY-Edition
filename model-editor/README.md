@@ -825,10 +825,17 @@ part of the model.
     is read from it. A model can have four.
   - *Stays up* writes one fixed shape, with no script.
   - **Up when** says which way the vehicle has to run for it to be raised.
+  - **Takes** is how long it goes from folded to raised, and back, when the vehicle
+    changes direction: 1.5 seconds unless you choose another.
+  - **Sparks** adds short flashes where the head touches the wire, more of them at speed
+    and one as it comes up to the wire. They are two particle emitters in the model. The
+    3D view doesn't show them.
 - **Wire** says whether its raised head touches the overhead wire, the yellow line in the
   3D view. That height is set for you, whatever height the roof puts the base at. The
   wire's own height is read from the game's standard track (5.917 m above the rails).
-  *Other heights* has the numbers.
+  *Other heights* has the numbers. In the game the head follows the height of the wire it
+  is under, also up to 0.6 m above the usual one if the arms reach that far, and it stays
+  up where the wire is missing for no more than 25 m.
 - **Try it** at the bottom moves it between down and up, or plays that.
 
 The joints are found from the arms themselves. Loose pieces, such as a knuckle or a
@@ -847,6 +854,10 @@ stay as they are. All of a pantograph is then under one part of the model, which
 raised at the wire when nothing moves it. Open the panel again to play it, change it or
 correct it. **Undo** in the status bar takes it all back. A pantograph that has its own
 animation isn't split: it only gets the script.
+
+One saved by 7.1.6 or earlier keeps its slower movement and has no sparks until you press
+**Save the changes** again. The sparks and the closer fit to the wire haven't been tried in
+the game yet.
 
 *Stays up* uses nothing but meshes, as the Recess Cutter does.
 

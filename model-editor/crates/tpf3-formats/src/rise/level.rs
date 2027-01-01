@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::linkage::{Bone, Linkage};
-use super::{ani_text, guess, matrix, part_number, rig_of, script, settings, Spec, FRAMES, TIME};
+use super::{ani_text, guess, heights, matrix, part_number, rig_of, script, settings, Spec, Wire};
 use crate::anim::MatrixKeys;
 use crate::lua::{quote, Edits, Node, Span};
 use crate::mdl::{mat_mul, Mdl, NodeInfo, IDENTITY};
@@ -84,6 +84,10 @@ pub struct Pantograph {
     pub number: usize,
     /// A script raises and lowers it.
     pub moves: bool,
+    /// Milliseconds from folded to up.
+    time: f64,
+    /// How far its way up goes on past `contact`, without any lean.
+    beyond: f64,
     low: f64,
     /// Where its head touches the wire at rest.
     contact: f64,
@@ -140,6 +144,10 @@ pub fn find(ws: &Workspace, loc: &ModelLocation, mdl: &Mdl) -> Vec<Pantograph> {
         Some(Pantograph {
             number: rig.number,
             moves: rig.moves,
+            time: rig.seconds * 1000.0,
+            beyond: settings(mdl)
+                .and_then(|p| p.get_number(&format!("pantograph{}Reach", rig.number)))
+                .unwrap_or(0.0),
             low: rig.low,
             contact,
             joint: linkage.map_or(contact - 0.1, |l| l.head[1]),
@@ -151,11 +159,13 @@ pub fn find(ws: &Workspace, loc: &ModelLocation, mdl: &Mdl) -> Vec<Pantograph> {
 }
 
 /// The one that is being set up, whose files aren't written yet.
-pub(super) fn planned(spec: &Spec, number: usize) -> Option<Pantograph> {
+pub(super) fn planned(spec: &Spec, wire: Wire, number: usize) -> Option<Pantograph> {
     let l = spec.linkage.moved_to(spec.high)?;
     Some(Pantograph {
         number,
         moves: spec.moves,
+        time: spec.seconds * 1000.0,
+        beyond: spec.reach(wire),
         low: spec.low,
         contact: spec.high,
         joint: l.head[1],
@@ -489,24 +499,18 @@ fn raise(
     let Some(l) = p.linkage else {
         return Ok(None);
     };
-    let way = p.contact - p.low;
-    if way < 1e-3 {
+    if p.contact - p.low < 1e-3 {
         return Ok(None);
     }
+    let room = l.reach().map_or(0.0, |(_, top)| top - p.contact);
+    let beyond = (p.beyond + f.lift).min(room.max(0.0));
     let mut frames = Vec::new();
-    let mut at = |z: f64| -> Result<(), String> {
+    for (share, z) in heights(p.low, p.contact, beyond) {
         let pose = l
             .pose(z)
             .and_then(|q| q.into_iter().find(|(b, _)| *b == bone))
             .ok_or("its arms don't reach every height between down and up")?;
-        frames.push(((z - p.low) / way * TIME, inside(world, &pose.1)?));
-        Ok(())
-    };
-    for i in 0..=FRAMES {
-        at(p.low + way * i as f64 / FRAMES as f64)?;
-    }
-    for i in 1..=2 {
-        at(p.contact + f.lift * f64::from(i) / 2.0)?;
+        frames.push((share * p.time, inside(world, &pose.1)?));
     }
     Ok(Some(ani_text(&frames)))
 }

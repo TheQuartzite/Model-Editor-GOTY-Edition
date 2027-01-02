@@ -255,6 +255,7 @@ fn strip_button(ui: &mut Ui, text: RichText, kind: Kind, enabled: bool, size: Si
             galley.size().x + 28.0,
             (galley.size().y + 8.0).max(ui.spacing().interact_size.y + 2.0),
         ),
+        Size::Small if crate::touch::active() => galley.size() + vec2(24.0, 14.0),
         Size::Small => galley.size() + vec2(16.0, 2.0),
         Size::Wide => vec2(
             ui.available_width().max(galley.size().x + 28.0),
@@ -428,6 +429,8 @@ pub fn small_button_ex(ui: &mut Ui, text: impl Into<RichText>, enabled: bool) ->
     let text = text.into();
     match motion(ui.ctx()) {
         Some(m) if !m.button_slant => strip_button(ui, text, Kind::Normal, enabled, Size::Small),
+        // Too small for a finger.
+        _ if crate::touch::active() => ui.add_enabled(enabled, egui::Button::new(text)),
         _ => ui.add_enabled(enabled, egui::Button::new(text).small()),
     }
 }
@@ -544,7 +547,8 @@ pub fn pill_choice(ui: &mut Ui, text: &str, col: Color32, chosen: bool, dim: boo
 /// lit while it is the choice.
 pub fn noted_row(ui: &mut Ui, text: &str, side: &str, chosen: bool) -> Response {
     let c = p();
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, text));
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -586,7 +590,14 @@ pub fn noted_row(ui: &mut Ui, text: &str, side: &str, chosen: bool) -> Response 
 const BLIND: Color32 = Color32::from_rgb(0x05, 0x09, 0x12);
 const LIFT: Color32 = Color32::from_rgb(0x1D, 0x33, 0x52);
 const ON_LIFT: Color32 = Color32::WHITE;
-const ROW: f32 = 28.0;
+/// How tall a row of a list or menu is.
+fn row_height() -> f32 {
+    if crate::touch::active() {
+        36.0
+    } else {
+        28.0
+    }
+}
 /// Above the first row of a list and below the last.
 const EDGE: f32 = 6.0;
 /// The two halves of an explained menu: its list, and the panel beside it.
@@ -897,7 +908,7 @@ fn row(ui: &mut Ui, text: &str, shortcut: &str, look: RowLook<'_>) -> Response {
     } else {
         need.max(ui.available_width())
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, row_height()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
     let hot = resp.hovered() || resp.has_focus() || look.lit;
     let here = ui.ctx().data_mut(|d| {
@@ -1233,10 +1244,10 @@ fn list_box(
         ui.set_min_width(rect.width());
         blind(ui, up, |ui| {
             // Half a row at the end shows that a long list goes on.
-            let mut scroll = ScrollArea::vertical().max_height(ROW * 12.5);
+            let mut scroll = ScrollArea::vertical().max_height(row_height() * 12.5);
             if just_opened {
                 let above = current.unwrap_or(0).saturating_sub(5);
-                scroll = scroll.vertical_scroll_offset(above as f32 * ROW);
+                scroll = scroll.vertical_scroll_offset(above as f32 * row_height());
             }
             scroll.show(ui, |ui| {
                 for (i, o) in options.iter().enumerate() {

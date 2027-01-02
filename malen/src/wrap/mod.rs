@@ -739,6 +739,13 @@ impl WrapView {
             let k = self.cam.dist * (FOV_Y / 2.0).tan() * 2.0 / rect.height().max(1.0);
             self.cam.target = add(self.cam.target, add(scale(r, -d.x * k), scale(u, d.y * k)));
         }
+        if let Some(v) = blueprint::touch::view(ui, rect, false) {
+            let (_, r, u) = self.cam.basis();
+            let k = self.cam.dist * (FOV_Y / 2.0).tan() * 2.0 / rect.height().max(1.0);
+            let moved = add(scale(r, -v.pan.x * k), scale(u, v.pan.y * k));
+            self.cam.target = add(self.cam.target, moved);
+            self.cam.dist = (self.cam.dist / v.zoom).clamp(0.05, 5000.0);
+        }
         if resp.hovered() {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let f = (-scroll * 0.0015).exp() / zoom;

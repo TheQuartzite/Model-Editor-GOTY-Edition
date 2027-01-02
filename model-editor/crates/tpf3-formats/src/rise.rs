@@ -34,6 +34,7 @@ use crate::workspace::Workspace;
 pub mod level;
 pub mod linkage;
 pub mod script;
+mod sparks;
 
 pub use linkage::{guess, Bone, Kind, Linkage};
 
@@ -44,8 +45,13 @@ const WIRE: f64 = 5.917;
 /// wire that is 5.9 m, which is also `pantographMax` in the wiki's example.
 const HALF_WIRE: f64 = 0.017;
 
-/// Milliseconds from folded to fully up.
-const TIME: f64 = 4000.0;
+/// Seconds from folded to fully up, unless another time is chosen.
+pub const SECONDS: f64 = 1.5;
+/// The same for those saved before it could be chosen.
+const OLD_SECONDS: f64 = 4.0;
+/// How many metres past the wire over the game's own track the arms may go on, for
+/// tracks with a higher one.
+const REACH: f64 = 0.6;
 const FRAMES: usize = 32;
 
 /// Where the head of a raised pantograph touches the wire.
@@ -127,6 +133,20 @@ pub struct Rig {
     /// Its joints are among its settings; 0.5.44 didn't write them, and left the
     /// shape at rest as it was modelled.
     pub complete: bool,
+    /// Seconds from folded to fully up.
+    pub seconds: f64,
+    /// How readily it sparks. `None` if it was saved before there were any, and before
+    /// it followed higher wires.
+    pub sparks: Option<f64>,
+    /// The model's script is the one written now.
+    pub newest: bool,
+}
+
+impl Rig {
+    /// Saving it again makes it work better in the game.
+    pub fn is_old(&self) -> bool {
+        self.moves && !self.newest
+    }
 }
 
 /// One pantograph of the model.
@@ -173,6 +193,10 @@ pub struct Spec {
     pub when: When,
     /// It moves in game; otherwise it is set to `high` for good.
     pub moves: bool,
+    /// Seconds from folded to fully up, when the vehicle changes direction.
+    pub seconds: f64,
+    /// How readily it sparks on the wire: 0 is never, 1 is now and then.
+    pub sparks: f64,
 }
 
 /// Events of the animations made here begin with this.
@@ -237,6 +261,11 @@ fn rig_of(mdl: &Mdl, nodes: &[NodeInfo], below: &[usize]) -> Option<Rig> {
         low: n("Low"),
         high: n("High"),
         complete: get("Joints").is_some(),
+        seconds: get("Time")
+            .and_then(Node::as_number)
+            .map_or(OLD_SECONDS, |t| t / 1000.0),
+        sparks: get("Sparks").and_then(Node::as_number),
+        newest: script::is_newest(&script::current(mdl)),
     })
 }
 
@@ -415,10 +444,18 @@ impl Survey {
             high: self.wire.contact,
             when: When::Always,
             moves: true,
+            seconds: match f.state {
+                State::Animated { time, .. } => time / 1000.0,
+                _ => SECONDS,
+            },
+            sparks: 1.0,
         };
         s.fit(self.wire);
         if let Some(r) = f.rig {
             (s.moves, s.when) = (r.moves, r.when);
+            if let Some(sparks) = r.sparks {
+                (s.seconds, s.sparks) = (r.seconds, sparks);
+            }
             if r.moves && r.complete && l.pose(r.low).is_some() && l.pose(r.high).is_some() {
                 (s.low, s.high) = (r.low, r.high);
             }
@@ -489,6 +526,16 @@ impl Spec {
             self.low = (lo.max(self.linkage.folded()) * 1000.0).ceil() / 1000.0;
             self.high = wire.contact.clamp(self.low, (hi * 1000.0).floor() / 1000.0);
         }
+    }
+
+    /// How many metres its arms go on past `high`, for tracks with a higher wire. Not if
+    /// it was told to stay below the usual one.
+    fn reach(&self, wire: Wire) -> f64 {
+        if matches!(self.state, State::Animated { .. }) || self.high < wire.contact - 0.005 {
+            return 0.0;
+        }
+        let top = self.linkage.reach().map_or(self.high, |(_, top)| top);
+        ((top - self.high).clamp(0.0, REACH) * 1000.0).floor() / 1000.0
     }
 
     /// Why it can't be made to work like this, if it can't.
@@ -1004,6 +1051,7 @@ pub fn plan(
                 mdl,
                 model,
                 spec,
+                wire,
                 lod,
                 moves,
                 number,
@@ -1108,6 +1156,18 @@ pub fn plan(
                 .push("The bounding box was enlarged to hold it raised.".into());
         }
     }
+    // Sparks fly where its head touches the wire.
+    let head = spec
+        .linkage
+        .moved_to(spec.high)
+        .map_or(spec.linkage.head[0], |l| l.head[0]);
+    let sparks = spec.moves && spec.sparks > 0.0;
+    let touch = sparks.then_some([head, 0.0, spec.high.min(wire.contact)]);
+    let m = Mdl::parse(text.clone()).map_err(broken)?;
+    text = sparks::fit(&m, number, spec.nodes.first().copied().unwrap_or(0), touch)?;
+    if sparks {
+        change.files.extend(sparks::picture(dir));
+    }
     // Under a body that leans, its head has to stay level on the wire.
     let loc = ModelLocation {
         file: file.to_path_buf(),
@@ -1115,7 +1175,11 @@ pub fn plan(
     };
     let m = Mdl::parse(text.clone()).map_err(broken)?;
     let new = posed(model, mdl, spec, &sorted(model, mdl, spec, 0), 0, spec.high)
-        .and_then(|(_, by_bone)| by_bone.get(&Bone::Head).and(level::planned(spec, number)))
+        .and_then(|(_, by_bone)| {
+            by_bone
+                .get(&Bone::Head)
+                .and(level::planned(spec, wire, number))
+        })
         .filter(|_| !animated);
     if let Some(t) = crate::tilt::keep_on_wire(ws, &loc, &m, new, &mut change)? {
         text = t;
@@ -1156,6 +1220,7 @@ fn split_lod(
     mdl: &Mdl,
     model: &CutModel,
     spec: &Spec,
+    wire: Wire,
     lod: usize,
     moves: bool,
     number: usize,
@@ -1248,11 +1313,9 @@ fn split_lod(
             let from = invert(&mat_mul(&back, &mat_mul(&pose(spec.high, bone)?, &world)))
                 .ok_or("a part is scaled to nothing")?;
             let mut frames = Vec::new();
-            for f in 0..=FRAMES {
-                let share = f as f64 / FRAMES as f64;
-                let z = spec.low + (spec.high - spec.low) * share;
+            for (share, z) in heights(spec.low, spec.high, spec.reach(wire)) {
                 let to = mat_mul(&back, &mat_mul(&pose(z, bone)?, &world));
-                frames.push((share * TIME, mat_mul(&to, &from)));
+                frames.push((share * spec.seconds * 1000.0, mat_mul(&to, &from)));
             }
             let ani = files.add("ani", &what, vec![ani_text(&frames).into_bytes()]);
             format!(
@@ -1376,9 +1439,20 @@ fn split_lod(
     Ok(made)
 }
 
+/// The heights of the head in the frames of the way up, which goes on past `high` by
+/// `beyond`, and how far along each is: 1 is at `high`.
+fn heights(low: f64, high: f64, beyond: f64) -> Vec<(f64, f64)> {
+    let way = high - low;
+    let more = if beyond > 1e-4 { 6 } else { 0 };
+    let on = (0..=FRAMES).map(|i| low + way * i as f64 / FRAMES as f64);
+    on.chain((1..=more).map(|i| high + beyond * f64::from(i) / f64::from(more)))
+        .map(|z| ((z - low) / way, z))
+        .collect()
+}
+
 /// The settings of one pantograph, each after `pantograph1` and so on.
-const SETTINGS: [&str; 9] = [
-    "Event", "High", "Joints", "Low", "Node", "Offset", "Time", "When", "Wire",
+const SETTINGS: [&str; 11] = [
+    "Event", "High", "Joints", "Low", "Node", "Offset", "Reach", "Sparks", "Time", "When", "Wire",
 ];
 
 /// Name the script and its settings in the model.
@@ -1395,10 +1469,6 @@ fn configure(
     e: &mut Edits,
 ) {
     let src = &mdl.file.src;
-    let time = match spec.state {
-        State::Animated { time, .. } => time,
-        _ => TIME,
-    };
     let joints = spec
         .linkage
         .moved_to(spec.high)
@@ -1411,7 +1481,9 @@ fn configure(
         ("Low", num(round(spec.low))),
         ("Node", quote(top)),
         ("Offset", num(round(spec.linkage.head[0]))),
-        ("Time", num(time)),
+        ("Reach", num(spec.reach(wire))),
+        ("Sparks", num(spec.sparks)),
+        ("Time", num((spec.seconds * 1000.0).round())),
         ("When", quote(spec.when.word())),
         ("Wire", num(wire.contact)),
     ]

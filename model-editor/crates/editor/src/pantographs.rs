@@ -78,6 +78,9 @@ const PARTS: [(Bone, &str, Color32); 6] = [
     (Bone::Rod2, "Upper rod", ROD),
 ];
 
+/// The choices of how readily it sparks.
+const SPARKS: [(&str, f64); 3] = [("None", 0.0), ("Some", 1.0), ("Many", 3.0)];
+
 /// A bar along the vehicle at the height of the wire: its underside is where a
 /// pantograph touches.
 pub fn wire_extra(wire: Wire, from: f64, to: f64) -> Extra {
@@ -208,9 +211,14 @@ impl PantographWindow {
             self.dirty = true;
         }
         if let (Some(start), Some(s)) = (self.playing, &self.spec) {
-            // Up in four seconds, down in four, with a second's rest at each end.
-            let t = (ctx.input(|i| i.time) - start) % 10.0;
-            let up = if t < 5.0 { t / 4.0 } else { (9.0 - t) / 4.0 };
+            // Up and down as fast as in the game, with a second's rest at each end.
+            let (way, now) = (s.seconds.max(0.1), ctx.input(|i| i.time));
+            let t = (now - start) % (2.0 * way + 2.0);
+            let up = if t < way + 1.0 {
+                t / way
+            } else {
+                (2.0 * way + 1.0 - t) / way
+            };
             self.shown = s.low + (s.high - s.low) * up.clamp(0.0, 1.0);
             self.dirty = true;
             ctx.request_repaint();
@@ -511,7 +519,7 @@ impl PantographWindow {
             (None, true) => "Make it rise and lower",
             (None, false) => "Set it to this height",
         };
-        let new = spec.rig.is_none_or(|r| r.moves && !r.complete) || self.was != self.spec;
+        let new = spec.rig.is_none_or(|r| r.is_old()) || self.was != self.spec;
         if spec.moves && !matches!(spec.state, State::Animated { .. }) {
             self.try_it(ui);
         }
@@ -621,6 +629,27 @@ impl PantographWindow {
             });
             if let Some(i) = pick {
                 spec.when = When::ALL[i];
+            }
+            if !animated {
+                form_row(ui, "Takes", "How long it is from folded to raised, and back. It moves like this when the vehicle changes direction. Where the wire begins or ends it goes by distance instead.", |ui| {
+                    numbers(ui, &mut [("", &mut spec.seconds, 0.02, 0.3..=8.0, " s")])
+                });
+            }
+            let most = SPARKS.len() - 1;
+            let now = SPARKS
+                .iter()
+                .position(|(_, n)| spec.sparks <= *n + 0.01)
+                .unwrap_or(most);
+            let names = SPARKS.map(|(name, _)| name);
+            let hint = "Short flashes where its head touches the wire while the vehicle runs, more of them at speed and in rain. The 3D view doesn't show them.";
+            if let Some(i) = form_row(ui, "Sparks", hint, |ui| {
+                theme::segments(ui, "sparks", &names, now)
+            }) {
+                spec.sparks = SPARKS[i].1;
+            }
+            if spec.rig.is_some_and(|r| r.is_old()) {
+                let t = "Saved by an earlier version. Save it again for the faster movement, the better fit to the wire, and sparks that follow the weather.";
+                ui.colored_label(theme::p().warn, t);
             }
         }
 

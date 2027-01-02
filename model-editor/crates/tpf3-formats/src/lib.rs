@@ -36,6 +36,7 @@
 //! - [`parts`]: taking parts out of a model, and bringing parts in from other models.
 //! - [`places`]: labels, seats and entrances: reading, moving, adding and saving them.
 //! - [`rise`]: making a pantograph fold and rise to the overhead wire.
+//! - [`shrink`]: gathering the used areas of a model's textures on one smaller sheet.
 //! - [`splice`]: cutting a piece out of a model with a box, and pasting it elsewhere.
 //! - [`sync`]: keeping your staging area and the game's the same, file by file.
 //! - [`tilt`]: making a train body lean into curves, and taking that out again.
@@ -90,6 +91,7 @@ pub mod ride;
 pub mod rise;
 pub mod running;
 pub mod scene;
+pub mod shrink;
 pub mod soundset;
 pub mod splice;
 pub mod sync;

@@ -239,6 +239,11 @@ impl ModsPanel {
         self.target = None;
     }
 
+    /// List the selected mod's textures again: some were made or removed.
+    pub fn reread_textures(&mut self) {
+        self.textures = None;
+    }
+
     pub fn cfg(&mut self) -> &EditorConfig {
         self.cfg.get_or_insert_with(EditorConfig::load)
     }

@@ -120,6 +120,20 @@ you paint.
   settings (game install, mods folders, Mod Hub) are used to find textures
   the model borrows from the base game or other mods.
 
+### Shrink UVs
+
+A model spliced together in MCE keeps the textures of every model its pieces came from,
+and uses only a part of each. **Shrink UVs…** in the Wrapped View puts the parts it uses on
+one smaller sheet, with its normal, metal/gloss/AO and recolour maps, and moves the UVs to
+match. The model looks the same afterwards.
+
+- The size it offers first keeps every pixel. Smaller ones cost detail, and say how much.
+- It makes new textures, materials and meshes and changes only this `.mdl`, so other models
+  that share the old textures stay as they are. A backup of the `.mdl` goes to
+  `~/.local/state/malen/backups`, and **Undo** takes it all back.
+- Left as they are: lamps and lit windows, overlays, moving textures, textures that repeat
+  across a part, and materials still written the TPF2 way. Decals are left out until ticked.
+
 ## Testing DDS in game
 
 Nobody has documented which DDS types TPF3 accepts, so the plan is to test:

@@ -44,6 +44,8 @@ pub struct MalenApp {
     pub menu_banner: bool,
     /// The open texture shown on its model.
     pub wrap: crate::wrap::WrapView,
+    /// Gathers the model's textures on one sheet, while it's open.
+    pub shrink: Option<crate::shrink::ShrinkWindow>,
     /// Send the wrapped view the whole image next frame.
     pub wrap_full: bool,
     /// A shape drawn with the Shapes tool, still movable until placed.
@@ -90,6 +92,7 @@ fn place_of(tool: &str) -> Place {
         CHANGES => ("Help › Changes by Tool", false),
         MODS => ("The Mods button in the toolbar", true),
         WRAPPED => ("The Wrapped View button in the toolbar", true),
+        SHRINK => ("The Shrink UVs button in Wrapped View", false),
         REPORT => ("Help › Report a Bug", true),
         DISCORD => ("File › Settings", true),
         UPDATES => ("Help › Check for Updates", true),
@@ -116,6 +119,7 @@ fn tool_named(name: &str) -> Option<Tool> {
 pub const CHANGES: &str = "Changes by tool";
 pub const MODS: &str = "Mods list";
 pub const WRAPPED: &str = "Wrapped View";
+pub const SHRINK: &str = "Shrink UVs";
 pub const REPORT: &str = "Report a bug";
 pub const UPDATES: &str = "Updates";
 pub const DISCORD: &str = "Discord";
@@ -170,6 +174,7 @@ impl MalenApp {
             ),
             menu_banner: false,
             wrap: Default::default(),
+            shrink: None,
             wrap_full: true,
             mods: Default::default(),
             first_start: None,
@@ -1322,6 +1327,7 @@ impl MalenApp {
                 self.wrap_full = true;
                 ctx.request_repaint();
             }
+            WrapAction::Shrink => self.open_shrink(&ctx),
             WrapAction::Chose(m) => self.choose_wrap_model(tex, m),
             WrapAction::Browse => {
                 let mut dlg = rfd::FileDialog::new()
@@ -1488,6 +1494,7 @@ impl MalenApp {
         let open = [
             (self.settings.mods_open, MODS),
             (self.wrap.open, WRAPPED),
+            (self.shrink.is_some(), SHRINK),
             (self.changes.open, CHANGES),
             (self.settings_open, DISCORD),
             (self.tour.is_some(), FIRST_START),
@@ -1613,6 +1620,7 @@ impl eframe::App for MalenApp {
         self.bug_report_window(&ctx);
         self.changes_window(&ctx);
         self.settings_window(&ctx);
+        self.shrink_window(&ctx);
         let doing = self.doing();
         self.discord.show(self.settings.discord, doing);
         self.note_used();

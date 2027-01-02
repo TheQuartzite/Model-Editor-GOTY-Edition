@@ -183,6 +183,11 @@ impl WrapView {
         self.candidates = texture.map(find_models).unwrap_or_default();
     }
 
+    /// Look for models again next time: what uses which texture changed.
+    pub fn search_again(&mut self) {
+        self.searched_for = None;
+    }
+
     pub fn load(&mut self, model: PathBuf) {
         if self.model() == Some(model.as_path()) {
             return;
@@ -553,6 +558,16 @@ impl WrapView {
             {
                 self.frame_model();
             }
+            if self.loaded.is_some()
+                && ui
+                    .button("Shrink UVs…")
+                    .on_hover_text(
+                        "Put what this model uses of its textures on one smaller sheet. Made for spliced models",
+                    )
+                    .clicked()
+            {
+                action = WrapAction::Shrink;
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.flip_v, "Flip V").on_hover_text(
@@ -865,6 +880,8 @@ pub enum WrapAction {
     Close,
     Browse,
     Chose(PathBuf),
+    /// Open the Shrink UVs window for the model shown.
+    Shrink,
     /// The GPU doesn't hold this image yet; send all of it next frame.
     NeedFullCanvas,
 }

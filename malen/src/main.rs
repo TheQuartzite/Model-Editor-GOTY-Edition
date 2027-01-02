@@ -23,6 +23,7 @@ mod panels;
 mod selection;
 mod settings;
 mod shapes;
+mod shrink;
 mod text;
 mod text_tool;
 mod welcome;

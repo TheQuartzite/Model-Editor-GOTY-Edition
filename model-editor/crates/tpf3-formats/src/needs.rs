@@ -134,17 +134,16 @@ pub fn troubles(ws: &Workspace) -> Vec<Trouble> {
 }
 
 /// Folders side by side that hold the same mod, by its id: the game takes only one of
-/// them. Looks beside this mod and where the game looks, for it and the mods it lists.
+/// them. Looks in the mods folders and where the game looks, for it and the mods it lists.
 pub fn twins(ws: &Workspace) -> Vec<Trouble> {
     let mut ids: BTreeSet<String> = ws.current_id.iter().cloned().collect();
     let deps = read_mod_json(&ws.current).map(|m| m.dependencies);
     ids.extend(deps.into_iter().flatten().map(|d| d.target.mod_id));
-    let beside = ws.current.root.parent().map(Path::to_path_buf);
-    let places: BTreeSet<PathBuf> = beside.into_iter().chain(ws.game_dirs.clone()).collect();
+    let places: BTreeSet<&PathBuf> = ws.mods_dirs.iter().chain(&ws.game_dirs).collect();
     let mut out = Vec::new();
     for place in places {
         let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for e in fs::read_dir(&place).into_iter().flatten().flatten() {
+        for e in fs::read_dir(place).into_iter().flatten().flatten() {
             if let Some(id) = ModFolder::new(e.path())
                 .mod_id()
                 .filter(|i| ids.contains(i))
@@ -156,9 +155,10 @@ pub fn twins(ws: &Workspace) -> Vec<Trouble> {
         for (id, mut names) in found.into_iter().filter(|(_, n)| n.len() > 1) {
             names.sort();
             out.push(Trouble {
-                sure: true,
+                // A spare copy does no harm where the game doesn't look.
+                sure: ws.game_dirs.contains(place),
                 message: format!(
-                    "the folders {} in {} all hold a mod with the id '{id}', so the game shows only one of them",
+                    "the folders {} in {} all hold a mod with the id '{id}', and the game shows only one of them",
                     names.join(", "),
                     place.display()
                 ),

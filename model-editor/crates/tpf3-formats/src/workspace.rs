@@ -134,6 +134,8 @@ pub struct Workspace {
     /// Mods the game itself finds outside the Mod Hub, by `modId` → their folder. Empty if
     /// it isn't known where the game looks.
     pub game_mods: BTreeMap<String, PathBuf>,
+    /// Folders of mods that were added.
+    pub mods_dirs: Vec<PathBuf>,
     /// Where the game looks for them.
     pub game_dirs: Vec<PathBuf>,
 }
@@ -149,6 +151,7 @@ impl Workspace {
             other_mods: BTreeMap::new(),
             modio_ids: BTreeMap::new(),
             game_mods: BTreeMap::new(),
+            mods_dirs: Vec::new(),
             game_dirs: Vec::new(),
         }
     }
@@ -208,6 +211,7 @@ impl Workspace {
         let Ok(entries) = fs::read_dir(dir) else {
             return 0;
         };
+        self.mods_dirs.push(dir.to_path_buf());
         for e in entries.flatten() {
             let m = ModFolder::new(e.path());
             if let Some(id) = m.mod_id() {

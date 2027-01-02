@@ -1294,7 +1294,7 @@ pub(crate) fn dependencies(
     let before =
         std::fs::read_to_string(&path).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     let mut mj: ModJson =
-        serde_json::from_str(&before).map_err(|e| format!("couldn't read mod.json: {e}"))?;
+        ModJson::read(&before).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     let new: Vec<&String> = ids.iter().filter(|id| !mj.depends_on(id)).collect();
     for id in &new {
         let name = crate::needs::name_of(ws, id);

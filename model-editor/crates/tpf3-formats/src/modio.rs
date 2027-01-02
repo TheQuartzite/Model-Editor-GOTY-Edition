@@ -528,12 +528,7 @@ fn set_mod_id(text: &str, id: &str) -> io::Result<String> {
 }
 
 fn is_text_file(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        matches!(
-            e.to_ascii_lowercase().as_str(),
-            "mdl" | "mtl" | "lua" | "json"
-        )
-    })
+    crate::deps::is_text_kind(&p.to_string_lossy())
 }
 
 /// Replace every `old::` path prefix with `new::`, only where `old` is the whole id
@@ -740,6 +735,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mods = hub(home.path());
         let m = scan(&mods).remove(0);
+        write(
+            &m.root.join("content/vehicle/bus/b.script.tl"),
+            "return \"bus_pack::/vehicle/bus/a.mdl\"",
+        );
         let mine = home.path().join("my_mods");
         fs::create_dir_all(&mine).unwrap();
         let opts = PortOptions {
@@ -747,12 +746,18 @@ mod tests {
             new_mod_id: suggest_local_id(&m.mod_id),
         };
         let plan = plan_port(&m, &opts).unwrap();
-        assert_eq!(plan.files, 4);
+        assert_eq!(plan.files, 5);
         assert_eq!(
             plan.rewrites,
-            vec![PathBuf::from("content/vehicle/bus/a.mdl")]
+            [
+                "content/vehicle/bus/a.mdl",
+                "content/vehicle/bus/b.script.tl"
+            ]
+            .map(PathBuf::from)
         );
         let dest = port(&plan).unwrap();
+        let script = fs::read_to_string(dest.join("content/vehicle/bus/b.script.tl")).unwrap();
+        assert_eq!(script, "return \"bus_pack_local::/vehicle/bus/a.mdl\"");
         assert_eq!(dest, mine.join("bus_pack_local"));
         let mdl = fs::read_to_string(dest.join("content/vehicle/bus/a.mdl")).unwrap();
         assert!(mdl.contains("\"bus_pack_local::/vehicle/bus/mat/a.mtl\""));

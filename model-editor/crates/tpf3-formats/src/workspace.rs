@@ -71,7 +71,8 @@ impl ModFolder {
     /// The `modId` from `mod.json`, if it can be read.
     pub fn mod_id(&self) -> Option<String> {
         let text = fs::read_to_string(self.mod_json_path()).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let v: serde_json::Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
         v.get("modId")?.as_str().map(str::to_string)
     }
 
@@ -133,7 +134,8 @@ pub struct Workspace {
     /// Mods the game itself finds outside the Mod Hub, by `modId` → their folder. Empty if
     /// it isn't known where the game looks.
     pub game_mods: BTreeMap<String, PathBuf>,
-    game_dirs_known: bool,
+    /// Where the game looks for them.
+    pub game_dirs: Vec<PathBuf>,
 }
 
 impl Workspace {
@@ -147,7 +149,7 @@ impl Workspace {
             other_mods: BTreeMap::new(),
             modio_ids: BTreeMap::new(),
             game_mods: BTreeMap::new(),
-            game_dirs_known: false,
+            game_dirs: Vec::new(),
         }
     }
 
@@ -163,7 +165,7 @@ impl Workspace {
                 self.game_mods.entry(id).or_insert(m.root);
             }
         }
-        self.game_dirs_known = !dirs.is_empty();
+        self.game_dirs = dirs.to_vec();
     }
 
     /// Whether the game finds this mod. `None` if that isn't known.
@@ -175,8 +177,7 @@ impl Workspace {
         let dlc =
             || (self.other_mods.get(id).zip(install)).is_some_and(|(m, dir)| m.starts_with(dir));
         let hub = || self.modio_ids.contains_key(id);
-        self.game_dirs_known
-            .then(|| self.game_mods.contains_key(id) || hub() || dlc())
+        (!self.game_dirs.is_empty()).then(|| self.game_mods.contains_key(id) || hub() || dlc())
     }
 
     /// Point at the game install. Accepts the install folder (containing

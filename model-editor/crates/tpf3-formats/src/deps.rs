@@ -114,7 +114,7 @@ fn read_needs(root: &Path) -> Needs {
     let folder = ModFolder::new(root);
     if let Some(mj) = fs::read_to_string(folder.mod_json_path())
         .ok()
-        .and_then(|t| serde_json::from_str::<ModJson>(&t).ok())
+        .and_then(|t| ModJson::read(&t).ok())
     {
         for d in mj.dependencies {
             let info = d.mod_info.as_ref();

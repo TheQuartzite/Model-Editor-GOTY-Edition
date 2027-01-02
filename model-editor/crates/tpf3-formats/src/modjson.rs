@@ -3,6 +3,8 @@
 //! Unknown fields are kept as they were, so reading and writing a file never drops
 //! anything the editor doesn't know about.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -108,6 +110,11 @@ impl ModJson {
             dependencies: Vec::new(),
             extra: extra.map(|(k, v)| (k.to_string(), v)).into_iter().collect(),
         }
+    }
+
+    /// Read a `mod.json`, with or without a byte order mark.
+    pub fn read(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text.trim_start_matches('\u{feff}'))
     }
 
     pub fn depends_on(&self, mod_id: &str) -> bool {
@@ -248,6 +255,8 @@ pub fn check_mod_json(v: &Value) -> Vec<String> {
         match deps.as_array() {
             None => out.push("dependencies must be a list `[ ... ]`".into()),
             Some(list) => {
+                let own = obj.get("modId").and_then(Value::as_str);
+                let mut seen = BTreeSet::new();
                 for (i, d) in list.iter().enumerate() {
                     let id = d
                         .get("mod")
@@ -259,7 +268,36 @@ pub fn check_mod_json(v: &Value) -> Vec<String> {
                             "dependency #{} names '{id}', which is not a valid modId",
                             i + 1
                         )),
+                        Some(id) if Some(id) == own => out.push(format!(
+                            "dependency #{} is on '{id}', which is this mod itself",
+                            i + 1
+                        )),
+                        Some(id) if !seen.insert(id) => {
+                            out.push(format!("the dependency on '{id}' is listed twice"))
+                        }
                         _ => {}
+                    }
+                    let fits = [
+                        (
+                            "/mod/revisionMin",
+                            Value::is_i64 as fn(&Value) -> bool,
+                            "a whole number",
+                        ),
+                        ("/mod/revisionMax", Value::is_i64, "a whole number"),
+                        ("/loadBefore", Value::is_boolean, "true or false"),
+                        ("/optional", Value::is_boolean, "true or false"),
+                        ("/modInfo", Value::is_object, "{ ... }"),
+                        ("/modInfo/displayName", Value::is_string, "a text in quotes"),
+                        ("/modInfo/url", Value::is_string, "a text in quotes"),
+                    ];
+                    for (at, ok, wanted) in fits {
+                        if let Some(v) = d.pointer(at).filter(|v| !ok(v)) {
+                            out.push(format!(
+                                "{} of dependency #{} is {v}, but must be {wanted}",
+                                &at[at.rfind('/').unwrap_or(0) + 1..],
+                                i + 1
+                            ));
+                        }
                     }
                 }
             }

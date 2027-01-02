@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::fileops::looks_like_file;
-use crate::lua::{Edits, Span};
+use crate::lua::{string_tokens, Edits, Span};
 use crate::mdl::Mdl;
 use crate::modjson::{ModJson, SEVERITIES, SEVERITY_KEYS};
 use crate::needs;
@@ -58,11 +58,11 @@ impl Repair {
                 "Give them the animations they have in the next LOD, or have them open at stops on either side, in every model of the mod"
             }
             Repair::GamePaths => {
-                "Put :: before the paths of the game's own files, in every model of the mod. Files that the mod has itself are left alone"
+                "Put :: before the paths of the game's own files, in every model, material, sound set, set of vehicles and scenery file of the mod. Files that the mod has itself are left alone"
             }
             Repair::Dependencies => "List every mod whose files this one uses in mod.json, with all the fields that published mods write",
             Repair::ModPaths => {
-                "Put the id of the needed mod before the paths of its files, in every model of the mod"
+                "Put the id of the needed mod before the paths of its files, in every model, material, sound set, set of vehicles and scenery file of the mod"
             }
         }
     }
@@ -116,13 +116,11 @@ impl Repair {
                 let freed = running::free_doors(dressed.as_ref().unwrap_or(mdl))?;
                 Ok(freed.or(dressed))
             })?,
-            Repair::GamePaths => every_model(ws, &mut plan, |_, mdl| {
-                let found = game_paths(ws, mdl);
-                if found.is_empty() {
-                    return Ok(None);
-                }
-                let new = found.into_iter().map(|(s, path)| (s, format!("::{path}")));
-                with_paths(mdl, new).map(Some)
+            Repair::GamePaths => every_path(ws, &mut plan, |rel, src| {
+                let found = game_paths(ws, rel, src).into_iter();
+                found
+                    .map(|(span, path)| (span, format!("::{path}")))
+                    .collect()
             })?,
             Repair::Dependencies => {
                 for (path, _, after) in needs::repaired(ws)? {
@@ -130,31 +128,41 @@ impl Repair {
                 }
             }
             Repair::ModPaths => {
-                let listed = needs::listed(ws);
-                every_model(ws, &mut plan, |path, mdl| {
-                    let Some(at) = ws.resolve_file(path) else {
-                        return Ok(None);
-                    };
-                    let found = needs::stray_paths(ws, &listed, &at.content_path, mdl);
-                    if found.is_empty() {
-                        return Ok(None);
-                    }
-                    with_paths(mdl, found).map(Some)
-                })?
+                let listed = needs::Listed::of(ws);
+                every_path(ws, &mut plan, |rel, src| {
+                    needs::stray_paths(ws, &listed, rel, src)
+                })?;
             }
         }
         Ok(plan)
     }
 }
 
-/// The model with these strings in it replaced.
-fn with_paths(mdl: &Mdl, new: impl IntoIterator<Item = (Span, String)>) -> Result<Mdl, String> {
-    let mut e = Edits::new();
-    for (span, path) in new {
-        e.replace_string(span, &path);
+/// Write the definition files of the mod with the strings replaced that `mend` finds.
+fn every_path(
+    ws: &Workspace,
+    plan: &mut WritePlan,
+    mend: impl Fn(&str, &str) -> Vec<(Span, String)>,
+) -> Result<(), String> {
+    let files = ws.current.content_files().into_iter();
+    for rel in files.filter(|f| needs::has_paths(f)) {
+        let path = ws.current.content_dir().join(&rel);
+        // One that can't be read has a message of its own.
+        let Ok(src) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let found = mend(&rel, &src);
+        if found.is_empty() {
+            continue;
+        }
+        let mut e = Edits::new();
+        for (span, new) in found {
+            e.replace_string(span, &new);
+        }
+        let text = e.apply(&src);
+        plan.add(&path, text.map_err(|e| format!("{}: {e}", path.display()))?);
     }
-    let text = e.apply(&mdl.file.src).map_err(|e| e.to_string())?;
-    Mdl::parse(text).map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// Write the models of the mod that `mend` changes.
@@ -202,27 +210,36 @@ pub fn is_there(ws: &Workspace, at: &Resolved) -> Option<bool> {
     sure.then_some(false)
 }
 
-/// Paths such as `/vehicle/shared/default_road.trf` that lead into the mod, which has no
+/// Paths in the file at `rel` such as `/vehicle/shared/default_road.trf` that lead into the mod, which has no
 /// such file, while the game has. The game's own models are written so, and a copy of one
 /// in a mod must say `::/vehicle/...`. Without the game folder, only what lies in a
-/// `shared` folder is taken for the game's.
-pub fn game_paths(ws: &Workspace, mdl: &Mdl) -> Vec<(Span, String)> {
-    let strings = mdl.file.all_strings().into_iter();
+/// `shared` folder for vehicles is taken for the game's.
+pub fn game_paths(ws: &Workspace, rel: &str, src: &str) -> Vec<(Span, String)> {
+    let strings = string_tokens(src).unwrap_or_default().into_iter();
     strings
-        .filter(|(s, _)| s.starts_with('/') && looks_like_file(s))
-        .filter(|(s, _)| {
-            let Ok(path) = ResPath::parse(s) else {
-                return false;
-            };
-            let own = path.resolve("", &Scope::Current);
+        .filter(|t| !t.joined && looks_like_file(&t.text))
+        .filter_map(|t| {
+            let path = ResPath::parse(&t.text).ok()?;
+            let own = path.resolve(rel, &Scope::Current);
+            if own.scope != Scope::Current || is_there(ws, &own) != Some(false) {
+                return None;
+            }
             let games = Resolved {
                 scope: Scope::BaseGame,
                 content_path: own.content_path.clone(),
             };
-            let shared = || own.content_path.split('/').any(|dir| dir == "shared");
-            is_there(ws, &own) == Some(false) && is_there(ws, &games).unwrap_or_else(shared)
+            // `/vehicle/shared/…` and `/vehicle/train/shared/…`: mods have `shared`
+            // folders of their own elsewhere.
+            let shared = || {
+                let dirs: Vec<&str> = own.content_path.split('/').collect();
+                path.absolute
+                    && dirs[0] == "vehicle"
+                    && dirs.iter().skip(1).take(2).any(|d| *d == "shared")
+            };
+            is_there(ws, &games)
+                .unwrap_or_else(shared)
+                .then(|| (t.span, format!("/{}", own.content_path)))
         })
-        .map(|(s, span)| (span, s.to_string()))
         .collect()
 }
 
@@ -263,7 +280,7 @@ pub fn short_of_levels(path: &Path) -> Option<(u32, u32, u32)> {
 
 /// `mod.json` with the fields a new one has and this one lacks. As it was if it has all.
 fn complete(text: &str) -> String {
-    let Ok(mut m) = serde_json::from_str::<ModJson>(text) else {
+    let Ok(mut m) = ModJson::read(text) else {
         return text.to_string();
     };
     let had = m.extra.len();

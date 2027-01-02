@@ -14,8 +14,10 @@ use tpf3_formats::mdl::Mdl;
 use tpf3_formats::mdl_details::{self, Details, Field, Kind, Words, AUTO};
 use tpf3_formats::mdl_edit::num;
 use tpf3_formats::mdl_tree::{self, Leaf, Step};
+use tpf3_formats::needs;
 use tpf3_formats::particles::{self, Amount, Form, Point, Shape};
 use tpf3_formats::path::Resolved;
+use tpf3_formats::workspace::Workspace;
 use tpf3_formats::write::{CommitOptions, WritePlan};
 
 use crate::theme;
@@ -177,11 +179,16 @@ impl DetailsEditor {
         }
     }
 
-    pub fn save(&mut self, backup_dir: &Path, protected: &[PathBuf]) -> Option<Done> {
+    pub fn save(
+        &mut self,
+        ws: &Workspace,
+        backup_dir: &Path,
+        protected: &[PathBuf],
+    ) -> Option<Done> {
         if !self.settle() {
             return None;
         }
-        match self.write(backup_dir, protected) {
+        match self.write(ws, backup_dir, protected) {
             Ok(done) => Some(done),
             Err(e) => {
                 self.error = Some(format!("Couldn't save: {e}"));
@@ -190,7 +197,12 @@ impl DetailsEditor {
         }
     }
 
-    fn write(&mut self, backup_dir: &Path, protected: &[PathBuf]) -> Result<Done, String> {
+    fn write(
+        &mut self,
+        ws: &Workspace,
+        backup_dir: &Path,
+        protected: &[PathBuf],
+    ) -> Result<Done, String> {
         if let Some(why) = &self.read_only {
             return Err(why.clone());
         }
@@ -210,6 +222,17 @@ impl DetailsEditor {
         for c in mdl_details::plan(&self.file, &self.draft, &self.details)? {
             files.push((c.path, c.before, c.after));
         }
+        let mut named: Vec<_> = files
+            .iter()
+            .map(|(p, _, after)| (p.clone(), Some(after.clone().into_bytes())))
+            .collect();
+        let had = named.len();
+        let notes = needs::add_to(ws, &mut named);
+        for (path, bytes) in named.split_off(had) {
+            let before = std::fs::read_to_string(&path).ok();
+            let after = String::from_utf8(bytes.unwrap_or_default()).map_err(|e| e.to_string())?;
+            files.push((path, before, after));
+        }
         let mut w = WritePlan::new();
         for (path, _, after) in &files {
             w.add(path.clone(), after.clone());
@@ -224,7 +247,8 @@ impl DetailsEditor {
         self.details = mdl_details::load(&self.draft, self.root.as_deref());
         self.undo.clear();
         let name = self.file.file_name().unwrap_or_default().to_string_lossy();
-        Ok(Done::written(format!("Saved the details of {name}"), files))
+        let message = [vec![format!("Saved the details of {name}")], notes].concat();
+        Ok(Done::written(message.join(". "), files))
     }
 
     /// The emitters to mark in the preview while the Particles page is open.
@@ -1339,7 +1363,9 @@ mod tests {
         e.details.field_mut("availability.yearFrom").unwrap().edit = "1950".into();
         assert!(e.is_dirty());
         assert_eq!(e.marks().len(), 1);
-        let done = e.save(&backups, &[]).unwrap();
+        let done = e
+            .save(&Workspace::new(d.path().join("m")), &backups, &[])
+            .unwrap();
         assert!(!e.is_dirty());
         let out = std::fs::read_to_string(&file).unwrap();
         assert!(out.contains("price = 500 }, -- auto"), "{out}");
@@ -1358,19 +1384,31 @@ mod tests {
         let (file, mut e) = setup(d.path());
         let b = d.path().join("b");
         e.details.field_mut("cost.price").unwrap().edit = "fast".into();
-        assert!(e.save(&b, &[]).is_none());
+        assert!(e
+            .save(&Workspace::new(d.path().join("m")), &b, &[])
+            .is_none());
         e.details.field_mut("cost.price").unwrap().edit = "500".into();
-        assert!(e.save(&b, &[d.path().join("m")]).is_none());
+        assert!(e
+            .save(
+                &Workspace::new(d.path().join("m")),
+                &b,
+                &[d.path().join("m")]
+            )
+            .is_none());
         let theirs = SRC.replace("ROAD", "TRAM");
         std::fs::write(&file, &theirs).unwrap();
         e.refresh(&Mdl::parse(theirs.as_str()).unwrap());
         assert!(e.is_dirty());
-        assert!(e.save(&b, &[]).is_none());
+        assert!(e
+            .save(&Workspace::new(d.path().join("m")), &b, &[])
+            .is_none());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
         e.revert();
         assert!(!e.is_dirty() && e.draft.file.src == theirs);
         e.read_only = Some("it's the game's".into());
         e.details.field_mut("cost.price").unwrap().edit = "500".into();
-        assert!(e.save(&b, &[]).is_none());
+        assert!(e
+            .save(&Workspace::new(d.path().join("m")), &b, &[])
+            .is_none());
     }
 }

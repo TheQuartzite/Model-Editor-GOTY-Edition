@@ -392,8 +392,7 @@ pub fn plan_livery(
     let unreadable = |e: String| LiveryError::Unreadable(mod_json_path.display().to_string(), e);
     let existing_mod_json = if mod_json_path.exists() {
         let text = fs::read_to_string(&mod_json_path).map_err(|e| unreadable(e.to_string()))?;
-        let m = serde_json::from_str::<ModJson>(text.trim_start_matches('\u{feff}'))
-            .map_err(|e| unreadable(e.to_string()))?;
+        let m = ModJson::read(&text).map_err(|e| unreadable(e.to_string()))?;
         Some(m)
     } else {
         None
@@ -420,12 +419,7 @@ pub fn plan_livery(
         if *id == mod_json.mod_id {
             continue;
         }
-        let display = if Some(id) == scope_id(&src.model.scope) {
-            original_info.as_ref().map(|i| i.name.as_str())
-        } else {
-            None
-        };
-        mod_json.add_dependency(id, display);
+        mod_json.add_dependency(id, Some(&crate::needs::name_of(ws, id)));
     }
     result.plan.add(out_mod.mod_json_path(), mod_json.to_json());
 
@@ -490,13 +484,6 @@ pub fn plan_livery(
 
     result.new_model = new_model;
     Ok(result)
-}
-
-fn scope_id(s: &Scope) -> Option<&String> {
-    match s {
-        Scope::Mod(id) => Some(id),
-        _ => None,
-    }
 }
 
 /// Every `.mdl` under `vehicle/` in a content folder, as content paths. Used to

@@ -271,7 +271,7 @@ impl ModelEditWindow {
                         });
                     ui.separator();
                     if self.details.footer(ui) {
-                        if let Some(done) = self.details.save(&backup, &protected) {
+                        if let Some(done) = self.details.save(ws, &backup, &protected) {
                             crashlog::action(done.message.clone());
                             ev = EditEvent::Saved(done);
                         }
@@ -281,7 +281,7 @@ impl ModelEditWindow {
                     // unsaved changes behind.
                     ui.label("Details, Particles or All values has changes that aren't saved yet. Save or undo them first.");
                     if self.details.footer(ui) {
-                        if let Some(done) = self.details.save(&backup, &protected) {
+                        if let Some(done) = self.details.save(ws, &backup, &protected) {
                             ev = EditEvent::Saved(done);
                         }
                     }

@@ -857,8 +857,7 @@ correct it. **Undo** in the status bar takes it all back. A pantograph that has 
 animation isn't split: it only gets the script.
 
 One saved by 7.1.6 or earlier keeps its slower movement and has no sparks until you press
-**Save the changes** again. The sparks and the closer fit to the wire haven't been tried in
-the game yet.
+**Save the changes** again.
 
 *Stays up* uses nothing but meshes, as the Recess Cutter does.
 

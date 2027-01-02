@@ -9,6 +9,23 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.7 (2027-01-02)
+
+- **Fixed · Dependencies · Whole entries in mod.json.** MCE left out fields that published mods write, and a mod with such an entry could vanish from the game's mod list. All are written now.
+- **New · Validate · Dependencies in every file.** Finds paths without the other mod's id in models, materials, sound sets, vehicle sets and scenery. Fix adds the id.
+- **New · Validate · What borrowed files need.** Follows files of other mods down to their textures and sounds, and names any that are missing or come from a further mod.
+- **New · Validate · What the game checks.** Names needed mods that aren't installed where the game looks or have the wrong revision, mods that need each other, and ids used twice.
+- **New · Validate · Fix for dependencies.** Completes the entries in mod.json and adds the mods whose files yours uses but doesn't list.
+- **Fixed · Dependencies · Added by every tool.** Choosing another mod's sound set, texture or vehicle wrote its path but didn't list the mod. Typing a path in Edit model did the same.
+- **Fixed · Dependencies · mod.json from Windows editors.** One saved with a byte order mark, as some editors do, couldn't take a dependency.
+- **Fixed · Mods list · Scripts of a copied mod.** Copy to edit with a new id left the old id in its .tl scripts.
+- **New · Pantographs · Sparks.** Short flashes where the head touches the wire, more of them at speed. In rain there are more flashes and fewer falling sparks.
+- **Changed · Pantographs · Faster.** They take 1.5 seconds to rise or fold when a train changes ends, instead of 4. Set another time under Takes.
+- **Changed · Pantographs · Closer to the wire.** The height is read at the head itself, follows wires up to 0.6 m higher, and stays up over gaps of up to 25 m.
+- **Changed · Pantographs · Models saved before.** They keep their slower movement, without sparks, until you press Save the changes in Pantographs.
+- **New · Touch screen · Steam Deck and touch screens.** Two fingers move and zoom a view. Buttons and handles grow once you touch the screen, or from the start on a Deck.
+- **New · Touch screen · Touch bar.** Has buttons for moving and zooming with one finger, as Steam's Gaming Mode passes on only one. Settings › Touch turns it on or off.
+
 ## 7.1.6 (2026-12-28)
 
 - **New · New mod · Start an empty mod.** Asks for a name and writes the mod's folder, mod.json and modinfo.json. In File, above the Mods list, or Ctrl+N.

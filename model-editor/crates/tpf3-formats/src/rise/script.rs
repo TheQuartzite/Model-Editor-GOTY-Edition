@@ -21,7 +21,25 @@ pub const PREFIX: &str = "pantograph_over_";
 /// How the names of those end that do all that the ones written now do: level the heads
 /// on a leaning body, follow higher wires, and spark by the weather. Models made before keep the script
 /// they came with until they are set up again.
-const SUFFIX: &str = "_5";
+const SUFFIX: &str = "_6";
+
+/// What the scripts ending in `_5` called, and what does the same in the game's Lua, which
+/// is 5.1 and has no `math.tointeger`. Only test builds wrote those.
+const LACKING: (&str, &str) = (
+    r#"math.tointeger(tonumber(id:match("^pantograph(%d)_")))"#,
+    r#"tonumber(id:match("^pantograph(%d)_")) as integer"#,
+);
+
+/// The text of a script of ours at `path` without the call that the game stops at, and the
+/// line that had it. None for one without it.
+pub fn mended(path: &str, text: &str) -> Option<(String, usize)> {
+    if !is_ours(path) || !path.ends_with(".script.tl") {
+        return None;
+    }
+    let (before, _) = text.split_once(LACKING.0)?;
+    let line = before.matches('\n').count() + 1;
+    Some((text.replace(LACKING.0, LACKING.1), line))
+}
 
 /// How many pantographs of one model the script moves.
 pub const MOST: usize = 4;

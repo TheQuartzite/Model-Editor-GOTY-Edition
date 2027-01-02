@@ -282,7 +282,7 @@ local function addSparks(params : TransformatorParams, particleSystem : Transfor
 	local known : {integer : boolean} = { }
 	for index = 0, particleSystem:getSize() - 1 do
 		local id = particleSystem:getParticleId(index)
-		local i = math.tointeger(tonumber(id:match("^pantograph(%d)_")))
+		local i = tonumber(id:match("^pantograph(%d)_")) as integer
 		if i ~= nil then
 			if known[i] == nil then
 				local name = "pantograph" .. tostring(i)

@@ -20,6 +20,7 @@ use crate::needs;
 use crate::path::{ResPath, Resolved, Scope};
 use crate::publish::{self, Audience};
 use crate::repair::{self, Repair};
+use crate::rise::script;
 use crate::running;
 use crate::texture::levels_for;
 use crate::workspace::{Location, Workspace};
@@ -279,6 +280,19 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
     cx.check_mod_scripts();
     for f in files.iter().filter(|f| defs::kind(f).is_some()) {
         cx.check_definition(f);
+    }
+    for f in files.iter().filter(|f| script::is_ours(f)) {
+        let text = fs::read_to_string(ws.current.content_dir().join(f)).unwrap_or_default();
+        if let Some((_, line)) = script::mended(f, &text) {
+            cx.report.push(
+                Severity::Error,
+                Some(&format!("content/{f}")),
+                Some(line),
+                "this pantograph script calls math.tointeger, which the game's Lua lacks, so the game reports an error",
+                Some("a test build of 7.1.7 wrote it"),
+            );
+            cx.report.repairable(Repair::Pantographs);
+        }
     }
     for f in files.iter().filter(|f| needs::has_paths(f)) {
         cx.check_strays(f);

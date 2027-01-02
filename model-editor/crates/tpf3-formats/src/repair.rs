@@ -14,6 +14,7 @@ use crate::needs;
 use crate::panwell::CutModel;
 use crate::path::{ResPath, Resolved, Scope};
 use crate::ride::{self, Loose};
+use crate::rise::script;
 use crate::running::{self, Idle};
 use crate::scene::ModelLocation;
 use crate::texture;
@@ -41,6 +42,8 @@ pub enum Repair {
     Dependencies,
     /// Paths to files of a mod that this one needs, without that mod's id.
     ModPaths,
+    /// Pantograph scripts of a test build that call what the game's Lua lacks.
+    Pantographs,
 }
 
 impl Repair {
@@ -64,6 +67,7 @@ impl Repair {
             Repair::ModPaths => {
                 "Put the id of the needed mod before the paths of its files, in every model, material, sound set, set of vehicles and scenery file of the mod"
             }
+            Repair::Pantographs => "Replace that call in every pantograph script of the mod. The models stay as they are",
         }
     }
 
@@ -125,6 +129,18 @@ impl Repair {
             Repair::Dependencies => {
                 for (path, _, after) in needs::repaired(ws)? {
                     plan.add(path, after);
+                }
+            }
+            Repair::Pantographs => {
+                for rel in folder.content_files() {
+                    let path = folder.content_dir().join(&rel);
+                    let text = match script::is_ours(&rel) {
+                        true => fs::read_to_string(&path).unwrap_or_default(),
+                        false => continue,
+                    };
+                    if let Some((new, _)) = script::mended(&rel, &text) {
+                        plan.add(path, new);
+                    }
                 }
             }
             Repair::ModPaths => {

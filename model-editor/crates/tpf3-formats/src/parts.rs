@@ -25,13 +25,13 @@ use crate::mdl_edit::{
     set_field, world_of,
 };
 use crate::model_checks::light_positions;
-use crate::modjson::{with_modio_ids, ModInfo, ModJson};
+use crate::modjson::{with_modio_ids, ModJson};
 use crate::msh;
 use crate::panto;
 use crate::path::{reference_to, ResPath, Resolved, Scope};
 use crate::running;
 use crate::scene::{find_ref, invert};
-use crate::workspace::{ModFolder, Workspace};
+use crate::workspace::Workspace;
 use crate::write::{CommitOptions, WritePlan};
 
 /// An edit to a model, worked out but not written.
@@ -1294,20 +1294,13 @@ pub(crate) fn dependencies(
     let before =
         std::fs::read_to_string(&path).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     let mut mj: ModJson =
-        serde_json::from_str(&before).map_err(|e| format!("couldn't read mod.json: {e}"))?;
+        ModJson::read(&before).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     let new: Vec<&String> = ids.iter().filter(|id| !mj.depends_on(id)).collect();
     for id in &new {
-        let name = ws
-            .other_mods
-            .get(*id)
-            .and_then(|c| c.parent())
-            .and_then(|r| std::fs::read_to_string(ModFolder::new(r).mod_info_path()).ok())
-            .and_then(|t| serde_json::from_str::<ModInfo>(&t).ok())
-            .map(|i| i.name);
-        mj.add_dependency(id, name.as_deref());
+        let name = crate::needs::name_of(ws, id);
+        mj.add_dependency(id, Some(&name));
         notes.insert(format!(
-            "Your mod now needs \"{}\" (added to mod.json): players must have it too.",
-            name.as_ref().unwrap_or(id)
+            "Your mod now needs \"{name}\" (added to mod.json): players must have it too, and it must be on in the game's mod list."
         ));
     }
     if !new.is_empty() {

@@ -825,10 +825,18 @@ part of the model.
     is read from it. A model can have four.
   - *Stays up* writes one fixed shape, with no script.
   - **Up when** says which way the vehicle has to run for it to be raised.
+  - **Takes** is how long it goes from folded to raised, and back, when the vehicle
+    changes direction: 1.5 seconds unless you choose another.
+  - **Sparks** adds short flashes where the head touches the wire, more of them at speed
+    and one as it comes up to the wire. In rain the flashes come up to twice as often, and
+    fewer sparks fall from them and go out sooner. They are two particle emitters in the
+    model. The 3D view doesn't show them.
 - **Wire** says whether its raised head touches the overhead wire, the yellow line in the
   3D view. That height is set for you, whatever height the roof puts the base at. The
   wire's own height is read from the game's standard track (5.917 m above the rails).
-  *Other heights* has the numbers.
+  *Other heights* has the numbers. In the game the head follows the height of the wire it
+  is under, also up to 0.6 m above the usual one if the arms reach that far, and it stays
+  up where the wire is missing for no more than 25 m.
 - **Try it** at the bottom moves it between down and up, or plays that.
 
 The joints are found from the arms themselves. Loose pieces, such as a knuckle or a
@@ -847,6 +855,9 @@ stay as they are. All of a pantograph is then under one part of the model, which
 raised at the wire when nothing moves it. Open the panel again to play it, change it or
 correct it. **Undo** in the status bar takes it all back. A pantograph that has its own
 animation isn't split: it only gets the script.
+
+One saved by 7.1.6 or earlier keeps its slower movement and has no sparks until you press
+**Save the changes** again.
 
 *Stays up* uses nothing but meshes, as the Recess Cutter does.
 
@@ -1351,6 +1362,17 @@ Besides missing files and paths, **Validate** runs the rules in the official
   doors of one side, which on road vehicles and ships keeps them shut; **Fix** mends both;
 - the script that turns wheels and opens doors exists, and paths to the game's own files
   start with `::`, as the game looks for them in the mod otherwise; **Fix** adds it;
+- mods that this one needs are listed in `mod.json` with all the fields that published mods
+  write, as the game can leave a mod out of its list otherwise; **Fix** completes them;
+- paths to the files of other mods and of the game say whose they are, in models, materials,
+  sound sets, sets of vehicles and scenery: `kit::/vehicle/…` and `::/vehicle/…`; **Fix**
+  adds it;
+- files borrowed from other mods are followed down to their own materials, textures and
+  sounds, which may be missing or come from yet another mod;
+- no two mods need each other, and no two folders side by side hold the same mod;
+- those mods, and the ones they need in turn, are where the game looks for mods, in a
+  revision that `mod.json` accepts. The game also wants them switched on in its mod list,
+  which MCE can't see;
 - a model's sound set exists, and so do the sounds in it; sounds are mono, 16 bit,
   48,000 Hz WAV files;
 - label fonts are Lato or Noto (others crash the game);

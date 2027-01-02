@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use crate::io::SaveOptions;
+use crate::lift::Sampling;
 use crate::paint::GradientShape;
 use crate::selection::SelectMode;
-use crate::lift::Sampling;
 use crate::shapes::{ShapeKind, ShapeStyle};
 use crate::text::TextStyle;
 
@@ -210,6 +210,8 @@ pub struct Settings {
     pub mods_selected: Option<PathBuf>,
     /// What the Settings window has for Discord.
     pub discord: discord::Options,
+    /// What the Settings window has for touch.
+    pub touch: blueprint::touch::Options,
     /// The first-start animation and pages have been shown. Settings saved before
     /// they existed count as shown.
     #[serde(default = "yes")]
@@ -240,6 +242,7 @@ impl Default for Settings {
             mods_open: true,
             mods_selected: None,
             discord: Default::default(),
+            touch: Default::default(),
             welcomed: false,
         }
     }

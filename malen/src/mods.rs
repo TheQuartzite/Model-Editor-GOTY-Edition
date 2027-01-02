@@ -339,8 +339,7 @@ impl ModsPanel {
         ui.horizontal(|ui| {
             theme::section_label(ui, &format!("Mods ({count})"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("Refresh")
+                if theme::small_button(ui, "Refresh")
                     .on_hover_text("Read Modular Creation Engine's folders and every mod again")
                     .clicked()
                 {

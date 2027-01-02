@@ -8,6 +8,8 @@ use eframe::egui::{
 };
 use image::RgbaImage;
 
+use blueprint::touch;
+
 use crate::adjust;
 use crate::app::MalenApp;
 use crate::doc::Doc;
@@ -91,6 +93,9 @@ impl Drag {
     }
 }
 
+/// How long a second finger has to come down, in seconds.
+const FINGER_WAIT: f64 = 0.12;
+
 impl MalenApp {
     pub fn canvas(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
@@ -138,6 +143,15 @@ impl MalenApp {
                     doc.view.offset += s;
                 }
             }
+        }
+
+        // Two fingers, and the touch bar.
+        if let Some(v) = touch::view(ui, rect, true) {
+            doc.view.offset += v.pan;
+            if v.zoom != 1.0 {
+                doc.zoom_to(doc.view.zoom * v.zoom, v.at - rect.min);
+            }
+            ctx.request_repaint();
         }
 
         // ---- draw
@@ -224,6 +238,11 @@ impl MalenApp {
             )
         });
         self.shift = shift;
+        let events = self.finger_waits(&ctx, rect, events);
+        let Some(doc) = self.docs.get(idx) else {
+            return;
+        };
+        let pan_held = touch::held(&ctx).pan;
         let tool = self.settings.tool;
         if let Some(p) = pointer.filter(|p| rect.contains(*p)) {
             let ip = doc.screen_to_image(rect.min, p);
@@ -236,9 +255,7 @@ impl MalenApp {
         // Strokes need every point. The other tools only care where the mouse
         // ended up, and going through a big image for each point on the way there
         // is what makes them lag.
-        let last_move = |i: usize| {
-            !matches!(events.get(i + 1), Some(egui::Event::PointerMoved(_)))
-        };
+        let last_move = |i: usize| !matches!(events.get(i + 1), Some(egui::Event::PointerMoved(_)));
         for (i, ev) in events.iter().cloned().enumerate() {
             match ev {
                 egui::Event::PointerButton {
@@ -260,7 +277,10 @@ impl MalenApp {
                         });
                     }
                     if over_canvas && !blocked && self.drag.is_none() {
-                        let pan = button == PointerButton::Middle || space || tool == Tool::Pan;
+                        let pan = button == PointerButton::Middle
+                            || space
+                            || pan_held
+                            || tool == Tool::Pan;
                         if pan {
                             self.drag = Some(Drag::Pan { last: pos });
                         } else if tool == Tool::Text {
@@ -297,7 +317,7 @@ impl MalenApp {
             }
         }
         // Safety net: the button went up somewhere we never heard about.
-        if self.drag.is_some() && !down {
+        if self.drag.is_some() && !down && self.finger.is_none() {
             self.finish_drag();
         }
 
@@ -333,7 +353,13 @@ impl MalenApp {
             draw_drag_preview(&painter, doc, rect, d);
         }
         if let Some(ps) = self.shape.as_ref().filter(|s| s.preview.doc == idx) {
-            draw_shape_handles(&painter, doc, rect, &ps.bx, self.settings.tools.shape.is_line());
+            draw_shape_handles(
+                &painter,
+                doc,
+                rect,
+                &ps.bx,
+                self.settings.tools.shape.is_line(),
+            );
         }
         self.draw_text_overlay(ui, &painter, rect);
         let doc = &self.docs[idx];
@@ -384,6 +410,74 @@ impl MalenApp {
                 Tool::MoveSelection => ctx.set_cursor_icon(egui::CursorIcon::Move),
                 _ => ctx.set_cursor_icon(egui::CursorIcon::Crosshair),
             }
+        }
+    }
+
+    /// Holds back what a finger does to the image until it's clear that it is alone.
+    /// Otherwise a pinch would begin with a dab of paint, or a fill.
+    fn finger_waits(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        mut events: Vec<egui::Event>,
+    ) -> Vec<egui::Event> {
+        if touch::gesturing(ctx) {
+            self.finger = None;
+            self.cancel_drag();
+            return Vec::new();
+        }
+        let now = ctx.input(|i| i.time);
+        if self.finger.is_none() {
+            let press = events.iter().position(|e| {
+                matches!(e, egui::Event::PointerButton { pos, pressed: true, .. }
+                    if rect.contains(*pos))
+            });
+            match press.filter(|_| touch::by_finger(ctx)) {
+                Some(at) => self.finger = Some((now, events.split_off(at))),
+                None => return events,
+            }
+        } else if let Some((_, held)) = &mut self.finger {
+            held.append(&mut events);
+        }
+        let Some((since, held)) = &self.finger else {
+            return events;
+        };
+        let from = held.iter().find_map(|e| match e {
+            egui::Event::PointerButton { pos, .. } => Some(*pos),
+            _ => None,
+        });
+        let alone = now - since > FINGER_WAIT
+            || held.iter().any(|e| match e {
+                egui::Event::PointerButton { pressed, .. } => !pressed,
+                egui::Event::PointerMoved(p) => from.is_some_and(|f| f.distance(*p) > 16.0),
+                _ => false,
+            });
+        let left = FINGER_WAIT - (now - since);
+        if alone {
+            events.extend(self.finger.take().into_iter().flat_map(|(_, held)| held));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.001)));
+        }
+        events
+    }
+
+    /// Undo what the drag did so far, for a second finger that came down after all.
+    fn cancel_drag(&mut self) {
+        match &self.drag {
+            None => {}
+            Some(Drag::Lift { .. }) => self.cancel_lift(),
+            Some(Drag::ShapeEdit { created: true, .. }) => self.cancel_shape(),
+            // Changed so far, and one more drag puts them back.
+            Some(Drag::ShapeEdit { .. } | Drag::TextEdit { .. } | Drag::Pan { .. }) => {
+                self.drag = None;
+            }
+            Some(Drag::MoveSelection { .. } | Drag::Stroke { .. } | Drag::Gradient { .. }) => {
+                let doc = self.drag.take().and_then(|d| d.doc());
+                if let Some(doc) = doc.and_then(|i| self.docs.get_mut(i)) {
+                    doc.revert();
+                }
+            }
+            Some(Drag::Shape { .. } | Drag::Lasso { .. }) => self.drag = None,
         }
     }
 
@@ -870,10 +964,8 @@ impl MalenApp {
             .filter(|s| s.preview.doc == self.current)?;
         let doc = self.docs.get(ps.preview.doc)?;
         let line = self.settings.tools.shape.is_line();
-        for (h, hp) in handle_points(doc, rect, &ps.bx, line) {
-            if hp.distance(p) <= 8.0 {
-                return Some(h);
-            }
+        if let Some(h) = handle_at(doc, rect, &ps.bx, line, p) {
+            return Some(h);
         }
         let ip = doc.screen_to_image(rect.min, p);
         let slack = 4.0 / doc.view.zoom;
@@ -966,9 +1058,16 @@ impl MalenApp {
 
 /// The handle a press at screen point `p` would grab around pixels to move.
 fn lift_hit(doc: &Doc, rect: Rect, b: &ShapeBox, p: Pos2) -> Option<Grab> {
-    handle_points(doc, rect, b, false)
+    handle_at(doc, rect, b, false, p)
+}
+
+/// The nearest handle of `b` that a press at `p` takes hold of.
+fn handle_at(doc: &Doc, rect: Rect, b: &ShapeBox, line: bool, p: Pos2) -> Option<Grab> {
+    let middle = doc.image_to_screen(rect.min, b.c);
+    handle_points(doc, rect, b, line)
         .into_iter()
-        .find(|(_, hp)| hp.distance(p) <= 8.0)
+        .filter(|(_, hp)| touch::grabs(p, *hp, 8.0, middle))
+        .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
         .map(|(g, _)| g)
 }
 
@@ -1153,13 +1252,7 @@ pub fn draw_square_handle(painter: &egui::Painter, hp: Pos2) {
     );
 }
 
-fn draw_shape_handles(
-    painter: &egui::Painter,
-    doc: &Doc,
-    rect: Rect,
-    b: &ShapeBox,
-    line: bool,
-) {
+fn draw_shape_handles(painter: &egui::Painter, doc: &Doc, rect: Rect, b: &ShapeBox, line: bool) {
     if !line {
         draw_frame(painter, doc, rect, b);
     }

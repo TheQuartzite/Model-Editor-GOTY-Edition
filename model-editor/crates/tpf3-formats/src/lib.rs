@@ -75,6 +75,7 @@ pub mod msh;
 pub mod mtl;
 pub mod mu;
 pub mod names;
+pub mod needs;
 pub mod newmod;
 pub mod panto;
 pub mod panwell;

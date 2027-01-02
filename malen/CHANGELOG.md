@@ -7,6 +7,11 @@ A line is `- **Kind · Tool · Title.** Text`. The kind is New, Changed or Fixed
 the name the app lists it under. Say precisely what the change does, in at most 170
 characters. The version at the top must be the app's own: a test checks it.
 
+## 7.1.7 (2027-01-02)
+
+- **New · Touch screen · Steam Deck and touch screens.** Two fingers move and zoom a view. Buttons and handles grow once you touch the screen, or from the start on a Deck.
+- **New · Touch screen · Touch bar.** Has buttons for moving and zooming with one finger, as Steam's Gaming Mode passes on only one. Settings › Touch turns it on or off.
+
 ## 7.1.6 (2026-12-28)
 
 - **Changed · Updates · Same version as MCE.** Nothing else in Malen changed. The new Modular Creation Engine can start an empty mod, and Validate finds why wheels and doors stand still.

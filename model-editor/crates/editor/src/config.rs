@@ -60,6 +60,8 @@ pub struct Config {
     pub embellishments: crate::theme::Motion,
     /// Settings › Discord.
     pub discord: discord::Options,
+    /// Settings › Touch.
+    pub touch: crate::theme::touch::Options,
 }
 
 fn yes() -> bool {
@@ -215,6 +217,26 @@ impl Config {
         let own = self.staging_area().is_some_and(|s| same_folder(&s, &found));
         let protected = tpf3_formats::write::is_protected(&found, &self.protected_dirs());
         (!own && !protected).then_some(found)
+    }
+
+    /// Where the game looks for mods beside the Mod Hub: its staging area, and the folder
+    /// next to it for mods installed by hand. Empty if that isn't known.
+    pub fn game_mod_dirs(&self) -> Vec<PathBuf> {
+        let steam = || {
+            platform::home()
+                .map(|h| tpf3_formats::modio::detect_staging_dirs(&h))
+                .unwrap_or_default()
+        };
+        // Your own staging area may be the very one the game reads.
+        let own = || {
+            self.staging_area()
+                .filter(|s| steam().iter().any(|d| same_folder(d, s)))
+        };
+        let Some(staging) = self.game_staging_area().or_else(own) else {
+            return Vec::new();
+        };
+        let by_hand = staging.with_file_name("mods");
+        vec![staging, by_hand]
     }
 
     /// Steam's staging areas on this computer, one per account, without your own.

@@ -1724,10 +1724,14 @@ impl Handles {
         if !self.facing {
             return None;
         }
-        if p.distance(self.turn) < 11.0 {
+        if p.distance(self.turn) < theme::touch::reach(11.0) {
             return Some(Grab::Turn);
         }
-        if self.corners.iter().any(|c| p.distance(*c) < 10.0) {
+        if self
+            .corners
+            .iter()
+            .any(|c| theme::touch::grabs(p, *c, 10.0, self.middle))
+        {
             return Some(Grab::Corner);
         }
         // Inside the outline: on the same side of all four edges.

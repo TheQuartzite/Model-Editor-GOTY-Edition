@@ -12,13 +12,15 @@ use crate::budget;
 use crate::defs::{self, Named};
 use crate::lua::{line_col, ParseError, Span};
 use crate::mdl::Mdl;
-use crate::modjson::{check_mod_info, check_mod_json, SEVERITY_KEYS};
+use crate::modjson::{check_mod_info, check_mod_json, ModJson, SEVERITY_KEYS};
 use crate::msh;
 use crate::mtl::Mtl;
 use crate::names::content_path_problems;
+use crate::needs;
 use crate::path::{ResPath, Resolved, Scope};
 use crate::publish::{self, Audience};
 use crate::repair::{self, Repair};
+use crate::rise::script;
 use crate::running;
 use crate::texture::levels_for;
 use crate::workspace::{Location, Workspace};
@@ -166,6 +168,10 @@ struct Ctx<'a> {
     ws: &'a Workspace,
     report: Report,
     dependencies: BTreeSet<String>,
+    /// Those of them that MCE knows, and their files.
+    listed: needs::Listed,
+    /// Files of other mods that this one's files name.
+    borrowed: BTreeSet<Resolved>,
     /// Files in this mod that something points to (content paths).
     referenced: BTreeSet<String>,
     /// Missing dependency → files that need it.
@@ -214,6 +220,8 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
         ws,
         report: Report::default(),
         dependencies: BTreeSet::new(),
+        listed: Default::default(),
+        borrowed: BTreeSet::new(),
         referenced: BTreeSet::new(),
         undeclared: BTreeMap::new(),
         lost: BTreeMap::new(),
@@ -273,6 +281,23 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
     for f in files.iter().filter(|f| defs::kind(f).is_some()) {
         cx.check_definition(f);
     }
+    for f in files.iter().filter(|f| script::is_ours(f)) {
+        let text = fs::read_to_string(ws.current.content_dir().join(f)).unwrap_or_default();
+        if let Some((_, line)) = script::mended(f, &text) {
+            cx.report.push(
+                Severity::Error,
+                Some(&format!("content/{f}")),
+                Some(line),
+                "this pantograph script calls math.tointeger, which the game's Lua lacks, so the game reports an error",
+                Some("a test build of 7.1.7 wrote it"),
+            );
+            cx.report.repairable(Repair::Pantographs);
+        }
+    }
+    for f in files.iter().filter(|f| needs::has_paths(f)) {
+        cx.check_strays(f);
+    }
+    cx.check_borrowed();
     cx.report_lost();
     for f in files
         .iter()
@@ -317,6 +342,9 @@ pub fn validate_for(ws: &Workspace, audience: Audience) -> Report {
             ),
             Some("add it to \"dependencies\" in mod.json so the game loads it first"),
         );
+        if ws.other_mods.contains_key(&id) {
+            cx.report.repairable(Repair::Dependencies);
+        }
     }
     for (why, n) in std::mem::take(&mut cx.unchecked) {
         let s = if n == 1 { "" } else { "s" };
@@ -427,6 +455,30 @@ impl Ctx<'_> {
                     self.dependencies.insert(id.to_string());
                 }
             }
+        }
+        self.listed = needs::Listed::of(self.ws);
+        if let Ok(mj) = serde_json::from_value::<ModJson>(v) {
+            let sparse = needs::sparse(&mj).join(", ");
+            if !sparse.is_empty() {
+                self.report.push(
+                    Severity::Error,
+                    Some("mod.json"),
+                    None,
+                    format!("the dependency on {sparse} lacks fields, and the game may leave this mod out of its list"),
+                    Some("the wiki calls some of them optional, but every published mod writes them all: revisionMin, revisionMax, modInfo with displayName and url, loadBefore and optional"),
+                );
+                self.report.repairable(Repair::Dependencies);
+            }
+        }
+        let twins = needs::twins(self.ws);
+        for t in needs::troubles(self.ws).into_iter().chain(twins) {
+            let severity = if t.sure {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            self.report
+                .push(severity, Some("mod.json"), None, t.message, Some(t.hint));
         }
     }
 
@@ -543,7 +595,12 @@ impl Ctx<'_> {
             self.referenced.insert(resolved.content_path.clone());
         }
         match self.locate(&resolved) {
-            Location::Found(p) => Some((resolved, p)),
+            Location::Found(p) => {
+                if !self.ws.is_current(&resolved.scope) {
+                    self.borrowed.insert(resolved.clone());
+                }
+                Some((resolved, p))
+            }
             Location::Missing(p) => {
                 // A missing .dds with a .tga beside it (or the other way round).
                 let alt = swap_texture_ext(&p);
@@ -888,7 +945,7 @@ impl Ctx<'_> {
 
     /// The script that moves a vehicle's parts, and paths that lack the game's `::`.
     fn check_script(&mut self, rel: &str, src: &str, mdl: &Mdl) {
-        let astray = repair::game_paths(self.ws, mdl);
+        let astray = repair::game_paths(self.ws, rel, src);
         let config = mdl
             .table()
             .get_table("metadata")
@@ -925,7 +982,11 @@ impl Ctx<'_> {
             .iter()
             .filter(|(span, _)| script.is_none_or(|n| n.span != *span))
             .collect();
-        if let [(span, first), rest @ ..] = others.as_slice() {
+        self.report_game_paths(rel, src, &others);
+    }
+
+    fn report_game_paths(&mut self, rel: &str, src: &str, found: &[&(Span, String)]) {
+        if let [(span, first), rest @ ..] = found {
             let more = match rest.len() {
                 0 => String::new(),
                 n => format!(" and {n} more"),
@@ -938,6 +999,80 @@ impl Ctx<'_> {
                 Some("a path that starts with / leads into the mod itself; ::/ leads into the game"),
             );
             self.report.repairable(Repair::GamePaths);
+        }
+    }
+
+    /// Paths to files of the game or of a mod that this one needs, without what says so.
+    fn check_strays(&mut self, rel: &str) {
+        // Models have their own look at the game's files.
+        let model = rel.ends_with(".mdl");
+        if model && self.listed.is_empty() {
+            return;
+        }
+        let Ok(src) = fs::read_to_string(self.ws.current.content_dir().join(rel)) else {
+            return;
+        };
+        let games = match model {
+            true => Vec::new(),
+            false => repair::game_paths(self.ws, rel, &src),
+        };
+        self.report_game_paths(rel, &src, &games.iter().collect::<Vec<_>>());
+        let strays = needs::stray_paths(self.ws, &self.listed, rel, &src);
+        if let [(span, new), rest @ ..] = strays.as_slice() {
+            let more = match rest.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            self.report.push(
+                Severity::Error,
+                Some(&format!("content/{rel}")),
+                Some(line_col(&src, span.start).0),
+                format!("the path of \"{new}\"{more} lacks the id of the mod that has the file"),
+                Some("listing a mod in mod.json isn't enough: the game looks in this mod unless the path starts with the other one's id and ::"),
+            );
+            self.report.repairable(Repair::ModPaths);
+        }
+    }
+
+    /// What the files that this mod takes from others need in turn.
+    fn check_borrowed(&mut self) {
+        let deep = needs::follow(self.ws, &self.borrowed);
+        let mut by_file: BTreeMap<(&str, &str, Option<&str>), Vec<&str>> = BTreeMap::new();
+        for b in &deep.broken {
+            let key = (b.id.as_str(), b.file.as_str(), b.lacking.as_deref());
+            by_file.entry(key).or_default().push(&b.path);
+        }
+        for (id, other) in &deep.unlisted {
+            if self.dependencies.contains(other) {
+                continue;
+            }
+            self.report.push(
+                Severity::Warning,
+                Some("mod.json"),
+                None,
+                format!("files of '{id}' that this mod uses come from '{other}', and neither mod lists it as a dependency"),
+                Some("list it in this mod's mod.json, so that players are told to get it"),
+            );
+            self.report.repairable(Repair::Dependencies);
+        }
+        for ((id, file, lacking), paths) in by_file {
+            let more = match paths.len() {
+                1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            let first = paths[0];
+            let (message, hint) = match lacking {
+                Some(other) => (
+                    format!("{id}::/{file}, which this mod uses, takes \"{first}\"{more} from the mod '{other}', which isn't on this computer"),
+                    "players need that mod as well; subscribe to it, or tell MCE where it is in Tools › Dependencies",
+                ),
+                None => (
+                    format!("{id}::/{file}, which this mod uses, names \"{first}\"{more}, which isn't there"),
+                    "the fault is in the other mod: update it, or use another of its files",
+                ),
+            };
+            self.report
+                .push(Severity::Warning, None, None, message, Some(hint));
         }
     }
 

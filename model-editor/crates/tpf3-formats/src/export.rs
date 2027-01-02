@@ -428,7 +428,7 @@ pub fn plan(ws: &Workspace, sources: &[Source], dest_parent: &Path) -> Result<Ex
     in_scripts.remove(&own_id);
     let mut added_deps = Vec::new();
     let mj_text = fs::read_to_string(ws.current.mod_json_path()).unwrap_or_default();
-    if let Ok(mut mj) = serde_json::from_str::<ModJson>(&mj_text) {
+    if let Ok(mut mj) = ModJson::read(&mj_text) {
         for &si in &used_sources {
             if let Scope::Mod(id) = &sources[si].scope {
                 if !mj.depends_on(id) {

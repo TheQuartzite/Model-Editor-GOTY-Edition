@@ -31,6 +31,8 @@ pub struct MalenApp {
     pub settings: Settings,
     pub dialog: Option<Dialog>,
     pub drag: Option<Drag>,
+    /// A finger just came down on the image: see [`Self::finger_waits`].
+    pub finger: Option<(f64, Vec<egui::Event>)>,
     pub clipboard: Clipboard,
     /// The V key was seen going down (see `paste_pressed`).
     v_seen: bool,
@@ -91,7 +93,7 @@ fn place_of(tool: &str) -> Place {
         MODS => ("The Mods button in the toolbar", true),
         WRAPPED => ("The Wrapped View button in the toolbar", true),
         REPORT => ("Help › Report a Bug", true),
-        DISCORD => ("File › Settings", true),
+        DISCORD | TOUCH => ("File › Settings", true),
         UPDATES => ("Help › Check for Updates", true),
         FIRST_START => ("Help › Tour of the Window", true),
         "Colors" => ("The panel on the right", false),
@@ -119,6 +121,7 @@ pub const WRAPPED: &str = "Wrapped View";
 pub const REPORT: &str = "Report a bug";
 pub const UPDATES: &str = "Updates";
 pub const DISCORD: &str = "Discord";
+pub const TOUCH: &str = "Touch screen";
 pub const FIRST_START: &str = "First start";
 
 impl MalenApp {
@@ -144,6 +147,7 @@ impl MalenApp {
             settings,
             dialog: None,
             drag: None,
+            finger: None,
             shape: None,
             lift_edit: None,
             text: None,
@@ -1431,7 +1435,7 @@ impl MalenApp {
             Some(WRAPPED) if !self.wrap.open => self.toggle_wrap(),
             Some(REPORT) => self.open_bug_report(false),
             Some(UPDATES) => self.updates.check_now(ctx),
-            Some(DISCORD) => self.settings_open = true,
+            Some(DISCORD | TOUCH) => self.settings_open = true,
             Some(FIRST_START) => self.show_tour(),
             Some(name) => {
                 if let Some(t) = tool_named(name) {
@@ -1448,9 +1452,13 @@ impl MalenApp {
             .open(&mut open)
             .default_width(480.0)
             .show(ctx, |ui| {
-                theme::section_label(ui, DISCORD);
-                let options = &mut self.settings.discord;
-                self.discord.settings(ui, "Malen.org", options, &doing);
+                theme::touch::settings(ui, &mut self.settings.touch);
+                if self.discord.available() {
+                    ui.add_space(10.0);
+                    theme::section_label(ui, DISCORD);
+                    let options = &mut self.settings.discord;
+                    self.discord.settings(ui, "Malen.org", options, &doing);
+                }
             });
         self.settings_open = open;
     }
@@ -1488,6 +1496,7 @@ impl MalenApp {
         let open = [
             (self.settings.mods_open, MODS),
             (self.wrap.open, WRAPPED),
+            (self.settings_open, TOUCH),
             (self.changes.open, CHANGES),
             (self.settings_open, DISCORD),
             (self.tour.is_some(), FIRST_START),
@@ -1538,6 +1547,10 @@ impl MalenApp {
 }
 
 impl eframe::App for MalenApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        theme::touch::hook(ctx, raw, self.settings.touch);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.tidy_gpu();
@@ -1579,6 +1592,11 @@ impl eframe::App for MalenApp {
             .frame(theme::chrome_frame())
             .show(ui, |ui| self.status_bar(ui));
         tour::mark(&ctx, "status", r.response.rect);
+        if theme::touch::wants_bar(&ctx) {
+            egui::Panel::bottom("touch")
+                .frame(theme::chrome_frame())
+                .show(ui, |ui| self.touch_bar(ui));
+        }
         if self.settings.mods_open {
             let r = egui::Panel::left("mods")
                 .resizable(true)
@@ -1590,7 +1608,7 @@ impl eframe::App for MalenApp {
         }
         let r = egui::Panel::left("tools")
             .resizable(false)
-            .exact_size(84.0)
+            .exact_size(if theme::touch::active() { 104.0 } else { 84.0 })
             .frame(theme::panel_frame().inner_margin(egui::Margin::symmetric(8, 8)))
             .show(ui, |ui| self.tool_column(ui));
         tour::mark(&ctx, "tools", r.response.rect);

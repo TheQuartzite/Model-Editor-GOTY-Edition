@@ -18,9 +18,28 @@ use crate::workspace::Workspace;
 /// How the names of the scripts written here begin.
 pub const PREFIX: &str = "pantograph_over_";
 
-/// How the names of those end that also level the heads on a leaning body. Models made
-/// before keep the script they came with until they are set up again.
-const SUFFIX: &str = "_3";
+/// How the names of those end that do all that the ones written now do: level the heads
+/// on a leaning body, follow higher wires, and spark by the weather. Models made before keep the script
+/// they came with until they are set up again.
+const SUFFIX: &str = "_6";
+
+/// What the scripts ending in `_5` called, and what does the same in the game's Lua, which
+/// is 5.1 and has no `math.tointeger`. Only test builds wrote those.
+const LACKING: (&str, &str) = (
+    r#"math.tointeger(tonumber(id:match("^pantograph(%d)_")))"#,
+    r#"tonumber(id:match("^pantograph(%d)_")) as integer"#,
+);
+
+/// The text of a script of ours at `path` without the call that the game stops at, and the
+/// line that had it. None for one without it.
+pub fn mended(path: &str, text: &str) -> Option<(String, usize)> {
+    if !is_ours(path) || !path.ends_with(".script.tl") {
+        return None;
+    }
+    let (before, _) = text.split_once(LACKING.0)?;
+    let line = before.matches('\n').count() + 1;
+    Some((text.replace(LACKING.0, LACKING.1), line))
+}
 
 /// How many pantographs of one model the script moves.
 pub const MOST: usize = 4;
@@ -114,10 +133,15 @@ pub fn over(ws: &Workspace, at: &Resolved, base: &str) -> Result<Script, String>
     let mut modules: Vec<String> = Vec::new();
     let mut exports = String::new();
     let mut refs = String::new();
-    let mut updates = false;
+    // What ours calls before it does its own.
+    let mut calls: Vec<&str> = Vec::new();
     for (key, field, kind) in [
-        ("updateScript", "updateFn", "UPDATE"),
-        ("updateParticleSystemScript", "updateParticleSystemFn", ""),
+        ("updateScript", "updateFn", "Transformator.TransfOutput"),
+        (
+            "updateParticleSystemScript",
+            "updateParticleSystemFn",
+            "Transformator.ParticleSystem",
+        ),
         ("getEmittableModelsScript", "getEmittableModelsFn", ""),
         ("computeEmittedModelsScript", "computeEmittedModelsFn", ""),
     ] {
@@ -146,7 +170,11 @@ pub fn over(ws: &Workspace, at: &Resolved, base: &str) -> Result<Script, String>
             }
             let kind_of = "{string : ".repeat(steps.len()) + "any" + &"}".repeat(steps.len());
             let get: String = steps.iter().map(|s| format!("[{}]", quote(s))).collect();
-            let ty = if kind.is_empty() { "any" } else { UPDATE_TYPE };
+            let ty = if kind.is_empty() {
+                "any".to_string()
+            } else {
+                format!("function(NativeLuaTable, TransformatorParams, {kind})")
+            };
             requires += &format!(
                 "local {field}Before = (ug_require {} as {kind_of}){get} as {ty}\n",
                 quote(&modules[n])
@@ -154,7 +182,7 @@ pub fn over(ws: &Workspace, at: &Resolved, base: &str) -> Result<Script, String>
             if kind.is_empty() {
                 exports += &format!("\t\t{field} = {field}Before,\n");
             } else {
-                updates = true;
+                calls.push(field);
             }
         } else if kind.is_empty() {
             continue;
@@ -180,18 +208,22 @@ pub fn over(ws: &Workspace, at: &Resolved, base: &str) -> Result<Script, String>
          function data()\nreturn {{\n{}}}\nend\n",
         refs.replace("{NAME}", &name)
     );
+    let call = |field: &str, output: &str| {
+        if calls.contains(&field) {
+            format!("\t{field}Before(captureParams, params, {output})\n")
+        } else {
+            String::new()
+        }
+    };
     // Git may have given the file Windows line endings where this was built.
     let teal = include_str!("pantograph.script.tl")
         .replace("\r\n", "\n")
         .replace("--BEFORE--", &before)
         .replace("--REQUIRES--\n", &requires)
+        .replace("--CALL--\n", call("updateFn", "transfsOutput").as_str())
         .replace(
-            "--CALL--\n",
-            if updates {
-                "\tupdateFnBefore(captureParams, params, transfsOutput)\n"
-            } else {
-                ""
-            },
+            "--PARTICLES--\n",
+            call("updateParticleSystemFn", "particleSystem").as_str(),
         )
         .replace("--EXPORTS--\n", &exports);
     Ok(Script {
@@ -202,9 +234,6 @@ pub fn over(ws: &Workspace, at: &Resolved, base: &str) -> Result<Script, String>
         ],
     })
 }
-
-const UPDATE_TYPE: &str =
-    "function(NativeLuaTable, TransformatorParams, Transformator.TransfOutput)";
 
 /// How a script of ours loads the module `script` (a path without its ending).
 fn teal_module(ws: &Workspace, script: &Resolved) -> Result<String, String> {

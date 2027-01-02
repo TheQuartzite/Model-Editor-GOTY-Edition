@@ -313,9 +313,15 @@ fn it_folds_and_rises_to_the_games_wire() {
     for lod in [0, 1] {
         let head = |t: f64| top(&s, &m, lod, Some((event, t)), "head");
         assert!((head(0.0) - spec.low).abs() < 0.002, "{}", head(0.0));
-        assert!((head(4000.0) - 6.0).abs() < 0.002, "{}", head(4000.0));
+        assert!((head(1500.0) - 6.0).abs() < 0.002, "{}", head(1500.0));
+        // For a track with a higher wire it goes on past that.
+        let p = settings_of(&m);
+        let (low, reach) = (spec.low, p.get_number("pantograph1Reach").unwrap());
+        assert!(reach > 0.05, "{reach}");
+        let over = 1500.0 * (6.0 + reach - low) / (6.0 - low);
+        assert!((head(over) - 6.0 - reach).abs() < 0.002, "{}", head(over));
         // Halfway in time is halfway up, which the script counts on.
-        assert!((head(2000.0) - (spec.low + 6.0) / 2.0).abs() < 0.004);
+        assert!((head(750.0) - (spec.low + 6.0) / 2.0).abs() < 0.004);
         // At rest, with no script to move it, it stands at the wire too.
         assert!((top(&s, &m, lod, None, "head") - 6.0).abs() < 0.002);
         // The base stays put.
@@ -335,7 +341,7 @@ fn it_folds_and_rises_to_the_games_wire() {
     let dir = s.file.parent().unwrap();
     let ani = fs::read_to_string(dir.join("ani/loco_pantograph1_lower.ani")).unwrap();
     let keys = parse_ani(&ani).unwrap();
-    assert_eq!((keys.len(), keys[0].0, keys[32].0), (33, 0.0, 4000.0));
+    assert_eq!((keys.len(), keys[0].0, keys[32].0), (39, 0.0, 1500.0));
 
     // The script goes on doing what the trains' own does.
     let config = m
@@ -346,15 +352,15 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(config.get_number("skipFromLod"), Some(2.0));
     assert_eq!(
         config.get_table("transformator").unwrap().get_str("name"),
-        Some("pantograph_over_default_train_3.trf")
+        Some("pantograph_over_default_train_6.trf")
     );
     let p = config.get_table("params").unwrap();
     assert_eq!(p.get_str("pantograph1Event"), Some(event));
     assert_eq!(p.get_number("pantograph1Wire"), Some(6.0));
-    let trf = fs::read_to_string(dir.join("pantograph_over_default_train_3.trf.lua")).unwrap();
+    let trf = fs::read_to_string(dir.join("pantograph_over_default_train_6.trf.lua")).unwrap();
     assert!(trf.contains("params = { speed = 3 }"), "{trf}");
     assert!(trf.contains("@pantograph.updateParticleSystemFn"));
-    let teal = fs::read_to_string(dir.join("pantograph_over_default_train_3.script.tl")).unwrap();
+    let teal = fs::read_to_string(dir.join("pantograph_over_default_train_6.script.tl")).unwrap();
     assert!(teal.contains(
         r#"ug_require "::/vehicle/train/shared/transformator_train.script.tl" as {string : {string : any}})["train"]["updateFn"]"#
     ));
@@ -372,7 +378,71 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(again.found[0].state, State::Rigged);
     fileops::undo(&done, &s._tmp.path().join("backup"), vec![]).unwrap();
     assert_eq!(fs::read_to_string(&s.file).unwrap(), LOCO);
-    assert!(!dir.join("pantograph_over_default_train_3.trf.lua").exists());
+    assert!(!dir.join("pantograph_over_default_train_6.trf.lua").exists());
+}
+
+fn settings_of(m: &Mdl) -> &tpf3_formats::lua::Table {
+    m.table()
+        .get_table("metadata")
+        .and_then(|t| t.get_table("transformatorConfig")?.get_table("params"))
+        .unwrap()
+}
+
+#[test]
+fn sparks_sit_where_the_head_touches_the_wire() {
+    use tpf3_formats::particles;
+    // With smoke of its own, which stays.
+    let smoke = "particleSystem = { emitters = { { particleId = \"diesel\", child = \"body\", frequency = { value = 3, }, lifeTime = { value = 1, }, }, }, },";
+    let own = LOCO.replacen("metadata = {", &format!("metadata = {{ {smoke}"), 1);
+    for (text, others) in [(LOCO.to_string(), 0), (own, 1)] {
+        let s = setup(&text, &pantograph(false), true);
+        let sv = s.survey();
+        let spec = sv.suggest(0).unwrap();
+        let (mut m, _) = s.commit(s.plan(&sv, &spec).unwrap());
+        // Saving it again doesn't add them twice, and without sparks they go.
+        for (seconds, sparks, want) in [(1.5, 1.0, 2), (3.0, 3.0, 2), (3.0, 0.0, 0)] {
+            let sv = Survey::new(&s.ws, &s.file, &s.at, &m);
+            let mut again = sv.suggest(0).unwrap();
+            (again.seconds, again.sparks) = (seconds, sparks);
+            let c = rise::plan(&s.ws, &s.file, &s.at, &m, &sv.model, &again, sv.wire).unwrap();
+            let bak = s._tmp.path().join("backup");
+            c.commit(&s.file, &m.file.src, &bak, vec![]).unwrap();
+            m = Mdl::parse(fs::read_to_string(&s.file).unwrap()).unwrap();
+            let p = settings_of(&m);
+            assert_eq!(p.get_number("pantograph1Time"), Some(seconds * 1000.0));
+            assert_eq!(p.get_number("pantograph1Sparks"), Some(sparks));
+            let all = particles::emitters(&m).unwrap();
+            assert_eq!(all.len(), want + others, "{}", m.file.src);
+            let ours = all
+                .iter()
+                .filter(|e| e.get_str("particleId").unwrap().starts_with("pantograph1_"));
+            for e in ours {
+                assert_eq!(e.get_str("child"), Some("pantograph1_head"));
+                let (at, _) = particles::place(&m, e);
+                let x = spec.linkage.moved_to(spec.high).unwrap().head[0] as f32;
+                assert!((at[0] - x).abs() < 0.002 && at[1].abs() < 0.002, "{at:?}");
+                assert!((at[2] - 6.0).abs() < 0.002, "{at:?}");
+                for k in particles::KEYS {
+                    let Some(n) = e.get(k.key) else { continue };
+                    match k.shape {
+                        particles::Shape::Curve(..) => assert!(particles::read_curve(n).is_some()),
+                        particles::Shape::Amounts(_) => {
+                            assert!(particles::read_amounts(n).is_some(), "{}", k.key);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let pic = s.file.with_file_name("mat/tex/pantograph_spark_alb.dds");
+            assert!(pic.is_file());
+        }
+        let sv = Survey::new(&s.ws, &s.file, &s.at, &m);
+        assert!(!sv.found[0].rig.unwrap().is_old());
+        // With an earlier script it is worth saving again.
+        let was = m.file.src.replace("_6.trf", "_4.trf");
+        let sv = Survey::new(&s.ws, &s.file, &s.at, &Mdl::parse(was).unwrap());
+        assert!(sv.found[0].rig.unwrap().is_old());
+    }
 }
 
 #[test]
@@ -508,7 +578,7 @@ fn several_parts_become_one() {
         .placed_nodes(0)
         .iter()
         .any(|n| n.node_path.ends_with("panto_b")));
-    assert!((top(&s, &m, 0, Some(("raise_pantograph_1", 4000.0)), "head") - 6.0).abs() < 0.002);
+    assert!((top(&s, &m, 0, Some(("raise_pantograph_1", 1500.0)), "head") - 6.0).abs() < 0.002);
 }
 
 #[test]
@@ -578,7 +648,11 @@ fn an_animated_one_keeps_its_parts_and_gets_the_script() {
     };
     assert!((high - 6.1).abs() < 0.002 && (low - 5.1).abs() < 0.002 && time == 1000.0);
     let c = s.plan(&sv, &sv.suggest(0).unwrap()).unwrap();
-    assert_eq!(c.files.len(), 2, "only the script is new");
+    assert_eq!(
+        c.files.len(),
+        3,
+        "only the script and the sparks' picture are new"
+    );
     assert!(c.text.contains(r#"pantograph1Event = "pantograph""#));
     assert!(c.text.contains("pantograph1Time = 1000") && c.text.contains("pantograph1Wire = 6,"));
 }
@@ -775,7 +849,7 @@ fn only_the_head_stays_level_when_the_body_leans() {
                     let lean = t / 2500.0 - 1.0;
                     let part = lean * most;
                     let body = tilt::lean_matrix(how.height, part);
-                    let raised = 4000.0 * (1.0 + f.lift * lean * lean / (spec.high - spec.low));
+                    let raised = 1500.0 * (1.0 + f.lift * lean * lean / (spec.high - spec.low));
                     let all = [
                         ("tilt", t),
                         ("level_pantograph_1", t),
@@ -838,11 +912,11 @@ fn only_the_head_stays_level_when_the_body_leans() {
         assert_eq!(moves, level.file.src.contains("pantograph1Lift"));
         assert!(!moves || script::is_newest(&script::current(&level)));
 
-        // One saved with the script of 7.1.2 gets the new one when it is saved again.
+        // One saved with the script of 7.1.6 gets the new one when it is saved again.
         let level = if moves {
             let dir = s.file.parent().unwrap();
             let now = script::current(&level);
-            let was = now.replace("_3.trf", "_2.trf");
+            let was = now.replace("_6.trf", "_3.trf");
             for end in [".trf.lua", ".script.tl"] {
                 let named = |n: &str| dir.join(n.replace(".trf", end));
                 let old = fs::read_to_string(named(&now)).unwrap();
@@ -1113,4 +1187,55 @@ fn a_real_one() {
         );
     }
     s.commit(s.plan(&sv, &spec).unwrap());
+}
+
+/// The game runs Lua 5.1, so a function of a later one stops the script there.
+#[test]
+fn the_script_calls_only_what_the_games_lua_has() {
+    let text = include_str!("../src/rise/pantograph.script.tl");
+    let code: String = (text.lines())
+        .map(|l| l.split("--").next().unwrap().to_string() + "\n")
+        .collect();
+    let has = ["abs", "floor", "max", "min", "sin"];
+    for call in code.split("math.").skip(1) {
+        let name: String = call.chars().take_while(|c| c.is_alphanumeric()).collect();
+        assert!(has.contains(&name.as_str()), "math.{name}");
+    }
+    for later in ["utf8.", "table.", "string.", "goto ", "<const>", "<close>"] {
+        assert!(!code.contains(later), "{later}");
+    }
+}
+
+#[test]
+fn a_script_of_the_test_build_is_mended() {
+    use tpf3_formats::{repair::Repair, validate::validate, write::CommitOptions};
+    let s = setup(LOCO, &pantograph(false), true);
+    let sv = s.survey();
+    s.commit(s.plan(&sv, &sv.suggest(0).unwrap()).unwrap());
+    let dir = s.file.parent().unwrap();
+    let good = fs::read_to_string(dir.join("pantograph_over_default_train_6.script.tl")).unwrap();
+    let now = r#"tonumber(id:match("^pantograph(%d)_")) as integer"#;
+    let was = r#"math.tointeger(tonumber(id:match("^pantograph(%d)_")))"#;
+    let bad = good.replace(now, was);
+    assert_ne!(bad, good);
+    let file = dir.join("pantograph_over_default_train_5.script.tl");
+    fs::write(&file, bad).unwrap();
+    let count = || {
+        let r = validate(&s.ws);
+        (r.issues.iter())
+            .filter(|i| i.repair == Some(Repair::Pantographs))
+            .count()
+    };
+    assert_eq!(count(), 1);
+    let opts = CommitOptions {
+        allow_overwrite: true,
+        ..Default::default()
+    };
+    Repair::Pantographs
+        .plan(&s.ws)
+        .unwrap()
+        .commit(&opts)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), good);
+    assert_eq!(count(), 0);
 }

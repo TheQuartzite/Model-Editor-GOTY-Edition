@@ -621,7 +621,7 @@ fn declare(mod_root: &Path, d: &Dependency, cfg: &Config) -> Result<(), String> 
     let text =
         std::fs::read_to_string(&path).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     let mut mj: ModJson =
-        serde_json::from_str(&text).map_err(|e| format!("couldn't read mod.json: {e}"))?;
+        ModJson::read(&text).map_err(|e| format!("couldn't read mod.json: {e}"))?;
     mj.add_dependency(&d.mod_id, d.name.as_deref());
     let bak = config::backup_dir().join("mod.json.before-dependency");
     let _ = std::fs::create_dir_all(config::backup_dir());

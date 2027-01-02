@@ -71,7 +71,8 @@ impl ModFolder {
     /// The `modId` from `mod.json`, if it can be read.
     pub fn mod_id(&self) -> Option<String> {
         let text = fs::read_to_string(self.mod_json_path()).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let v: serde_json::Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
         v.get("modId")?.as_str().map(str::to_string)
     }
 
@@ -130,6 +131,13 @@ pub struct Workspace {
     pub other_mods: BTreeMap<String, PathBuf>,
     /// The Mod.io numbers of mods in the Mod Hub folder, by `modId`.
     pub modio_ids: BTreeMap<String, String>,
+    /// Mods the game itself finds outside the Mod Hub, by `modId` → their folder. Empty if
+    /// it isn't known where the game looks.
+    pub game_mods: BTreeMap<String, PathBuf>,
+    /// Folders of mods that were added.
+    pub mods_dirs: Vec<PathBuf>,
+    /// Where the game looks for them.
+    pub game_dirs: Vec<PathBuf>,
 }
 
 impl Workspace {
@@ -142,7 +150,37 @@ impl Workspace {
             base_content: None,
             other_mods: BTreeMap::new(),
             modio_ids: BTreeMap::new(),
+            game_mods: BTreeMap::new(),
+            mods_dirs: Vec::new(),
+            game_dirs: Vec::new(),
         }
+    }
+
+    /// Say where the game looks for mods beside the Mod Hub: its staging area first, then
+    /// its folder for mods installed by hand.
+    pub fn set_game_mod_dirs(&mut self, dirs: &[PathBuf]) {
+        let found = (dirs.iter())
+            .filter_map(|d| fs::read_dir(d).ok())
+            .flat_map(|d| d.flatten())
+            .map(|e| ModFolder::new(e.path()));
+        for m in found {
+            if let Some(id) = m.mod_id() {
+                self.game_mods.entry(id).or_insert(m.root);
+            }
+        }
+        self.game_dirs = dirs.to_vec();
+    }
+
+    /// Whether the game finds this mod. `None` if that isn't known.
+    pub fn game_sees(&self, id: &str) -> Option<bool> {
+        let install = self
+            .base_content
+            .as_ref()
+            .and_then(|c| c.ancestors().nth(2));
+        let dlc =
+            || (self.other_mods.get(id).zip(install)).is_some_and(|(m, dir)| m.starts_with(dir));
+        let hub = || self.modio_ids.contains_key(id);
+        (!self.game_dirs.is_empty()).then(|| self.game_mods.contains_key(id) || hub() || dlc())
     }
 
     /// Point at the game install. Accepts the install folder (containing
@@ -173,6 +211,7 @@ impl Workspace {
         let Ok(entries) = fs::read_dir(dir) else {
             return 0;
         };
+        self.mods_dirs.push(dir.to_path_buf());
         for e in entries.flatten() {
             let m = ModFolder::new(e.path());
             if let Some(id) = m.mod_id() {

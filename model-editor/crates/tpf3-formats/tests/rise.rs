@@ -352,15 +352,15 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(config.get_number("skipFromLod"), Some(2.0));
     assert_eq!(
         config.get_table("transformator").unwrap().get_str("name"),
-        Some("pantograph_over_default_train_4.trf")
+        Some("pantograph_over_default_train_5.trf")
     );
     let p = config.get_table("params").unwrap();
     assert_eq!(p.get_str("pantograph1Event"), Some(event));
     assert_eq!(p.get_number("pantograph1Wire"), Some(6.0));
-    let trf = fs::read_to_string(dir.join("pantograph_over_default_train_4.trf.lua")).unwrap();
+    let trf = fs::read_to_string(dir.join("pantograph_over_default_train_5.trf.lua")).unwrap();
     assert!(trf.contains("params = { speed = 3 }"), "{trf}");
     assert!(trf.contains("@pantograph.updateParticleSystemFn"));
-    let teal = fs::read_to_string(dir.join("pantograph_over_default_train_4.script.tl")).unwrap();
+    let teal = fs::read_to_string(dir.join("pantograph_over_default_train_5.script.tl")).unwrap();
     assert!(teal.contains(
         r#"ug_require "::/vehicle/train/shared/transformator_train.script.tl" as {string : {string : any}})["train"]["updateFn"]"#
     ));
@@ -378,7 +378,7 @@ fn it_folds_and_rises_to_the_games_wire() {
     assert_eq!(again.found[0].state, State::Rigged);
     fileops::undo(&done, &s._tmp.path().join("backup"), vec![]).unwrap();
     assert_eq!(fs::read_to_string(&s.file).unwrap(), LOCO);
-    assert!(!dir.join("pantograph_over_default_train_4.trf.lua").exists());
+    assert!(!dir.join("pantograph_over_default_train_5.trf.lua").exists());
 }
 
 fn settings_of(m: &Mdl) -> &tpf3_formats::lua::Table {
@@ -438,6 +438,10 @@ fn sparks_sit_where_the_head_touches_the_wire() {
         }
         let sv = Survey::new(&s.ws, &s.file, &s.at, &m);
         assert!(!sv.found[0].rig.unwrap().is_old());
+        // With an earlier script it is worth saving again.
+        let was = m.file.src.replace("_5.trf", "_4.trf");
+        let sv = Survey::new(&s.ws, &s.file, &s.at, &Mdl::parse(was).unwrap());
+        assert!(sv.found[0].rig.unwrap().is_old());
     }
 }
 
@@ -912,7 +916,7 @@ fn only_the_head_stays_level_when_the_body_leans() {
         let level = if moves {
             let dir = s.file.parent().unwrap();
             let now = script::current(&level);
-            let was = now.replace("_4.trf", "_3.trf");
+            let was = now.replace("_5.trf", "_3.trf");
             for end in [".trf.lua", ".script.tl"] {
                 let named = |n: &str| dir.join(n.replace(".trf", end));
                 let old = fs::read_to_string(named(&now)).unwrap();

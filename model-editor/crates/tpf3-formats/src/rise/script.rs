@@ -19,9 +19,9 @@ use crate::workspace::Workspace;
 pub const PREFIX: &str = "pantograph_over_";
 
 /// How the names of those end that do all that the ones written now do: level the heads
-/// on a leaning body, follow higher wires, and spark. Models made before keep the script
+/// on a leaning body, follow higher wires, and spark by the weather. Models made before keep the script
 /// they came with until they are set up again.
-const SUFFIX: &str = "_4";
+const SUFFIX: &str = "_5";
 
 /// How many pantographs of one model the script moves.
 pub const MOST: usize = 4;

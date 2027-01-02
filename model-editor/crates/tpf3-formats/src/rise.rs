@@ -138,12 +138,14 @@ pub struct Rig {
     /// How readily it sparks. `None` if it was saved before there were any, and before
     /// it followed higher wires.
     pub sparks: Option<f64>,
+    /// The model's script is the one written now.
+    pub newest: bool,
 }
 
 impl Rig {
     /// Saving it again makes it work better in the game.
     pub fn is_old(&self) -> bool {
-        self.moves && self.sparks.is_none()
+        self.moves && !self.newest
     }
 }
 
@@ -263,6 +265,7 @@ fn rig_of(mdl: &Mdl, nodes: &[NodeInfo], below: &[usize]) -> Option<Rig> {
             .and_then(Node::as_number)
             .map_or(OLD_SECONDS, |t| t / 1000.0),
         sparks: get("Sparks").and_then(Node::as_number),
+        newest: script::is_newest(&script::current(mdl)),
     })
 }
 

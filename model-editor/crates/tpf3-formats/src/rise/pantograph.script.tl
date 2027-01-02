@@ -37,6 +37,10 @@ local SPELL : number = 2500
 local FAST : number = 45
 -- There are more of them for so many milliseconds once a head has come up to the wire.
 local LANDING : number = 350
+-- In full rain the bursts are so many times as frequent, as a wet wire makes poorer
+-- contact, and this share of the falling sparks, and of how long they glow, is left.
+local WET_BURSTS : number = 2
+local WET_SPARKS : number = 0.5
 -- Its head is level from this share of the way up, and lies on the roof when folded.
 local LEVEL : number = 0.25
 -- The game's tilt animation is this long, and upright in the middle.
@@ -233,8 +237,22 @@ local function chanceOf(n : number) : number
 	return x - math.floor(x)
 end
 
+-- The game gives how cloudy it is, and it rains from about nine tenths of the most. The docs
+-- have that number end at 0.5 in one place and at 1 in another, so anything well past a half
+-- tells which it is.
+local mostClouds : number = 0.5
+
+-- How hard it rains, from 0 to 1.
+local function rainOf(params : TransformatorParams) : number
+	local clouds = params.currentInfo.world.cloudCoverage or 0
+	if clouds > 0.55 then
+		mostClouds = 1
+	end
+	return math.max(0, math.min(1, (clouds / mostClouds - 0.88) / 0.08))
+end
+
 -- Whether sparks fly from a pantograph in this frame.
-local function isSparking(params : TransformatorParams, i : integer, sparks : number) : boolean
+local function isSparking(params : TransformatorParams, i : integer, sparks : number, rain : number) : boolean
 	local now = params.currentInfo.world.gameTime
 	local lands = landings[keyOf(params, i)]
 	if lands ~= nil and now >= lands and now < lands + LANDING then
@@ -246,7 +264,8 @@ local function isSparking(params : TransformatorParams, i : integer, sparks : nu
 	end
 	local own = (params.entityId as number) % 1000 + i * 17
 	local spell : number = chanceOf(math.floor(now / SPELL) * 1.37 + own) < 0.3 and 3 or 0.4
-	local chance = sparks * spell * (0.01 + 0.05 * math.min(1, speed / FAST))
+	local wet = 1 + (WET_BURSTS - 1) * rain
+	local chance = sparks * spell * wet * (0.01 + 0.05 * math.min(1, speed / FAST))
 	return chanceOf(math.floor(now / BURST) * 0.731 + own * 2.3) < chance
 end
 
@@ -257,10 +276,13 @@ local function addSparks(params : TransformatorParams, particleSystem : Transfor
 	end
 	local vehicle = params.currentInfo.vehicle
 	local land = params.currentInfo.landVehicle
+	local rain = rainOf(params)
+	local left = 1 - (1 - WET_SPARKS) * rain
 	-- Whether each pantograph sparks, once it has been worked out.
 	local known : {integer : boolean} = { }
 	for index = 0, particleSystem:getSize() - 1 do
-		local i = math.tointeger(tonumber(particleSystem:getParticleId(index):match("^pantograph(%d)_")))
+		local id = particleSystem:getParticleId(index)
+		local i = math.tointeger(tonumber(id:match("^pantograph(%d)_")))
 		if i ~= nil then
 			if known[i] == nil then
 				local name = "pantograph" .. tostring(i)
@@ -270,15 +292,17 @@ local function addSparks(params : TransformatorParams, particleSystem : Transfor
 					local reversed = land.reversed == true
 					local offset = settings[name .. "Offset"] as number
 					on = isWanted(settings[name .. "When"] as string, reversed)
-						and isSparking(params, i, sparks)
+						and isSparking(params, i, sparks, rain)
 						and hasWire(params.landVehicleApi, reversed and -offset or offset)
 				end
 				known[i] = on
 			end
-			particleSystem:setFrequencyScale(index, known[i] and 1 or 0)
+			-- Rain puts out the sparks that fall, not the flash.
+			local share : number = id:match("_sparks$") and left or 1
+			particleSystem:setFrequencyScale(index, known[i] and share or 0)
 			-- The game's script changes these for smoke.
 			particleSystem:setSizeScale01(index, 1, 1)
-			particleSystem:setLifeTimeScale(index, 1)
+			particleSystem:setLifeTimeScale(index, share)
 			particleSystem:setColorOffset(index, api.type.Vec3f.new(0, 0, 0))
 			if vehicle ~= nil and vehicle.velocity ~= nil then
 				particleSystem:setVelocity(index, vehicle.velocity)

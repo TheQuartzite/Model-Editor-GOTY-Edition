@@ -828,8 +828,9 @@ part of the model.
   - **Takes** is how long it goes from folded to raised, and back, when the vehicle
     changes direction: 1.5 seconds unless you choose another.
   - **Sparks** adds short flashes where the head touches the wire, more of them at speed
-    and one as it comes up to the wire. They are two particle emitters in the model. The
-    3D view doesn't show them.
+    and one as it comes up to the wire. In rain the flashes come up to twice as often, and
+    fewer sparks fall from them and go out sooner. They are two particle emitters in the
+    model. The 3D view doesn't show them.
 - **Wire** says whether its raised head touches the overhead wire, the yellow line in the
   3D view. That height is set for you, whatever height the roof puts the base at. The
   wire's own height is read from the game's standard track (5.917 m above the rails).

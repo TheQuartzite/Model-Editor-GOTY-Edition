@@ -641,14 +641,14 @@ impl PantographWindow {
                 .position(|(_, n)| spec.sparks <= *n + 0.01)
                 .unwrap_or(most);
             let names = SPARKS.map(|(name, _)| name);
-            let hint = "Short flashes where its head touches the wire while the vehicle runs, more of them at speed. The 3D view doesn't show them.";
+            let hint = "Short flashes where its head touches the wire while the vehicle runs, more of them at speed and in rain. The 3D view doesn't show them.";
             if let Some(i) = form_row(ui, "Sparks", hint, |ui| {
                 theme::segments(ui, "sparks", &names, now)
             }) {
                 spec.sparks = SPARKS[i].1;
             }
             if spec.rig.is_some_and(|r| r.is_old()) {
-                let t = "Saved by an earlier version. Save it again for the faster movement, the better fit to the wire and the sparks.";
+                let t = "Saved by an earlier version. Save it again for the faster movement, the better fit to the wire, and sparks that follow the weather.";
                 ui.colored_label(theme::p().warn, t);
             }
         }
